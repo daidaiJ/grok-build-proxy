@@ -262,6 +262,14 @@ expected one of `response.created`, `response.in_progress`, ...
 真实网关在终止事件里持续塞未知必填枚举，仍需升级 `async-openai` fork 的 raw
 fallback（Phase 3）。
 
+### 验证（v1.0.87，2026-12-02）
+
+- main build `46920607378`、release `46926313546` 双平台绿；Windows zip
+  sha256 `20a2c47f…`，解包 `grok2.exe` sha256 `ce59a6b2…`。
+- 本机 mock 复现 1.0.86 的 `response.audio.done` / Chat `{"type":"ping"}`
+  崩溃；1.0.87 同一 mock 两条流均 exit 0 并输出 `mock-ok`。
+- `apikey.casa/v1` 的真实 key 返回 `API_KEY_DISABLED`，端点验证待换 key。
+
 ## 未验证项（后续若要收口）
 
 - `gpt-5.6-luna`（token-unlimited.com）是否还发 `response.reasoning.delta` ——

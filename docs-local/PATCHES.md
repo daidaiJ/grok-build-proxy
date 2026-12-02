@@ -5151,3 +5151,79 @@ terminal 后台任务（bash/monitor）；普通回合结束后恒为 0。部署
 - 回滚（1.0.85，hash `e8d7325a…`）：`grok2.exe.1.0.85-e8d7325a19ae.bak`、
   `grok.exe.bak-1.0.85-fork`、`agent.exe.bak-1.0.85-fork`；运行中的旧进程改为
   `grok2.exe.running-1.0.85`，重启 TUI 后生效 1.0.86。
+
+## 八十三期：LLM 协议外字段/事件容错（2026-12-02，v1.0.87）
+
+### 背景
+
+Responses 文本请求收到网关的 `response.audio.done` 时，`async-openai` 的封闭
+`ResponseStreamEvent` 枚举直接报 `unknown variant`。该错误是
+`SamplingError::Serialization`，按设计不重试，整轮 ReAct loop 终止。同类风险
+还包括未知非终止事件、未知 output item/content block、Chat 的非 chunk 帧，以及
+非流式 Responses/Chat 的严格解析。
+
+### 改动
+
+- `xai-grok-sampler/src/client.rs`：
+  - Layer-1 Responses scan 在严格解析前吞掉 `response.audio.*` /
+    `response.output_audio.*`（SSE event 名或 payload `type`）。
+  - `decode_response_event_compat`：未知/无 `type`/解析失败的非终止事件 warn 后
+    跳过；坏 JSON 与已知终止事件仍 fatal；未知终止事件带标准 `response` 体时按
+    `.completed/.failed/.incomplete` 映射到已知终止 variant。
+  - `sanitize_responses_value` / `sanitize_response_object`：丢弃未知 output
+    item 与音频 item；message 补齐 `id/role/status/content`，`output_text` 补齐
+    `annotations/text` 并过滤未知 annotation；清洗后仍无法解析的 item 丢弃；
+    补齐/归一化 response envelope、usage 计数与 `input/output_tokens_details`；
+    `tools[]` 过滤非法项；无法解析的可选字段（`error`/`text`/`reasoning` 等）丢弃。
+  - Messages：未知事件/content block/delta 跳过；`message_start` 先清洗 content；
+    畸形 `error` 补齐或合成；`message_delta`/usage/`StreamDelta` 缺字段默认化。
+  - Chat：补齐 chunk/response envelope、usage、index、role；非 chunk 的合法
+    JSON 帧跳过；非法 tool call 与非字符串 delta 字段移除；未知 finish reason
+    继续走 `FinishReason::Other`。
+  - 非流式入口统一走 `decode_chat_completion_compat` /
+    `decode_response_compat` / `decode_messages_response_compat`。
+- `xai-grok-sampling-types/src/messages.rs`：`MessagesResponse`、`MessagesUsage`、
+  `MessageDelta`、`MessageDeltaUsage`、`StreamDelta`、`ContentBlock` 的常用字段
+  加 `#[serde(default)]`。
+- `tests/test_actor.rs`：`messages_unparseable_event_is_fatal_without_retry` 改用
+  坏 JSON，继续锁定「确定性解析失败不重试」。
+- 新增单测覆盖音频事件、未知非终止事件、无 type 帧、终止事件保护、未知终止映射、
+  message item/usage 清洗、Messages 未知块、Chat 非 chunk 帧和非流式兼容解码。
+
+### 行为/限制
+
+- 协议外字段由 serde 递归忽略；未知枚举标签按上述策略跳过或丢弃。
+- 坏 JSON 仍为 fatal；已知终止事件与未知终止事件无法映射时仍为 fatal，避免
+  静默丢终止语义。
+- 跳过帧只有 warn/debug 日志，无计数器/指标。Phase 3（fork 给
+  `OutputItem`/`ResponseStreamEvent` 加 raw fallback）未做。
+
+### 发版（v1.0.87）
+
+- 代码提交 `431630d2`；tag `v1.0.87` → `431630d2`。
+- main build run `46920607378` 双绿：windows 15:55:57–16:09:24Z、
+  linux 15:55:57–16:31:19Z。
+- release run `46926313546` 双绿：windows 16:31:52–16:54:18Z、
+  linux 16:31:53–16:55:34Z；GitHub release 非 draft、非 prerelease，4 个资产。
+- Windows zip 64,227,204 B，sha256
+  `20a2c47f17a1ca0bdcc87895e7c5272729a44e882f9c858a84f6796848ebdf89`。
+- 解包 `grok2.exe` sha256 `ce59a6b21fa70628ff6b2033c8cbc6d854109e1ca1e43a0608e970a906243c3f`，
+  `--version` = `grok 1.0.87 (431630d2fb6f)`。
+- 本机三处部署同 hash `ce59a6b2…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`。
+- 回滚（1.0.86，hash `923f09e3…`）：`grok2.exe.1.0.86-923f09e34bd4.bak`、
+  `grok.exe.bak-1.0.86-fork`、`agent.exe.bak-1.0.86-fork`；运行中的旧进程改为
+  `grok2.exe.running-1.0.86`，重启 TUI 后生效 1.0.87。
+
+### 活体验收（2026-12-02）
+
+- 本机 mock（`D:\tmp\mock_llm_server.py`）复现旧行为：1.0.86 在
+  `response.audio.done` 报 `unknown variant`；Chat 在 `{"type":"ping"}` 后报
+  `missing field id`。
+- 1.0.87 同一 mock：Responses 与 Chat 流均 exit 0、输出 `mock-ok`；
+  `response.completed` 中未知状态、音频 output item、缺失 usage details 均被
+  清洗后接受；sampling log 确认音频帧已送达（`request_id=da2de779…`）。
+- `apikey.casa/v1` + 用户提供的 key：`401 API_KEY_DISABLED: API key is disabled`，
+  真实端点验证被阻断，需换可用 key 后复跑同一 harness。
+- 当前 build.yml 未包含 `-p xai-grok-sampler`，本轮新增单测未在 CI 执行；发布
+  二进制由 build/release 编译链与本地 mock 活体验收覆盖。

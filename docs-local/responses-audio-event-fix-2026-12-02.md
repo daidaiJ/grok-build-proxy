@@ -579,10 +579,28 @@ Messages / Chat Completions。Phase 3（升级 fork 加 raw fallback）未实施
 
 - 按 `AGENTS.md`，本机未运行 `cargo build/check/test`。
 - 已做只读 diff 检查；`rustfmt --check` 能解析改动，新增代码格式已对齐。
-- 编译与测试需走 CI，或在用户当次授权后跑目标测试。
+- v1.0.87 的 main build run `46920607378` 与 release run `46926313546`
+  双平台均绿。
+- 当前 build.yml 未包含 `-p xai-grok-sampler`，新增 sampler 单测未在 CI 执行；
+  发布二进制由编译链与本地 mock 活体验收覆盖。
 - 回滚点：Responses 的 `decode_response_event_compat` / sanitizer、Messages 的
   `decode_message_event_compat`、Chat 的 `decode_chat_chunk_compat` 及其
   `filter_map` 接入点。
+
+### v1.0.87 发版与活体验收（2026-12-02）
+
+- tag `v1.0.87` → `431630d2`；Windows zip sha256
+  `20a2c47f17a1ca0bdcc87895e7c5272729a44e882f9c858a84f6796848ebdf89`；
+  解包 `grok2.exe` sha256 `ce59a6b2…`，`--version` =
+  `grok 1.0.87 (431630d2fb6f)`。
+- 本机 mock（`D:\tmp\mock_llm_server.py`）负向对照：1.0.86 在
+  `response.audio.done` 报 `unknown variant`；Chat 在 `{"type":"ping"}` 后报
+  `missing field id`。
+- 1.0.87 同一 mock：Responses/Chat 流均 exit 0、输出 `mock-ok`；
+  `response.completed` 的未知状态、音频 output item、缺失 usage details 均被
+  清洗后接受；sampling log 确认音频帧已送达（`request_id=da2de779…`）。
+- `apikey.casa/v1` + 用户提供的 key 返回
+  `401 API_KEY_DISABLED: API key is disabled`；真实端点验证待换可用 key 后复跑。
 
 ### 后续
 
