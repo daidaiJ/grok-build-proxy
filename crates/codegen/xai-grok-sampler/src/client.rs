@@ -125,6 +125,40 @@ fn is_keepalive_event(event_name: &str, data: &str) -> bool {
         })
 }
 
+// LOCAL(responses-audio): text-only requests do not declare the audio modality,
+// so audio output lifecycle frames carry no semantics for them. Some gateways
+// still emit them; async-openai's strict event enum has no audio variants, so
+// an unrelated frame would otherwise fail the whole stream as `Serialization`.
+const RESPONSES_AUDIO_EVENT_PREFIX: &str = "response.audio.";
+const RESPONSES_OUTPUT_AUDIO_EVENT_PREFIX: &str = "response.output_audio.";
+
+/// Returns whether an SSE frame is an audio output event for a text-only request.
+///
+/// Matches both the SSE `event:` name and the payload's top-level `type`, since
+/// gateways differ on which one they set. Only the audio event families are
+/// matched here; other unknown events go through the Layer-1 frame policy.
+fn is_audio_event(event_name: &str, data: &str) -> bool {
+    let is_audio_type = |ty: &str| {
+        ty.starts_with(RESPONSES_AUDIO_EVENT_PREFIX)
+            || ty.starts_with(RESPONSES_OUTPUT_AUDIO_EVENT_PREFIX)
+    };
+
+    if is_audio_type(event_name) {
+        return true;
+    }
+    // Cheap substring prefilter: text deltas should not pay a JSON parse per frame.
+    if !data.contains(RESPONSES_AUDIO_EVENT_PREFIX)
+        && !data.contains(RESPONSES_OUTPUT_AUDIO_EVENT_PREFIX)
+    {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(data).is_ok_and(|v| {
+        v.get("type")
+            .and_then(|t| t.as_str())
+            .is_some_and(is_audio_type)
+    })
+}
+
 /// Rewrite a known dialect event `type` in place.
 /// Returns the official name it was rewritten to, or `None` if the `type` is not in the alias table.
 fn rewrite_dialect_event_name(value: &mut serde_json::Value) -> Option<&'static str> {
@@ -142,13 +176,551 @@ fn rewrite_dialect_event_name(value: &mut serde_json::Value) -> Option<&'static 
     Some(official)
 }
 
-/// Deserialize a Responses SSE event, stripping unknown tools and rewriting terminal `total_tokens` from `context_details`.
-pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStreamEvent> {
-    let mut event = match serde_json::from_str::<rs::ResponseStreamEvent>(data) {
-        Ok(event) => event,
+/// Responses event types declared by the `async-openai` fork's `ResponseStreamEvent`.
+///
+/// Layer-1 uses this list to distinguish an event the client does not know (safe to
+/// skip when non-terminal) from a known event whose payload failed strict parsing.
+/// The unit test below checks every entry is still a known enum variant.
+const KNOWN_RESPONSES_EVENT_TYPES: &[&str] = &[
+    "response.created",
+    "response.in_progress",
+    "response.completed",
+    "response.failed",
+    "response.incomplete",
+    "response.output_item.added",
+    "response.output_item.done",
+    "response.content_part.added",
+    "response.content_part.done",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.refusal.delta",
+    "response.refusal.done",
+    "response.function_call_arguments.delta",
+    "response.function_call_arguments.done",
+    "response.file_search_call.in_progress",
+    "response.file_search_call.searching",
+    "response.file_search_call.completed",
+    "response.web_search_call.in_progress",
+    "response.web_search_call.searching",
+    "response.web_search_call.completed",
+    "response.reasoning_summary_part.added",
+    "response.reasoning_summary_part.done",
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_summary_text.done",
+    "response.reasoning_text.delta",
+    "response.reasoning_text.done",
+    "response.image_generation_call.completed",
+    "response.image_generation_call.generating",
+    "response.image_generation_call.in_progress",
+    "response.image_generation_call.partial_image",
+    "response.mcp_call_arguments.delta",
+    "response.mcp_call_arguments.done",
+    "response.mcp_call.completed",
+    "response.mcp_call.failed",
+    "response.mcp_call.in_progress",
+    "response.mcp_list_tools.completed",
+    "response.mcp_list_tools.failed",
+    "response.mcp_list_tools.in_progress",
+    "response.code_interpreter_call.in_progress",
+    "response.code_interpreter_call.interpreting",
+    "response.code_interpreter_call.completed",
+    "response.code_interpreter_call_code.delta",
+    "response.code_interpreter_call_code.done",
+    "response.output_text.annotation.added",
+    "response.queued",
+    "response.custom_tool_call_input.delta",
+    "response.custom_tool_call_input.done",
+    "error",
+];
+
+/// Output item tags declared by the fork's `OutputItem`.
+const KNOWN_OUTPUT_ITEM_TYPES: &[&str] = &[
+    "message",
+    "file_search_call",
+    "function_call",
+    "web_search_call",
+    "computer_call",
+    "reasoning",
+    "compaction",
+    "image_generation_call",
+    "code_interpreter_call",
+    "local_shell_call",
+    "shell_call",
+    "shell_call_output",
+    "apply_patch_call",
+    "apply_patch_call_output",
+    "mcp_call",
+    "mcp_list_tools",
+    "mcp_approval_request",
+    "custom_tool_call",
+];
+
+const KNOWN_OUTPUT_MESSAGE_CONTENT_TYPES: &[&str] = &["output_text", "refusal"];
+const KNOWN_OUTPUT_CONTENT_TYPES: &[&str] = &["output_text", "refusal", "reasoning_text"];
+const KNOWN_SUMMARY_PART_TYPES: &[&str] = &["summary_text"];
+const KNOWN_OUTPUT_STATUSES: &[&str] = &["in_progress", "completed", "incomplete"];
+const KNOWN_RESPONSE_STATUSES: &[&str] = &[
+    "completed",
+    "failed",
+    "in_progress",
+    "cancelled",
+    "queued",
+    "incomplete",
+];
+
+fn value_type(value: &serde_json::Value) -> Option<&str> {
+    value.get("type").and_then(serde_json::Value::as_str)
+}
+
+fn fill_string_field(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    default: &str,
+) {
+    if !object.get(field).is_some_and(serde_json::Value::is_string) {
+        object.insert(
+            field.to_owned(),
+            serde_json::Value::String(default.to_owned()),
+        );
+    }
+}
+
+fn fill_u64_field(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    default: u64,
+) {
+    if !object
+        .get(field)
+        .and_then(serde_json::Value::as_u64)
+        .is_some()
+    {
+        object.insert(field.to_owned(), serde_json::Value::from(default));
+    }
+}
+
+fn fill_u32_counter(object: &mut serde_json::Map<String, serde_json::Value>, field: &str) {
+    let valid = object
+        .get(field)
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|count| u32::try_from(count).is_ok());
+    if !valid {
+        object.insert(field.to_owned(), serde_json::Value::from(0));
+    }
+}
+
+fn drop_unparseable_field<T: serde::de::DeserializeOwned>(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) {
+    let invalid = object.get(field).is_some_and(|value| {
+        !value.is_null() && serde_json::from_value::<T>(value.clone()).is_err()
+    });
+    if invalid {
+        object.remove(field);
+        tracing::warn!(field, "Dropping unparseable optional Responses field");
+    }
+}
+
+fn is_known_response_event_type(ty: &str) -> bool {
+    KNOWN_RESPONSES_EVENT_TYPES.contains(&ty)
+        || RESPONSE_EVENT_DIALECT_ALIASES
+            .iter()
+            .any(|(dialect, _)| *dialect == ty)
+}
+
+fn is_known_terminal_response_event(ty: &str) -> bool {
+    matches!(
+        ty,
+        "response.completed" | "response.failed" | "response.incomplete" | "error"
+    )
+}
+
+/// Terminal-looking names include future event families: if one of these fails to
+/// parse, skipping it would leave the stream without a terminal event.
+fn is_terminal_like_response_event(ty: &str) -> bool {
+    ty.ends_with(".completed")
+        || ty.ends_with(".failed")
+        || ty.ends_with(".incomplete")
+        || ty.ends_with(".error")
+        || ty.ends_with(".cancelled")
+        || ty.ends_with(".canceled")
+}
+
+/// Drop output items and content parts whose tags the fork does not know.
+/// Text/tool/reasoning items survive; audio and future item families are skipped
+/// instead of failing the enclosing event.
+fn sanitize_output_item(value: &mut serde_json::Value) -> bool {
+    let Some(ty) = value_type(value).map(str::to_owned) else {
+        return false;
+    };
+    if !KNOWN_OUTPUT_ITEM_TYPES.contains(&ty.as_str()) {
+        tracing::warn!(item_type = %ty, "Dropping unsupported Responses output item");
+        return false;
+    }
+    match ty.as_str() {
+        "message" => {
+            let Some(object) = value.as_object_mut() else {
+                return false;
+            };
+            fill_string_field(object, "id", "");
+            if !object
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|role| role == "assistant")
+            {
+                object.insert(
+                    "role".to_owned(),
+                    serde_json::Value::String("assistant".to_owned()),
+                );
+            }
+            let status_known = object
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|status| KNOWN_OUTPUT_STATUSES.contains(&status));
+            if !status_known {
+                object.insert(
+                    "status".to_owned(),
+                    serde_json::Value::String("completed".to_owned()),
+                );
+            }
+            if !object
+                .get("content")
+                .is_some_and(|content| content.is_array())
+            {
+                object.insert("content".to_owned(), serde_json::Value::Array(Vec::new()));
+            }
+            if let Some(content) = object
+                .get_mut("content")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                content.retain_mut(|part| {
+                    let Some(part_ty) = value_type(part).map(str::to_owned) else {
+                        return false;
+                    };
+                    if !KNOWN_OUTPUT_MESSAGE_CONTENT_TYPES.contains(&part_ty.as_str()) {
+                        tracing::warn!(
+                            item_type = "message",
+                            part_type = %part_ty,
+                            "Dropping unsupported Responses message content part"
+                        );
+                        return false;
+                    }
+                    if let Some(part_object) = part.as_object_mut() {
+                        match part_ty.as_str() {
+                            "output_text" => {
+                                if !part_object
+                                    .get("annotations")
+                                    .is_some_and(|annotations| annotations.is_array())
+                                {
+                                    part_object.insert(
+                                        "annotations".to_owned(),
+                                        serde_json::Value::Array(Vec::new()),
+                                    );
+                                }
+                                if let Some(annotations) = part_object
+                                    .get_mut("annotations")
+                                    .and_then(serde_json::Value::as_array_mut)
+                                {
+                                    annotations.retain(|annotation| {
+                                        serde_json::from_value::<rs::Annotation>(annotation.clone())
+                                            .is_ok()
+                                    });
+                                }
+                                if !part_object
+                                    .get("text")
+                                    .is_some_and(serde_json::Value::is_string)
+                                {
+                                    part_object.insert(
+                                        "text".to_owned(),
+                                        serde_json::Value::String(String::new()),
+                                    );
+                                }
+                                if part_object.get("logprobs").is_some_and(|logprobs| {
+                                    !logprobs.is_null()
+                                        && serde_json::from_value::<Vec<rs::LogProb>>(
+                                            logprobs.clone(),
+                                        )
+                                        .is_err()
+                                }) {
+                                    part_object.remove("logprobs");
+                                }
+                            }
+                            "refusal" => {
+                                if !part_object
+                                    .get("refusal")
+                                    .is_some_and(serde_json::Value::is_string)
+                                {
+                                    part_object.insert(
+                                        "refusal".to_owned(),
+                                        serde_json::Value::String(String::new()),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    serde_json::from_value::<rs::OutputMessageContent>(part.clone()).is_ok()
+                });
+            }
+        }
+        "reasoning" => {
+            if let Some(summary) = value
+                .get_mut("summary")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                summary.retain(|part| {
+                    let known =
+                        value_type(part).is_some_and(|ty| KNOWN_SUMMARY_PART_TYPES.contains(&ty));
+                    if !known {
+                        tracing::warn!(
+                            item_type = "reasoning",
+                            part_type = value_type(part).unwrap_or("<missing>"),
+                            "Dropping unsupported Responses reasoning summary part"
+                        );
+                    }
+                    known
+                });
+            }
+        }
+        _ => {}
+    }
+    let parseable = serde_json::from_value::<rs::OutputItem>(value.clone()).is_ok();
+    if !parseable {
+        tracing::warn!(item_type = %ty, "Dropping unparseable Responses output item");
+    }
+    parseable
+}
+
+fn sanitize_output_content(value: &serde_json::Value) -> bool {
+    let known = value_type(value).is_some_and(|ty| KNOWN_OUTPUT_CONTENT_TYPES.contains(&ty));
+    if !known {
+        tracing::warn!(
+            part_type = value_type(value).unwrap_or("<missing>"),
+            "Dropping unsupported Responses content part"
+        );
+    }
+    known
+}
+
+fn sanitize_response_usage(usage: &mut serde_json::Map<String, serde_json::Value>) {
+    let token_count = |field: &str| {
+        usage
+            .get(field)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or(0)
+    };
+    let input_tokens = token_count("input_tokens");
+    let output_tokens = token_count("output_tokens");
+    let total_tokens = token_count("total_tokens");
+    usage.insert(
+        "input_tokens".to_owned(),
+        serde_json::Value::from(input_tokens),
+    );
+    usage.insert(
+        "output_tokens".to_owned(),
+        serde_json::Value::from(output_tokens),
+    );
+    usage.insert(
+        "total_tokens".to_owned(),
+        serde_json::Value::from(if total_tokens == 0 {
+            input_tokens.saturating_add(output_tokens)
+        } else {
+            total_tokens
+        }),
+    );
+    for (field, inner) in [
+        ("input_tokens_details", "cached_tokens"),
+        ("output_tokens_details", "reasoning_tokens"),
+    ] {
+        if !usage.get(field).is_some_and(serde_json::Value::is_object) {
+            usage.insert(
+                field.to_owned(),
+                serde_json::Value::Object(Default::default()),
+            );
+        }
+        if let Some(details) = usage
+            .get_mut(field)
+            .and_then(serde_json::Value::as_object_mut)
+            && !details
+                .get(inner)
+                .is_some_and(|count| count.as_u64().is_some())
+        {
+            details.insert(inner.to_owned(), serde_json::Value::from(0));
+        }
+    }
+}
+
+fn sanitize_response_object(response: &mut serde_json::Value, event_type: Option<&str>) {
+    let Some(object) = response.as_object_mut() else {
+        return;
+    };
+    fill_string_field(object, "id", "");
+    fill_string_field(object, "object", "response");
+    fill_u64_field(object, "created_at", 0);
+    fill_string_field(object, "model", "");
+    let default_status = match event_type {
+        Some("response.failed") => "failed",
+        Some("response.incomplete") => "incomplete",
+        Some("response.queued") => "queued",
+        Some("response.created" | "response.in_progress") => "in_progress",
+        Some(ty) if ty.ends_with(".failed") => "failed",
+        Some(ty) if ty.ends_with(".incomplete") => "incomplete",
+        _ => "completed",
+    };
+    let status_known = object
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| KNOWN_RESPONSE_STATUSES.contains(&status));
+    if !status_known {
+        object.insert(
+            "status".to_owned(),
+            serde_json::Value::String(default_status.to_owned()),
+        );
+    }
+    if object
+        .get("usage")
+        .is_some_and(|usage| !usage.is_object() && !usage.is_null())
+    {
+        object.remove("usage");
+    }
+    if let Some(usage) = object
+        .get_mut("usage")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        sanitize_response_usage(usage);
+    }
+    if object
+        .get("tools")
+        .is_some_and(|tools| !tools.is_array() && !tools.is_null())
+    {
+        object.remove("tools");
+    }
+    if let Some(tools) = object
+        .get_mut("tools")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        tools.retain(|tool| serde_json::from_value::<rs::Tool>(tool.clone()).is_ok());
+    }
+    drop_unparseable_field::<rs::ErrorObject>(object, "error");
+    drop_unparseable_field::<rs::IncompleteDetails>(object, "incomplete_details");
+    drop_unparseable_field::<rs::Billing>(object, "billing");
+    drop_unparseable_field::<rs::Conversation>(object, "conversation");
+    drop_unparseable_field::<rs::Prompt>(object, "prompt");
+    drop_unparseable_field::<rs::Reasoning>(object, "reasoning");
+    drop_unparseable_field::<rs::ResponseTextParam>(object, "text");
+    drop_unparseable_field::<rs::ToolChoiceParam>(object, "tool_choice");
+    drop_unparseable_field::<bool>(object, "background");
+    drop_unparseable_field::<bool>(object, "parallel_tool_calls");
+    drop_unparseable_field::<u64>(object, "completed_at");
+    drop_unparseable_field::<u32>(object, "max_output_tokens");
+    drop_unparseable_field::<u8>(object, "top_logprobs");
+    drop_unparseable_field::<f32>(object, "temperature");
+    drop_unparseable_field::<f32>(object, "top_p");
+    drop_unparseable_field::<String>(object, "previous_response_id");
+    drop_unparseable_field::<String>(object, "prompt_cache_key");
+    drop_unparseable_field::<String>(object, "safety_identifier");
+    drop_unparseable_field::<std::collections::HashMap<String, String>>(object, "metadata");
+    drop_unparseable_field::<rs::Instructions>(object, "instructions");
+    drop_unparseable_field::<rs::ServiceTier>(object, "service_tier");
+    drop_unparseable_field::<rs::Truncation>(object, "truncation");
+    drop_unparseable_field::<rs::PromptCacheRetention>(object, "prompt_cache_retention");
+    if !object.get("output").is_some_and(|output| output.is_array()) {
+        object.insert("output".to_owned(), serde_json::Value::Array(Vec::new()));
+    }
+    let Some(output) = object
+        .get_mut("output")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    output.retain_mut(|item| sanitize_output_item(item));
+}
+
+/// Returns `false` when the whole frame should be skipped (an output-item or
+/// content-part event carrying an unsupported tag). Frame-level events can be
+/// dropped without affecting the terminal response.
+fn sanitize_responses_value(value: &mut serde_json::Value) -> bool {
+    let event_type = value_type(value).map(str::to_owned);
+    match event_type.as_deref() {
+        Some("response.output_item.added" | "response.output_item.done") => {
+            let Some(item) = value.get_mut("item") else {
+                return false;
+            };
+            if !sanitize_output_item(item) {
+                return false;
+            }
+        }
+        Some("response.content_part.added" | "response.content_part.done") => {
+            let Some(part) = value.get("part") else {
+                return false;
+            };
+            if !sanitize_output_content(part) {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    if let Some(response) = value.get_mut("response") {
+        sanitize_response_object(response, event_type.as_deref());
+    }
+    true
+}
+
+/// An unknown terminal event with a standard `response` body can be mapped onto
+/// the known terminal variant with the same shape.
+fn remap_unknown_terminal_event(value: &mut serde_json::Value, ty: &str) -> Option<&'static str> {
+    let target = if ty.ends_with(".completed") {
+        "response.completed"
+    } else if ty.ends_with(".failed") {
+        "response.failed"
+    } else if ty.ends_with(".incomplete") {
+        "response.incomplete"
+    } else {
+        return None;
+    };
+    let object = value.as_object_mut()?;
+    if !object
+        .get("response")
+        .is_some_and(|response| response.is_object())
+    {
+        return None;
+    }
+    let status = if target == "response.failed" {
+        "failed"
+    } else if target == "response.incomplete" {
+        "incomplete"
+    } else {
+        "completed"
+    };
+    if let Some(response) = object
+        .get_mut("response")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        response.insert(
+            "status".to_owned(),
+            serde_json::Value::String(status.to_owned()),
+        );
+    }
+    object.insert(
+        "type".to_owned(),
+        serde_json::Value::String(target.to_owned()),
+    );
+    Some(target)
+}
+
+/// Strict parse with the existing dialect/tool sanitization; no logging, so the
+/// tolerant wrapper can decide whether a failure is recoverable.
+fn parse_response_event(data: &str) -> Result<rs::ResponseStreamEvent> {
+    match serde_json::from_str::<rs::ResponseStreamEvent>(data) {
+        Ok(mut event) => {
+            apply_terminal_event_overrides(&mut event, data);
+            Ok(event)
+        }
         Err(first_err) => {
             // Try sanitizing: parse as Value, normalize known gateway dialect event names,
-            // strip unknown tools, retry.
+            // strip unknown tools, drop unsupported output items/content parts, retry.
             if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) {
                 let dialect_renamed = rewrite_dialect_event_name(&mut value);
                 // Strip tools that async_openai's rs::Tool can't deserialize (e.g., xAI-specific "x_search")
@@ -159,28 +731,578 @@ pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStrea
                 {
                     tools.retain(|t| serde_json::from_value::<rs::Tool>(t.clone()).is_ok());
                 }
-                if let Ok(mut event) = serde_json::from_value::<rs::ResponseStreamEvent>(value) {
-                    if let Some(official) = dialect_renamed {
-                        tracing::warn!(
-                            official_event = official,
-                            raw_data = %data,
-                            "Normalized non-standard Responses event name from gateway"
-                        );
+                if sanitize_responses_value(&mut value) {
+                    if let Ok(mut event) = serde_json::from_value::<rs::ResponseStreamEvent>(value)
+                    {
+                        if let Some(official) = dialect_renamed {
+                            tracing::warn!(
+                                official_event = official,
+                                raw_data = %data,
+                                "Normalized non-standard Responses event name from gateway"
+                            );
+                        }
+                        apply_terminal_event_overrides(&mut event, data);
+                        return Ok(event);
                     }
-                    apply_terminal_event_overrides(&mut event, data);
-                    return Ok(event);
                 }
             }
-            tracing::error!(
-                error = %first_err,
-                raw_data = %data,
-                "Failed to deserialize ResponseStreamEvent from stream"
-            );
-            return Err(SamplingError::Serialization(first_err));
+            Err(SamplingError::Serialization(first_err))
         }
+    }
+}
+
+/// Deserialize a Responses SSE event strictly, stripping unknown tools and
+/// rewriting terminal `total_tokens` from `context_details`.
+#[cfg(test)]
+pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStreamEvent> {
+    let result = parse_response_event(data);
+    if let Err(err) = &result {
+        tracing::error!(
+            error = %err,
+            raw_data = %data,
+            "Failed to deserialize ResponseStreamEvent from stream"
+        );
+    }
+    result
+}
+
+#[derive(Debug)]
+enum ResponsesEventOutcome {
+    Event(rs::ResponseStreamEvent),
+    Ignored {
+        event_type: String,
+        reason: &'static str,
+    },
+}
+
+/// Layer-1 policy for Responses frames:
+/// - parse known events (with output-item sanitization);
+/// - skip unsupported non-terminal events instead of failing the ReAct loop;
+/// - keep bad JSON and unparseable terminal events fatal;
+/// - map unknown terminal events with a standard `response` body onto the known
+///   terminal variant with the same shape.
+fn decode_response_event_compat(data: &str) -> Result<ResponsesEventOutcome> {
+    match parse_response_event(data) {
+        Ok(event) => Ok(ResponsesEventOutcome::Event(event)),
+        Err(err) => {
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) else {
+                return Err(err);
+            };
+            let Some(event_type) = value_type(&value).map(str::to_owned) else {
+                tracing::warn!(
+                    error = %err,
+                    "Skipping untyped Responses frame"
+                );
+                return Ok(ResponsesEventOutcome::Ignored {
+                    event_type: "<untyped>".to_owned(),
+                    reason: "missing_event_type",
+                });
+            };
+
+            if is_known_response_event_type(&event_type) {
+                if is_known_terminal_response_event(&event_type) {
+                    tracing::error!(
+                        event_type = %event_type,
+                        error = %err,
+                        "Failed to deserialize terminal Responses event"
+                    );
+                    return Err(err);
+                }
+                return Ok(ResponsesEventOutcome::Ignored {
+                    event_type,
+                    reason: "unparseable_non_terminal_event",
+                });
+            }
+
+            if is_terminal_like_response_event(&event_type) {
+                if let Some(mapped) = remap_unknown_terminal_event(&mut value, &event_type) {
+                    if sanitize_responses_value(&mut value) {
+                        if let Ok(mut event) =
+                            serde_json::from_value::<rs::ResponseStreamEvent>(value)
+                        {
+                            tracing::warn!(
+                                event_type = %event_type,
+                                mapped_to = mapped,
+                                "Mapped unknown terminal Responses event onto a known terminal event"
+                            );
+                            apply_terminal_event_overrides(&mut event, data);
+                            return Ok(ResponsesEventOutcome::Event(event));
+                        }
+                    }
+                }
+                tracing::error!(
+                    event_type = %event_type,
+                    "Unsupported terminal Responses event"
+                );
+                return Err(SamplingError::serialization_from_rendered(&format!(
+                    "unsupported terminal Responses event: {event_type}"
+                )));
+            }
+
+            Ok(ResponsesEventOutcome::Ignored {
+                event_type,
+                reason: "unknown_non_terminal_event",
+            })
+        }
+    }
+}
+
+fn sanitize_message_error(value: &mut serde_json::Value) {
+    if !value.get("error").is_some_and(|error| error.is_object()) {
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "error".to_owned(),
+                serde_json::json!({"type": "error", "message": "malformed error event"}),
+            );
+        }
+        return;
+    }
+    if let Some(error) = value
+        .get_mut("error")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        error
+            .entry("type".to_owned())
+            .or_insert_with(|| serde_json::Value::String("error".to_owned()));
+        error
+            .entry("message".to_owned())
+            .or_insert_with(|| serde_json::Value::String("malformed error event".to_owned()));
+    }
+}
+
+/// Layer-1 policy for Messages frames: unknown or shape-shifted non-terminal
+/// events are skipped with a warning; malformed JSON is still fatal. An `error`
+/// event always surfaces as a typed error, synthesized from whatever fields are
+/// readable when the payload is incomplete.
+fn decode_message_event_compat(data: &str) -> Result<Option<messages::MessageStreamEvent>> {
+    match serde_json::from_str::<messages::MessageStreamEvent>(data) {
+        Ok(event) => Ok(Some(event)),
+        Err(first_err) => {
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) else {
+                tracing::error!(
+                    error = %first_err,
+                    raw_data = %data,
+                    "Failed to deserialize MessageStreamEvent from stream"
+                );
+                return Err(SamplingError::Serialization(first_err));
+            };
+            let event_type = value
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+
+            if event_type == "message_start" {
+                if let Some(message) = value
+                    .get_mut("message")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    sanitize_messages_message_object(message);
+                }
+                if let Ok(event) = serde_json::from_value::<messages::MessageStreamEvent>(value) {
+                    return Ok(Some(event));
+                }
+                tracing::warn!(
+                    event_type = %event_type,
+                    "Skipping unsupported Messages event"
+                );
+                return Ok(None);
+            }
+
+            if event_type == "error" {
+                sanitize_message_error(&mut value);
+                let error_type = value
+                    .pointer("/error/type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("error")
+                    .to_owned();
+                let message = value
+                    .pointer("/error/message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("malformed error event")
+                    .to_owned();
+                if let Ok(event) = serde_json::from_value::<messages::MessageStreamEvent>(value) {
+                    return Ok(Some(event));
+                }
+                tracing::warn!(
+                    event_type = %event_type,
+                    "Synthesized Messages error event from malformed payload"
+                );
+                return Ok(Some(messages::MessageStreamEvent::Error {
+                    error: messages::StreamError {
+                        r#type: error_type,
+                        message,
+                    },
+                }));
+            }
+
+            tracing::warn!(
+                event_type = %event_type,
+                error = %first_err,
+                "Skipping unsupported Messages event"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Fill the envelope fields OpenAI-compatible gateways sometimes omit. Unknown
+/// roles and non-string content fields are removed so one odd chunk cannot fail
+/// the stream; an empty chunk is harmless.
+fn sanitize_chat_chunk_value(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
     };
-    apply_terminal_event_overrides(&mut event, data);
-    Ok(event)
+    fill_string_field(object, "id", "");
+    fill_string_field(object, "object", "chat.completion.chunk");
+    fill_u64_field(object, "created", 0);
+    fill_string_field(object, "model", "");
+    if !object
+        .get("choices")
+        .is_some_and(|choices| choices.is_array())
+    {
+        object.insert("choices".to_owned(), serde_json::Value::Array(Vec::new()));
+    }
+    if object
+        .get("usage")
+        .is_some_and(|usage| !usage.is_object() && !usage.is_null())
+    {
+        object.remove("usage");
+    }
+    if let Some(usage) = object
+        .get_mut("usage")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for field in ["prompt_tokens", "completion_tokens", "total_tokens"] {
+            fill_u32_counter(usage, field);
+        }
+    }
+    let Some(choices) = object
+        .get_mut("choices")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    choices.retain(|choice| choice.is_object());
+    for choice in choices {
+        let Some(choice) = choice.as_object_mut() else {
+            continue;
+        };
+        fill_u32_counter(choice, "index");
+        if !choice.get("delta").is_some_and(|delta| delta.is_object()) {
+            choice.insert(
+                "delta".to_owned(),
+                serde_json::Value::Object(Default::default()),
+            );
+        }
+        let Some(delta) = choice
+            .get_mut("delta")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        if delta
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|role| !matches!(role, "system" | "user" | "assistant" | "tool"))
+        {
+            delta.remove("role");
+        }
+        for field in [
+            "content",
+            "reasoning_content",
+            "reasoning",
+            "reasoning_text",
+        ] {
+            if delta
+                .get(field)
+                .is_some_and(|value| !value.is_string() && !value.is_null())
+            {
+                delta.remove(field);
+            }
+        }
+    }
+}
+
+/// Layer-1 policy for Chat Completions frames: missing envelope fields are
+/// filled, unknown roles/delta field types are dropped, and valid JSON that still
+/// does not look like a chunk is skipped. Bad JSON remains fatal.
+fn decode_chat_chunk_compat(data: &str) -> Result<Option<ChatCompletionChunk>> {
+    match serde_json::from_str::<ChatCompletionChunk>(data) {
+        Ok(chunk) => Ok(Some(chunk)),
+        Err(first_err) => {
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) else {
+                tracing::error!(
+                    error = %first_err,
+                    raw_data = %data,
+                    "Failed to deserialize ChatCompletionChunk from stream"
+                );
+                return Err(SamplingError::Serialization(first_err));
+            };
+            let looks_like_chunk = value.get("choices").is_some()
+                || value.get("usage").is_some()
+                || value.get("id").is_some()
+                || value.get("object").is_some();
+            if !looks_like_chunk {
+                tracing::debug!(
+                    event = %value.get("type").and_then(serde_json::Value::as_str).unwrap_or("<missing>"),
+                    "Skipping non-chunk Chat Completions SSE frame"
+                );
+                return Ok(None);
+            }
+            sanitize_chat_chunk_value(&mut value);
+            match serde_json::from_value::<ChatCompletionChunk>(value) {
+                Ok(chunk) => {
+                    tracing::debug!(
+                        error = %first_err,
+                        "Recovered ChatCompletionChunk by filling missing fields"
+                    );
+                    Ok(Some(chunk))
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        "Skipping unsupported ChatCompletionChunk"
+                    );
+                    Ok(None)
+                }
+            }
+        }
+    }
+}
+
+fn sanitize_chat_tool_call(value: &serde_json::Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let id = object
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    let kind = object
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|kind| !kind.is_empty());
+    let function = object
+        .get("function")
+        .and_then(serde_json::Value::as_object);
+    let name = function
+        .and_then(|function| function.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .is_some();
+    let arguments = function
+        .and_then(|function| function.get("arguments"))
+        .and_then(serde_json::Value::as_str)
+        .is_some();
+    id && kind && name && arguments
+}
+
+/// Fill a non-streaming Chat Completions response and drop tool calls whose
+/// required fields are absent. Extra fields are ignored by serde as usual.
+fn sanitize_chat_completion_value(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    fill_string_field(object, "id", "");
+    fill_string_field(object, "object", "chat.completion");
+    fill_u64_field(object, "created", 0);
+    fill_string_field(object, "model", "");
+    if !object
+        .get("choices")
+        .is_some_and(|choices| choices.is_array())
+    {
+        object.insert("choices".to_owned(), serde_json::Value::Array(Vec::new()));
+    }
+    if object
+        .get("usage")
+        .is_some_and(|usage| !usage.is_object() && !usage.is_null())
+    {
+        object.remove("usage");
+    }
+    if let Some(usage) = object
+        .get_mut("usage")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for field in ["prompt_tokens", "completion_tokens", "total_tokens"] {
+            fill_u32_counter(usage, field);
+        }
+    }
+    let Some(choices) = object
+        .get_mut("choices")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    choices.retain(|choice| choice.is_object());
+    for choice in choices {
+        let Some(choice) = choice.as_object_mut() else {
+            continue;
+        };
+        fill_u32_counter(choice, "index");
+        if !choice
+            .get("message")
+            .is_some_and(|message| message.is_object())
+        {
+            choice.insert(
+                "message".to_owned(),
+                serde_json::Value::Object(Default::default()),
+            );
+        }
+        let Some(message) = choice
+            .get_mut("message")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        if !message
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|role| matches!(role, "system" | "user" | "assistant" | "tool"))
+        {
+            message.insert(
+                "role".to_owned(),
+                serde_json::Value::String("assistant".to_owned()),
+            );
+        }
+        for field in ["content", "reasoning_content"] {
+            if message
+                .get(field)
+                .is_some_and(|value| !value.is_string() && !value.is_null())
+            {
+                message.remove(field);
+            }
+        }
+        if message
+            .get("tool_calls")
+            .is_some_and(|calls| !calls.is_array() && !calls.is_null())
+        {
+            message.remove("tool_calls");
+        }
+        if let Some(calls) = message
+            .get_mut("tool_calls")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            calls.retain(sanitize_chat_tool_call);
+        }
+        if choice
+            .get("finish_reason")
+            .is_some_and(|reason| !reason.is_string() && !reason.is_null())
+        {
+            choice.remove("finish_reason");
+        }
+    }
+}
+
+fn decode_chat_completion_compat(bytes: &[u8]) -> Result<ChatCompletionResponse> {
+    match serde_json::from_slice::<ChatCompletionResponse>(bytes) {
+        Ok(completion) => Ok(completion),
+        Err(first_err) => {
+            let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return Err(SamplingError::Serialization(first_err));
+            };
+            sanitize_chat_completion_value(&mut value);
+            serde_json::from_value::<ChatCompletionResponse>(value).map_err(|error| {
+                tracing::error!(
+                    error = %error,
+                    "Failed to deserialize ChatCompletionResponse after sanitizing"
+                );
+                SamplingError::Serialization(error)
+            })
+        }
+    }
+}
+
+/// Fill a non-streaming Responses body and drop output items the fork cannot
+/// represent. Unknown output tags are skipped; known text/tool items survive.
+fn decode_response_compat(bytes: &[u8]) -> Result<rs::Response> {
+    match serde_json::from_slice::<rs::Response>(bytes) {
+        Ok(response) => Ok(response),
+        Err(first_err) => {
+            let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return Err(SamplingError::Serialization(first_err));
+            };
+            sanitize_response_object(&mut value, Some("response.completed"));
+            serde_json::from_value::<rs::Response>(value).map_err(|error| {
+                tracing::error!(
+                    error = %error,
+                    "Failed to deserialize rs::Response after sanitizing"
+                );
+                SamplingError::Serialization(error)
+            })
+        }
+    }
+}
+
+fn sanitize_messages_message_object(object: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string_field(object, "id", "");
+    fill_string_field(object, "type", "message");
+    fill_string_field(object, "role", "assistant");
+    fill_string_field(object, "model", "");
+    if !object
+        .get("content")
+        .is_some_and(|content| content.is_array())
+    {
+        object.insert("content".to_owned(), serde_json::Value::Array(Vec::new()));
+    }
+    if let Some(content) = object
+        .get_mut("content")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        content.retain(|block| {
+            serde_json::from_value::<messages::ContentBlock>(block.clone()).is_ok()
+        });
+    }
+    if object
+        .get("stop_reason")
+        .is_some_and(|reason| !reason.is_string() && !reason.is_null())
+    {
+        object.remove("stop_reason");
+    }
+    if !object.get("usage").is_some_and(|usage| usage.is_object()) {
+        object.insert(
+            "usage".to_owned(),
+            serde_json::Value::Object(Default::default()),
+        );
+    }
+    if let Some(usage) = object
+        .get_mut("usage")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for field in [
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ] {
+            fill_u32_counter(usage, field);
+        }
+    }
+}
+
+fn sanitize_messages_response_value(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    sanitize_messages_message_object(object);
+}
+
+fn decode_messages_response_compat(bytes: &[u8]) -> Result<messages::MessagesResponse> {
+    match serde_json::from_slice::<messages::MessagesResponse>(bytes) {
+        Ok(response) => Ok(response),
+        Err(first_err) => {
+            let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return Err(SamplingError::Serialization(first_err));
+            };
+            sanitize_messages_response_value(&mut value);
+            serde_json::from_value::<messages::MessagesResponse>(value).map_err(|error| {
+                tracing::error!(
+                    error = %error,
+                    "Failed to deserialize MessagesResponse after sanitizing"
+                );
+                SamplingError::Serialization(error)
+            })
+        }
+    }
 }
 
 /// On `response.completed` / `response.incomplete`, rewrite `usage.total_tokens` to the live context length from `context_details`.
@@ -1065,23 +2187,22 @@ impl SamplingClient {
             return Err(err);
         }
 
-        let completion = serde_json::from_slice::<ChatCompletionResponse>(&bytes).map_err(|e| {
+        let completion = decode_chat_completion_compat(&bytes).map_err(|e| {
             let raw_body = String::from_utf8_lossy(&bytes);
             tracing::error!(
                 error = %e,
                 raw_body = %raw_body,
                 "Failed to deserialize ChatCompletionResponse"
             );
-            let err = SamplingError::Serialization(e);
             if let Some(dump) = dump {
                 dump.note_failure(
                     Some(status.as_u16()),
                     Some(&response_headers),
                     Some(bytes.as_ref()),
-                    &err,
+                    &e,
                 );
             }
-            err
+            e
         })?;
         if let (Some(note), Some(usage)) = (probe, completion.usage.as_ref()) {
             let (prompt, cached, completion_tokens, reasoning) =
@@ -1504,16 +2625,12 @@ impl SamplingClient {
                                     &stream_error,
                                 );
                             }
-                            Some(Err(stream_error))
+                            Some(Some(Err(stream_error)))
                         } else {
-                            Some(
-                                serde_json::from_str::<ChatCompletionChunk>(data).map_err(|e| {
-                                    tracing::error!(
-                                        error = %e,
-                                        raw_data = %data,
-                                        "Failed to deserialize ChatCompletionChunk from stream"
-                                    );
-                                    let err = SamplingError::Serialization(e);
+                            match decode_chat_chunk_compat(data) {
+                                Ok(Some(chunk)) => Some(Some(Ok(chunk))),
+                                Ok(None) => Some(None),
+                                Err(err) => {
                                     if let (Some(dump), Some(recorder)) =
                                         (&scan_dump, &scan_recorder)
                                     {
@@ -1524,9 +2641,9 @@ impl SamplingClient {
                                             &err,
                                         );
                                     }
-                                    err
-                                }),
-                            )
+                                    Some(Some(Err(err)))
+                                }
+                            }
                         }
                     }
                     Err(e) => {
@@ -1540,11 +2657,12 @@ impl SamplingClient {
                                 &err,
                             );
                         }
-                        Some(Err(err))
+                        Some(Some(Err(err)))
                     }
                 };
                 std::future::ready(item)
             })
+            .filter_map(std::future::ready)
             .map(move |item| {
                 // `stream_options.include_usage` makes the terminal chunk the
                 // only one carrying usage; providers that repeat it just add
@@ -1763,23 +2881,22 @@ impl SamplingClient {
             return Err(err);
         }
 
-        let response_obj = serde_json::from_slice::<rs::Response>(&bytes).map_err(|e| {
+        let response_obj = decode_response_compat(&bytes).map_err(|e| {
             let raw_body = String::from_utf8_lossy(&bytes);
             tracing::error!(
                 error = %e,
                 raw_body = %raw_body,
                 "Failed to deserialize rs::Response"
             );
-            let err = SamplingError::Serialization(e);
             if let Some(dump) = &dump {
                 dump.note_failure(
                     Some(status.as_u16()),
                     Some(&response_headers),
                     Some(bytes.as_ref()),
-                    &err,
+                    &e,
                 );
             }
-            err
+            e
         })?;
         Ok(response_obj)
     }
@@ -2045,10 +3162,20 @@ impl SamplingClient {
 
                         // LOCAL(responses-keepalive): keepalive is a transport heartbeat,
                         // not a model event; drop it before typed deserialization.
+                        // LOCAL(responses-audio): text-only requests never request audio;
+                        // audio lifecycle frames are no-ops for this stream.
                         // Intercept the non-standard doom-loop event before typed deserialization
                         // async-openai's event enum does not know it and would fail to parse it
                         // With the check disabled, `is_check_event` still guards against a server emitting it without opt-in (rollout skew)
+                        let audio_event = is_audio_event(&event.event, data);
+                        if audio_event {
+                            tracing::debug!(
+                                event_name = %event.event,
+                                "Ignoring Responses audio event for text-only request"
+                            );
+                        }
                         let swallow = is_keepalive_event(&event.event, data)
+                            || audio_event
                             || match &doom_loop_for_stream {
                                 Some(collector) => collector.absorb(&event.event, data),
                                 None => is_check_event(&event.event, data),
@@ -2066,38 +3193,52 @@ impl SamplingClient {
                             }
                             Some(Some(Err(stream_error)))
                         } else {
-                            let event = deserialize_response_event(data);
-                            if let (Some(dump), Some(recorder), Err(err)) =
-                                (&scan_dump, &scan_recorder, &event)
-                            {
-                                dump.note_stream_failure(
-                                    Some(scan_status.as_u16()),
-                                    Some(&scan_headers),
-                                    recorder,
-                                    err,
-                                );
-                            }
-                            if let Some(note) = &usage_probe {
-                                let usage = match &event {
-                                    Ok(rs::ResponseStreamEvent::ResponseCompleted(done)) => {
-                                        done.response.usage.as_ref()
+                            match decode_response_event_compat(data) {
+                                Ok(ResponsesEventOutcome::Event(event)) => {
+                                    if let Some(note) = &usage_probe {
+                                        let usage = match &event {
+                                            rs::ResponseStreamEvent::ResponseCompleted(done) => {
+                                                done.response.usage.as_ref()
+                                            }
+                                            rs::ResponseStreamEvent::ResponseIncomplete(done) => {
+                                                done.response.usage.as_ref()
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(usage) = usage {
+                                            crate::limit_probe::note_usage(
+                                                note,
+                                                usage.input_tokens,
+                                                usage.input_tokens_details.cached_tokens,
+                                                usage.output_tokens,
+                                                usage.output_tokens_details.reasoning_tokens,
+                                            );
+                                        }
                                     }
-                                    Ok(rs::ResponseStreamEvent::ResponseIncomplete(done)) => {
-                                        done.response.usage.as_ref()
-                                    }
-                                    _ => None,
-                                };
-                                if let Some(usage) = usage {
-                                    crate::limit_probe::note_usage(
-                                        note,
-                                        usage.input_tokens,
-                                        usage.input_tokens_details.cached_tokens,
-                                        usage.output_tokens,
-                                        usage.output_tokens_details.reasoning_tokens,
+                                    Some(Some(Ok(event)))
+                                }
+                                Ok(ResponsesEventOutcome::Ignored { event_type, reason }) => {
+                                    tracing::warn!(
+                                        event_type = %event_type,
+                                        reason,
+                                        "Skipping unsupported Responses event"
                                     );
+                                    Some(None)
+                                }
+                                Err(err) => {
+                                    if let (Some(dump), Some(recorder)) =
+                                        (&scan_dump, &scan_recorder)
+                                    {
+                                        dump.note_stream_failure(
+                                            Some(scan_status.as_u16()),
+                                            Some(&scan_headers),
+                                            recorder,
+                                            &err,
+                                        );
+                                    }
+                                    Some(Some(Err(err)))
                                 }
                             }
-                            Some(Some(event))
                         }
                     }
                     Err(e) => {
@@ -2290,25 +3431,23 @@ impl SamplingClient {
             return Err(err);
         }
 
-        let response_obj =
-            serde_json::from_slice::<messages::MessagesResponse>(&bytes).map_err(|e| {
-                let raw_body = String::from_utf8_lossy(&bytes);
-                tracing::error!(
-                    error = %e,
-                    raw_body = %raw_body,
-                    "Failed to deserialize MessagesResponse"
+        let response_obj = decode_messages_response_compat(&bytes).map_err(|e| {
+            let raw_body = String::from_utf8_lossy(&bytes);
+            tracing::error!(
+                error = %e,
+                raw_body = %raw_body,
+                "Failed to deserialize MessagesResponse"
+            );
+            if let Some(dump) = &dump {
+                dump.note_failure(
+                    Some(status.as_u16()),
+                    Some(&response_headers),
+                    Some(bytes.as_ref()),
+                    &e,
                 );
-                let err = SamplingError::Serialization(e);
-                if let Some(dump) = &dump {
-                    dump.note_failure(
-                        Some(status.as_u16()),
-                        Some(&response_headers),
-                        Some(bytes.as_ref()),
-                        &err,
-                    );
-                }
-                err
-            })?;
+            }
+            e
+        })?;
         Ok(response_obj)
     }
 
@@ -2545,31 +3684,25 @@ impl SamplingClient {
                                     &stream_error,
                                 );
                             }
-                            Some(Err(stream_error))
+                            Some(Some(Err(stream_error)))
                         } else {
-                            Some(
-                                serde_json::from_str::<messages::MessageStreamEvent>(data).map_err(
-                                    |e| {
-                                        tracing::error!(
-                                            error = %e,
-                                            raw_data = %data,
-                                            "Failed to deserialize MessageStreamEvent from stream"
+                            match decode_message_event_compat(data) {
+                                Ok(Some(event)) => Some(Some(Ok(event))),
+                                Ok(None) => Some(None),
+                                Err(err) => {
+                                    if let (Some(dump), Some(recorder)) =
+                                        (&scan_dump, &scan_recorder)
+                                    {
+                                        dump.note_stream_failure(
+                                            Some(scan_status.as_u16()),
+                                            Some(&scan_headers),
+                                            recorder,
+                                            &err,
                                         );
-                                        let err = SamplingError::Serialization(e);
-                                        if let (Some(dump), Some(recorder)) =
-                                            (&scan_dump, &scan_recorder)
-                                        {
-                                            dump.note_stream_failure(
-                                                Some(scan_status.as_u16()),
-                                                Some(&scan_headers),
-                                                recorder,
-                                                &err,
-                                            );
-                                        }
-                                        err
-                                    },
-                                ),
-                            )
+                                    }
+                                    Some(Some(Err(err)))
+                                }
+                            }
                         }
                     }
                     Err(e) => {
@@ -2583,11 +3716,12 @@ impl SamplingClient {
                                 &err,
                             );
                         }
-                        Some(Err(err))
+                        Some(Some(Err(err)))
                     }
                 };
                 std::future::ready(item)
             })
+            .filter_map(std::future::ready)
             .boxed();
 
         Ok((
@@ -4079,6 +5213,321 @@ mod tests {
         );
     }
 
+    /// The Layer-1 whitelist must stay in sync with the fork's enum; otherwise a
+    /// known event could be treated as unknown and silently skipped.
+    #[test]
+    fn known_responses_event_type_list_matches_enum() {
+        for ty in KNOWN_RESPONSES_EVENT_TYPES {
+            let raw = format!(r#"{{"type":"{ty}"}}"#);
+            if let Err(err) = serde_json::from_str::<rs::ResponseStreamEvent>(&raw) {
+                assert!(
+                    !err.to_string().contains("unknown variant"),
+                    "{ty} is not a ResponseStreamEvent variant: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn known_output_item_type_list_matches_enum() {
+        for ty in KNOWN_OUTPUT_ITEM_TYPES {
+            let raw = format!(r#"{{"type":"{ty}"}}"#);
+            if let Err(err) = serde_json::from_str::<rs::OutputItem>(&raw) {
+                assert!(
+                    !err.to_string().contains("unknown variant"),
+                    "{ty} is not an OutputItem variant: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decode_response_event_compat_skips_unknown_non_terminal_event() {
+        let outcome = decode_response_event_compat(
+            r#"{"type":"response.future_progress","sequence_number":1,"delta":"x"}"#,
+        )
+        .expect("unknown non-terminal event is recoverable");
+        assert!(matches!(outcome, ResponsesEventOutcome::Ignored { .. }));
+    }
+
+    #[test]
+    fn decode_response_event_compat_skips_untyped_json_frame() {
+        let outcome = decode_response_event_compat(r#"{"sequence_number":1}"#)
+            .expect("untyped frame is recoverable");
+        assert!(matches!(
+            outcome,
+            ResponsesEventOutcome::Ignored {
+                reason: "missing_event_type",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn decode_response_event_compat_skips_known_event_with_bad_payload() {
+        let outcome = decode_response_event_compat(r#"{"type":"response.output_text.delta"}"#)
+            .expect("known non-terminal event with missing fields is recoverable");
+        assert!(matches!(
+            outcome,
+            ResponsesEventOutcome::Ignored {
+                reason: "unparseable_non_terminal_event",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn decode_response_event_compat_keeps_bad_json_fatal() {
+        let err = decode_response_event_compat("{not-json").expect_err("bad JSON is fatal");
+        assert!(matches!(err, SamplingError::Serialization(_)));
+    }
+
+    #[test]
+    fn decode_response_event_compat_keeps_terminal_payload_failure_fatal() {
+        let err =
+            decode_response_event_compat(r#"{"type":"response.completed","sequence_number":1}"#)
+                .expect_err("terminal parse failure is fatal");
+        assert!(matches!(err, SamplingError::Serialization(_)));
+    }
+
+    #[test]
+    fn decode_response_event_compat_maps_unknown_terminal_event() {
+        let raw = format!(
+            r#"{{"type":"response.future.completed","sequence_number":1,"response":{EMPTY_RESPONSE_JSON}}}"#
+        );
+        let outcome = decode_response_event_compat(&raw).expect("unknown terminal event maps");
+        let ResponsesEventOutcome::Event(rs::ResponseStreamEvent::ResponseCompleted(done)) =
+            outcome
+        else {
+            panic!("expected mapped ResponseCompleted");
+        };
+        assert_eq!(done.sequence_number, 1);
+    }
+
+    #[test]
+    fn sanitize_responses_value_drops_audio_and_unknown_output_items() {
+        let mut value: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"type":"response.completed","sequence_number":1,"response":{EMPTY_RESPONSE_JSON}}}"#
+        ))
+        .expect("fixture parses");
+        value["response"]["output"] = serde_json::json!([
+            {
+                "type": "message",
+                "id": "msg",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "annotations": [], "text": "hi"}]
+            },
+            {"type": "audio", "id": "aud"},
+            {"type": "future_item", "id": "future"}
+        ]);
+
+        assert!(sanitize_responses_value(&mut value));
+        let output = value
+            .pointer("/response/output")
+            .and_then(|value| value.as_array())
+            .expect("output array present");
+        assert_eq!(output.len(), 1);
+
+        let event: rs::ResponseStreamEvent =
+            serde_json::from_value(value).expect("sanitized completed event parses");
+        let rs::ResponseStreamEvent::ResponseCompleted(done) = event else {
+            panic!("expected ResponseCompleted");
+        };
+        assert_eq!(done.response.output.len(), 1);
+    }
+
+    #[test]
+    fn sanitize_responses_value_fills_missing_terminal_envelope() {
+        let mut value = serde_json::json!({
+            "type": "response.completed",
+            "sequence_number": 1,
+            "response": {"output": []}
+        });
+        assert!(sanitize_responses_value(&mut value));
+        let event: rs::ResponseStreamEvent =
+            serde_json::from_value(value).expect("terminal envelope defaults");
+        let rs::ResponseStreamEvent::ResponseCompleted(done) = event else {
+            panic!("expected ResponseCompleted");
+        };
+        assert_eq!(done.response.status, rs::Status::Completed);
+        assert!(done.response.id.is_empty());
+        assert_eq!(done.response.object, "response");
+    }
+
+    #[test]
+    fn sanitize_output_item_repairs_message_envelope_and_content() {
+        let mut item = serde_json::json!({
+            "type": "message",
+            "id": "msg",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "hi",
+                    "annotations": [{"type": "future_annotation"}]
+                },
+                {"type": "refusal"}
+            ]
+        });
+        assert!(sanitize_output_item(&mut item));
+        assert_eq!(item["role"], "assistant");
+        assert_eq!(item["status"], "completed");
+        assert_eq!(item["content"][0]["annotations"], serde_json::json!([]));
+        assert_eq!(item["content"][1]["refusal"], "");
+        let parsed: rs::OutputItem =
+            serde_json::from_value(item).expect("repaired output item parses");
+        let rs::OutputItem::Message(message) = parsed else {
+            panic!("expected Message output item");
+        };
+        assert_eq!(message.content.len(), 2);
+    }
+
+    #[test]
+    fn decode_message_event_compat_skips_unknown_and_shape_shifted_events() {
+        let unknown = decode_message_event_compat(r#"{"type":"message_future_event","foo":1}"#)
+            .expect("unknown event is recoverable");
+        assert!(unknown.is_none());
+
+        let missing_delta =
+            decode_message_event_compat(r#"{"type":"content_block_delta","index":0}"#)
+                .expect("shape-shifted event is recoverable");
+        assert!(missing_delta.is_none());
+    }
+
+    #[test]
+    fn decode_message_event_compat_keeps_bad_json_fatal() {
+        let err = decode_message_event_compat("{not-json").expect_err("bad JSON is fatal");
+        assert!(matches!(err, SamplingError::Serialization(_)));
+    }
+
+    #[test]
+    fn decode_message_event_compat_sanitizes_message_start_content() {
+        let event = decode_message_event_compat(
+            r#"{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"x","content":[{"type":"text","text":"hi"},{"type":"future_block"}]}}"#,
+        )
+        .expect("message_start is recoverable")
+        .expect("message_start is parsed");
+        let messages::MessageStreamEvent::MessageStart { message } = event else {
+            panic!("expected MessageStart");
+        };
+        assert_eq!(message.content.len(), 1);
+        assert!(matches!(
+            &message.content[0],
+            messages::ContentBlock::Text { .. }
+        ));
+    }
+
+    #[test]
+    fn decode_message_event_compat_synthesizes_malformed_error() {
+        let event = decode_message_event_compat(r#"{"type":"error","error":{}}"#)
+            .expect("malformed error payload is recoverable")
+            .expect("error event is surfaced");
+        let messages::MessageStreamEvent::Error { error } = event else {
+            panic!("expected Error event");
+        };
+        assert_eq!(error.r#type, "error");
+        assert_eq!(error.message, "malformed error event");
+    }
+
+    #[test]
+    fn decode_chat_chunk_compat_fills_missing_envelope() {
+        let chunk = decode_chat_chunk_compat(r#"{"choices":[{"delta":{"content":"hi"}}]}"#)
+            .expect("minimal chunk is recoverable")
+            .expect("chunk is parsed");
+        assert_eq!(chunk.choices[0].delta.content.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn decode_chat_chunk_compat_skips_non_chunk_frames_and_unknown_roles() {
+        let heartbeat =
+            decode_chat_chunk_compat(r#"{"type":"ping"}"#).expect("heartbeat is recoverable");
+        assert!(heartbeat.is_none());
+
+        let chunk = decode_chat_chunk_compat(
+            r#"{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"role":"critic","content":"hi"}}]}"#,
+        )
+        .expect("unknown role is recoverable")
+        .expect("chunk is parsed");
+        assert!(chunk.choices[0].delta.role.is_none());
+        assert_eq!(chunk.choices[0].delta.content.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn decode_chat_chunk_compat_keeps_bad_json_fatal() {
+        let err = decode_chat_chunk_compat("{not-json").expect_err("bad JSON is fatal");
+        assert!(matches!(err, SamplingError::Serialization(_)));
+    }
+
+    #[test]
+    fn decode_chat_completion_compat_fills_missing_envelope() {
+        let completion = decode_chat_completion_compat(
+            br#"{"id":123,"object":false,"created":"bad","model":7,"future_envelope":true,"choices":[{"future_choice":1,"message":{"future_message":2,"content":"hi"}}]}"#,
+        )
+        .expect("minimal completion is recoverable");
+        assert_eq!(completion.id, "");
+        assert_eq!(completion.object, "chat.completion");
+        assert_eq!(completion.created, 0);
+        assert_eq!(completion.model, "");
+        assert_eq!(completion.choices[0].message.content.as_deref(), Some("hi"));
+        assert!(matches!(
+            completion.choices[0].message.role,
+            Role::Assistant
+        ));
+    }
+
+    #[test]
+    fn decode_messages_response_compat_drops_unknown_content_blocks() {
+        let response = decode_messages_response_compat(
+            br#"{"id":"m","type":"message","role":"assistant","model":"x","future_field":1,"content":[{"type":"text","text":"hi","future_field":2},{"type":"future_block","x":1}],"usage":{"input_tokens":1,"output_tokens":2}}"#,
+        )
+        .expect("unknown content block is dropped");
+        assert_eq!(response.content.len(), 1);
+        assert!(matches!(
+            &response.content[0],
+            messages::ContentBlock::Text { .. }
+        ));
+    }
+
+    #[test]
+    fn decode_response_compat_drops_audio_output_items() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(EMPTY_RESPONSE_JSON).expect("fixture parses");
+        value["future_field"] = serde_json::json!(1);
+        value["output"] = serde_json::json!([
+            {
+                "type": "message",
+                "id": "msg",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "annotations": [], "text": "hi"}]
+            },
+            {"type": "audio", "id": "aud"}
+        ]);
+        let bytes = serde_json::to_vec(&value).expect("fixture serializes");
+        let response = decode_response_compat(&bytes).expect("audio item is dropped");
+        assert_eq!(response.output.len(), 1);
+        assert!(matches!(&response.output[0], rs::OutputItem::Message(_)));
+    }
+
+    #[test]
+    fn decode_response_compat_fills_partial_usage() {
+        let response = decode_response_compat(
+            br#"{"id":42,"object":5,"created_at":"bad","model":false,"status":"future","output":[],"error":{"future":1},"text":{"format":{"type":"future"}},"usage":{"input_tokens":3,"output_tokens":4}}"#,
+        )
+        .expect("partial usage is filled");
+        assert_eq!(response.id, "");
+        assert_eq!(response.object, "response");
+        assert_eq!(response.created_at, 0);
+        assert_eq!(response.model, "");
+        assert_eq!(response.status, rs::Status::Completed);
+        let usage = response.usage.expect("usage is retained");
+        assert_eq!(usage.input_tokens, 3);
+        assert_eq!(usage.output_tokens, 4);
+        assert_eq!(usage.total_tokens, 7);
+        assert_eq!(usage.input_tokens_details.cached_tokens, 0);
+        assert_eq!(usage.output_tokens_details.reasoning_tokens, 0);
+    }
+
     /// Responses `keepalive` is a transport heartbeat, not a typed event. It is
     /// recognized by either the SSE event name or the payload's top-level `type`,
     /// and is dropped before `deserialize_response_event` sees it.
@@ -4103,6 +5552,89 @@ mod tests {
             "response.output_text.delta",
             r#"{"type":"response.output_text.delta","delta":"hi"}"#
         ));
+    }
+
+    /// Audio output events are no-ops for text-only requests. A gateway may tag
+    /// them with the SSE `event:` name, the payload `type`, or both.
+    #[test]
+    fn is_audio_event_matches_name_or_payload_type() {
+        assert!(is_audio_event("response.audio.done", "not json"));
+        assert!(is_audio_event("response.output_audio.delta", ""));
+        assert!(is_audio_event(
+            "message",
+            r#"{"type":"response.audio.transcript.delta","delta":"hi"}"#
+        ));
+        assert!(is_audio_event(
+            "message",
+            r#"{"type":"response.output_audio.done","sequence_number":1}"#
+        ));
+        // A text delta quoting the prefix must not be swallowed.
+        assert!(!is_audio_event(
+            "message",
+            r#"{"type":"response.output_text.delta","delta":"response.audio."}"#
+        ));
+        // Malformed payloads are forwarded so the strict parser can report them.
+        assert!(!is_audio_event(
+            "message",
+            "garbage response.audio. garbage"
+        ));
+        assert!(!is_audio_event(
+            "response.output_text.delta",
+            r#"{"type":"response.output_text.delta","delta":"hi"}"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn response_stream_skips_audio_events_for_text_only_request() {
+        let reply = format!(
+            "event: response.audio.done\n\
+             data: {{\"type\":\"response.audio.done\",\"sequence_number\":1,\"response_id\":\"resp_mock\",\"item_id\":\"msg_mock\",\"output_index\":0,\"content_index\":0}}\n\n\
+             data: {{\"type\":\"response.audio.transcript.delta\",\"sequence_number\":2,\"item_id\":\"msg_mock\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}}\n\n\
+             data: {{\"type\":\"response.output_audio.delta\",\"sequence_number\":3,\"item_id\":\"msg_mock\",\"output_index\":0,\"content_index\":0,\"delta\":\"aGk=\"}}\n\n\
+             data: {{\"type\":\"response.completed\",\"sequence_number\":4,\"response\":{EMPTY_RESPONSE_JSON}}}\n\n"
+        );
+        let app = Router::new().route(
+            "/v1/responses",
+            post(move || {
+                let reply = reply.clone();
+                async move {
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(axum::body::Body::from(reply))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = SamplingClient::new(SamplerConfig {
+            base_url: format!("http://{addr}/v1"),
+            api_backend: ApiBackend::Responses,
+            ..minimal_config()
+        })
+        .unwrap();
+        let request = rs::CreateResponse {
+            input: rs::InputParam::Text("hi".to_owned()),
+            ..Default::default()
+        };
+        let (mut stream, _, _) = client
+            .create_response_stream(CreateResponseWrapper::new(request))
+            .await
+            .expect("streaming request should succeed");
+
+        let event = stream
+            .next()
+            .await
+            .expect("completed event should follow the audio frames")
+            .expect("audio events must not fail the stream");
+        assert!(
+            matches!(event, rs::ResponseStreamEvent::ResponseCompleted(_)),
+            "expected ResponseCompleted, got {event:?}"
+        );
+        server.abort();
     }
 
     #[tokio::test]

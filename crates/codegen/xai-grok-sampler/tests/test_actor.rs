@@ -1333,26 +1333,23 @@ async fn messages_empty_refusal_completes_without_retry() {
 async fn messages_unparseable_event_is_fatal_without_retry() {
     let counter = Arc::new(AtomicU32::new(0));
     let counter_handler = Arc::clone(&counter);
-    let app =
-        Router::new().route(
-            "/v1/messages",
-            post(move || {
-                let counter = Arc::clone(&counter_handler);
-                async move {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    let mut events =
-                        sse::messages_api_events("hello", "messages-compatible-model", "end_turn");
-                    // Replace the tail with a `message_delta` missing the required `delta` field, which fails MessageStreamEvent serde
-                    events.truncate(4);
-                    events.push(Event::default().data(
-                        json!({"type":"message_delta","usage":{"output_tokens":1}}).to_string(),
-                    ));
-                    Sse::new(stream::iter(
-                        events.into_iter().map(Ok::<_, std::convert::Infallible>),
-                    ))
-                }
-            }),
-        );
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let counter = Arc::clone(&counter_handler);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut events =
+                    sse::messages_api_events("hello", "messages-compatible-model", "end_turn");
+                // Replace the tail with malformed JSON, which fails MessageStreamEvent serde deterministically
+                events.truncate(4);
+                events.push(Event::default().data("{not-json"));
+                Sse::new(stream::iter(
+                    events.into_iter().map(Ok::<_, std::convert::Infallible>),
+                ))
+            }
+        }),
+    );
     let server = MockServer::spawn(app).await;
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let handle = SamplerActor::spawn(

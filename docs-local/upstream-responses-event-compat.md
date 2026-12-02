@@ -197,6 +197,71 @@ OpenAI 官方 Node/Java/PHP SDK 都已把它当 no-op；本仓库此前没有这
 - `response_stream_skips_keepalive_heartbeat`：mock SSE 先发 keepalive 再发
   `response.completed`，断言流拿到 completed 且不报错。
 
+## 2026-12-02 追加：`response.audio.done`（Phase 1 已修）
+
+### 症状
+
+文本请求的 Responses 流里出现 `response.audio.done`，整轮失败：
+
+```
+serialization error: unknown variant `response.audio.done`,
+expected one of `response.created`, `response.in_progress`, ...
+```
+
+`response.audio.*` / `response.output_audio.*` 是音频输出事件族；当前客户端只请求
+文本输出，不声明 audio modality，这些帧对文本轮次没有语义。但
+`ResponseStreamEvent` 是封闭枚举，未知 `type` 直接判成 `Serialization` 且不重试。
+
+### 修法（Phase 1）
+
+在 Layer-1 SSE `scan` 里、`deserialize_response_event` 之前拦截：
+
+- `crates/codegen/xai-grok-sampler/src/client.rs`：
+  `is_audio_event(event_name, data)` —— SSE `event:` 名或 payload 顶层 `type`
+  以 `response.audio.` / `response.output_audio.` 开头即命中；
+- 命中后 `Some(None)` 丢弃，不进入严格类型解析；跳过时打 debug 日志；
+- 严格解析器和其他未知事件的行为不变，未知非音频事件仍按 `Serialization` 失败。
+
+### 边界
+
+- 只处理顶层音频事件。`response.completed.response.output[]` 里的音频
+  `OutputItem` 仍可能解析失败，需要 Phase 2 剥离或 Phase 3 fork 升级。
+- 如果音频事件是最后一帧、后面没有 `response.completed`，流会以「没有终止事件」
+  结束，沿用现有 actor 的可重试错误语义。
+
+### 验证
+
+- `is_audio_event_matches_name_or_payload_type`
+- `response_stream_skips_audio_events_for_text_only_request`
+
+诊断、方案与测试矩阵见
+[`responses-audio-event-fix-2026-12-02.md`](responses-audio-event-fix-2026-12-02.md)。
+
+### 第二轮：通用非终止帧容错（2026-12-02）
+
+音频只是最明显的一类。为避免同类协议增量继续终结 ReAct loop，Layer-1 对三类
+流式后端统一采用「非终止帧可跳过、坏 JSON 和终止事件仍严格」的策略：
+
+- **Responses**：已知/未知非终止事件解析失败时跳过并 warn；未知终止事件若带
+  标准 `response` 体，按后缀映射到 `response.completed/failed/incomplete`；
+  `response.output[]` 与 `message.content[]` 中的未知 / 音频 item 在解析前丢弃；
+  已知 message item 补齐 `id/role/status/content/annotations/text`，清洗后仍无法
+  解析的 output item 也丢弃；`error` / `text` / `reasoning` 等可选字段无法解析时
+  丢弃，保留终止事件。
+- **Messages**：未知事件、未知 content block / delta、缺字段的非终止事件跳过；
+  畸形 `error` 事件补齐字段或合成可读 Error；`message_delta` / `usage` /
+  `StreamDelta` 等常用字段缺省化。
+- **Chat Completions**：补齐缺失的 chunk envelope，移除未知 role / 非字符串
+  delta 字段，跳过非 chunk 的合法 JSON 帧；坏 JSON 仍 fatal。
+- **非流式**：Chat / Responses / Messages 各自增加 sanitize 入口：缺省 envelope，
+  丢弃未知 output item / content block / tool call，补齐 usage 计数与
+  `input_tokens_details` / `output_tokens_details`，保留已知字段；额外字段由
+  serde 默认忽略。
+
+已知响应 `response.completed` 里带未知 item 时会丢 item 但保留终止事件；如果
+真实网关在终止事件里持续塞未知必填枚举，仍需升级 `async-openai` fork 的 raw
+fallback（Phase 3）。
+
 ## 未验证项（后续若要收口）
 
 - `gpt-5.6-luna`（token-unlimited.com）是否还发 `response.reasoning.delta` ——

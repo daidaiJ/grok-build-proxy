@@ -105,6 +105,7 @@ impl CacheControl {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {
+        #[serde(default)]
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<CacheControl>,
@@ -128,12 +129,15 @@ pub enum ContentBlock {
         cache_control: Option<CacheControl>,
     },
     Thinking {
+        #[serde(default)]
         thinking: String,
+        #[serde(default)]
         signature: String,
     },
     /// Encrypted reasoning the model chose to redact: an opaque `data` blob, never plaintext.
     /// Parsed so a stream carrying one deserializes instead of failing the whole event parse; request-building and the sampler never construct one.
     RedactedThinking {
+        #[serde(default)]
         data: String,
     },
 }
@@ -207,13 +211,18 @@ pub struct Metadata {
 /// Non-streaming response from POST /v1/messages
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessagesResponse {
+    #[serde(default)]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default)]
     pub r#type: String, // "message"
+    #[serde(default)]
     pub role: String, // "assistant"
+    #[serde(default)]
     pub content: Vec<ContentBlock>,
+    #[serde(default)]
     pub model: String,
     pub stop_reason: Option<StopReason>,
+    #[serde(default)]
     pub usage: MessagesUsage,
 }
 
@@ -253,7 +262,9 @@ impl StopReason {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MessagesUsage {
+    #[serde(default)]
     pub input_tokens: u32,
+    #[serde(default)]
     pub output_tokens: u32,
     #[serde(default)]
     pub cache_creation_input_tokens: u32,
@@ -273,7 +284,9 @@ pub enum MessageStreamEvent {
         message: MessagesResponse,
     },
     MessageDelta {
+        #[serde(default)]
         delta: MessageDeltaBody,
+        #[serde(default)]
         usage: MessageDeltaUsage,
     },
     MessageStop,
@@ -294,7 +307,7 @@ pub enum MessageStreamEvent {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MessageDeltaBody {
     pub stop_reason: Option<StopReason>,
     /// The stop sequence that was matched, present only when `stop_reason == "stop_sequence"`; `None` otherwise.
@@ -322,6 +335,7 @@ pub struct StopDetails {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MessageDeltaUsage {
+    #[serde(default)]
     pub output_tokens: u32,
     #[serde(default)]
     pub input_tokens: Option<u32>,
@@ -335,10 +349,22 @@ pub struct MessageDeltaUsage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamDelta {
-    TextDelta { text: String },
-    InputJsonDelta { partial_json: String },
-    ThinkingDelta { thinking: String },
-    SignatureDelta { signature: String },
+    TextDelta {
+        #[serde(default)]
+        text: String,
+    },
+    InputJsonDelta {
+        #[serde(default)]
+        partial_json: String,
+    },
+    ThinkingDelta {
+        #[serde(default)]
+        thinking: String,
+    },
+    SignatureDelta {
+        #[serde(default)]
+        signature: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -494,6 +520,49 @@ mod tests {
             Some(&serde_json::json!("redacted_thinking"))
         );
         assert_eq!(json.get("data"), Some(&serde_json::json!("abc")));
+    }
+
+    #[test]
+    fn message_delta_without_payload_uses_defaults() {
+        let event: MessageStreamEvent =
+            serde_json::from_str(r#"{"type":"message_delta"}"#).expect("message_delta defaults");
+        match event {
+            MessageStreamEvent::MessageDelta { delta, usage } => {
+                assert!(delta.stop_reason.is_none());
+                assert_eq!(usage.output_tokens, 0);
+            }
+            other => panic!("expected MessageDelta, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn message_start_tolerates_missing_usage_and_content() {
+        let event: MessageStreamEvent = serde_json::from_str(
+            r#"{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"x"}}"#,
+        )
+        .expect("message_start defaults");
+        match event {
+            MessageStreamEvent::MessageStart { message } => {
+                assert_eq!(message.id, "m");
+                assert!(message.content.is_empty());
+                assert_eq!(message.usage.input_tokens, 0);
+            }
+            other => panic!("expected MessageStart, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stream_delta_missing_fields_defaults_to_empty() {
+        let event: MessageStreamEvent = serde_json::from_str(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta"}}"#,
+        )
+        .expect("text delta defaults");
+        match event {
+            MessageStreamEvent::ContentBlockDelta { delta, .. } => {
+                assert!(matches!(delta, StreamDelta::TextDelta { text } if text.is_empty()));
+            }
+            other => panic!("expected ContentBlockDelta, got {other:?}"),
+        }
     }
 
     #[test]
