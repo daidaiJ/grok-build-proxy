@@ -365,6 +365,23 @@ pub(super) async fn run_session(
         mpsc::unbounded_channel::<super::turn_task::TurnCompletionMsg>();
     let mut turn_end_queue = super::turn_end_hooks::TurnEndQueue::spawn(session.clone());
     tracing::debug!("fs_notify_config: {:?}", fs_notify_config);
+    {
+        let idle = crate::util::config::resolve_idle_wait_compact_settings();
+        let replay = crate::util::config::resolve_replay_diet_policy();
+        let steer = crate::util::config::follow_up_steer_enabled().await;
+        xai_grok_telemetry::unified_log::info(
+            "shell.session.config",
+            Some(session.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "model_id": &session.model_id,
+                "follow_up_behavior": if steer { "steer" } else { "queue" },
+                "replay_diet": replay.enabled,
+                "idle_wait_compact": idle.enabled,
+                "idle_microcompact": idle.microcompact_enabled,
+                "subagent": session.startup_hints.is_subagent,
+            })),
+        );
+    }
     let mut replay_buffer = ReplayBuffer::new(session.buffering_settings.clone());
     let event_tx_for_flush_timer = session.event_tx.clone();
     let buffering_flush_interval = replay_buffer.max_wait_duration_ms();

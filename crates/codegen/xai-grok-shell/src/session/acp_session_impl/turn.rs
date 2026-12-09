@@ -1495,8 +1495,9 @@ impl SessionActor {
             })),
         );
         let turn_tool_count = self.events.tool_count_this_turn();
+        let prompt_bill = self.chat_state_handle.try_get_prompt_usage().await.ok().flatten();
         if !prompt_was_blocked
-            && let Ok(Some(bill)) = self.chat_state_handle.try_get_prompt_usage().await
+            && let Some(bill) = prompt_bill.as_ref()
         {
             turn_completion_emitter.record_turn_usage(
                 bill.totals.total_tokens(),
@@ -1505,11 +1506,35 @@ impl SessionActor {
                     .await,
             );
         }
-        turn_completion_emitter.emit(
-            TurnTelemetryOutcome::from_result(&result),
-            turn_duration_ms,
-            turn_tool_count,
+        let turn_outcome = TurnTelemetryOutcome::from_result(&result);
+        let turn_outcome_label: &'static str = turn_outcome.outcome.into();
+        xai_grok_telemetry::unified_log::info(
+            "shell.turn.summary",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "prompt_id": prompt_id,
+                "turn_id": current_prompt_index as u64,
+                "model_id": &turn_model_id,
+                "outcome": turn_outcome_label,
+                "cancellation_category": turn_outcome.cancellation_category.as_deref(),
+                "error_category": turn_outcome.error_category.as_deref(),
+                "error_code": turn_outcome.error_code.as_deref(),
+                "duration_ms": turn_duration_ms,
+                "tool_calls": turn_tool_count,
+                "blocked": prompt_was_blocked,
+                "prompt_tokens": prompt_bill.as_ref().map(|b| b.totals.input_tokens).unwrap_or(0),
+                "completion_tokens": prompt_bill.as_ref().map(|b| b.totals.output_tokens).unwrap_or(0),
+                "cached_prompt_tokens": prompt_bill.as_ref().map(|b| b.totals.cached_read_tokens).unwrap_or(0),
+                "cache_creation_tokens": prompt_bill.as_ref().map(|b| b.totals.cache_creation_tokens).unwrap_or(0),
+                "reasoning_tokens": prompt_bill.as_ref().map(|b| b.totals.reasoning_tokens).unwrap_or(0),
+                "total_tokens": prompt_bill.as_ref().map(|b| b.totals.total_tokens()).unwrap_or(0),
+                "model_calls": prompt_bill.as_ref().map(|b| b.totals.model_calls).unwrap_or(0),
+                "failed_model_calls": prompt_bill.as_ref().map(|b| b.totals.failed_model_calls).unwrap_or(0),
+                "cost_usd_ticks": prompt_bill.as_ref().and_then(|b| b.totals.cost_usd_ticks),
+                "usage_incomplete": prompt_bill.as_ref().map(|b| b.incomplete).unwrap_or(false),
+            })),
         );
+        turn_completion_emitter.emit(turn_outcome, turn_duration_ms, turn_tool_count);
         let bridge_outcome = turn_result_to_hook_outcome(&result);
         self.observability_bridge
             .emit(xai_tool_protocol::session_event::SessionEvent::TurnEnded {

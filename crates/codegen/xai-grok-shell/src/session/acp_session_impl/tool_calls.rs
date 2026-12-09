@@ -1007,6 +1007,14 @@ impl SessionActor {
                         Some(serde_json::json!({
                             "tool_name": prepared.tool_name.as_str(),
                             "tool_call_id": prepared.call_id.as_str(),
+                            "tool_id": prepared.tool_id.as_str(),
+                            "turn_id": turn,
+                            "args_bytes": prepared.authored_arguments().len(),
+                            "result_bytes": result
+                                .as_ref()
+                                .ok()
+                                .map(|tool_result| tool_result.prompt_text.len())
+                                .unwrap_or(0),
                             "elapsed_ms": duration_ms,
                             "success": success,
                             "outcome": crate::session::telemetry::coarse_span_outcome(

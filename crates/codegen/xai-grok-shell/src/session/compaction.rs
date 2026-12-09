@@ -2250,6 +2250,24 @@ impl SessionActor {
                 span.record("compaction_itl_max_ms", ms as i64);
             }
         }
+        xai_grok_telemetry::unified_log::info(
+            "shell.compaction.completed",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "turn_id": self.current_turn_number.get(),
+                "trigger": trigger_str,
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "freed_tokens": tokens_before.saturating_sub(tokens_after),
+                "model_id": &model_id,
+                "summary_chars": compact_output.content.chars().count(),
+                "two_pass_used": two_pass_used,
+                "segments_queued": segments_queued,
+                "degenerate_retries": telemetry.degenerate_rejections,
+                "input_overflow_retries": input_overflow_rejections,
+                "truncated": compact_output.truncated,
+            })),
+        );
         compaction.complete(
             xai_grok_telemetry::events::CompactionCompleteStats {
                 tokens_after,
