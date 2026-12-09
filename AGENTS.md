@@ -7,6 +7,9 @@
 
 ## 🔄 Handoff 摘要
 
+### fork-harness-efficiency-special — 立项评估完成（待排期）
+- **状态：** 两专题已入库（`732457c7`）；评估见 `docs-local/harness-efficiency-special-2026-12/README.md`（7d：$8.83、命中 97.44%、send-now 取消 $0.94/10.7%）；本轮未改代码，候选清单待用户排期。
+
 ### harness-cost-p0-p1 — in-progress（长程观察）
 - **当前状态：** P0 v1.0.83、P1 v1.0.84、replay diet 开关 v1.0.85、冷窗口 microcompaction v1.0.86 已发版；v1.0.87 已部署（`grok 1.0.87 (431630d2fb6f)`），运行中的旧 TUI 仍为 1.0.86，重启后生效。
 - **关键证据：** `docs-local/token-economy-port/p1-observation-2026-11-26.md`（首阶段：长回合输入成本 -9~-27%，命中中位 99%）；`replay-diet-2026-11-21.md`；release 46120857404 双绿，v1.0.86 Windows zip sha256 `18589be8…` 已核对；PATCHES 七十九~八十二期。
@@ -20,12 +23,10 @@
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
 ### 未验证事项
-- [x] release 46120857404 双绿、v1.0.86 Windows zip sha256 `18589be8…` 核对
-- [x] 本机部署 v1.0.86 并保留 1.0.85 回滚（重启 TUI 后生效）
-- [x] 账本 composition 字段落盘；`/stats` 行待抽样
-- [ ] replay diet A/B：本机 config 已设 `replay_diet = false`（A 组），B 组改 `true` 后用新会话对照
+- [ ] `/stats` 行抽样（composition 字段已落盘）
+- [ ] replay diet A/B：本机未显式设该键（默认开，7d 20 次事件）；需显式设 true/false 后用新会话对照
 - [ ] relay 已见 2 次（24 条缺 1）；idle-wait 0 fired 根因=outstanding_tasks 门控（15 次 skipped 全为此因）；冷窗口 diet 已部署
-- [ ] 冷窗口 microcompact 活体验收（v1.0.86 已部署，重启后生效）：普通空闲 >330s 应出现 `shell.idle_microcompact.fired`；有排队用户输入时应先出现 `shell.idle_maintenance.deferred` 且不压缩；下一条 prompt 首个请求不应新增 cache 未命中
+- [ ] 冷窗口 microcompact 后续观察：16 fired/27 skipped 已见；继续看下一条 prompt 是否新增 cache 未命中
 - [ ] `apikey.casa/v1` 真实端点验证 — key 返回 `API_KEY_DISABLED`；本地 mock 流式 Responses/Chat 已 PASS，换 key 后复跑 `D:\tmp\verify_grok_protocol.py`
 
 ## 代码理解（2026-10-03）
@@ -82,7 +83,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
 - token 经济二轮 — P1 首阶段台账（11-22–26）已出：长回合输入成本 -9~-27%、命中中位 99%；idle-wait 0 fired 已定位为 outstanding_tasks 门控，冷窗口 diet 已部署待验收；待 12-10 或 10 个长会话续观；`token-economy-port/p1-observation-2026-11-26.md`。
 - 冷窗口 microcompaction — v1.0.86 已发版；v1.0.87 已部署（`ce59a6b2…`），重启 TUI 后生效；验收 `shell.idle_microcompact.fired/skipped`；PATCHES 八十二期。
-- replay diet A/B — v1.0.85 配置开关已发；A=`[compaction] replay_diet=false`（本机已设），B=`true`；两组用新会话、看账本 token 加权命中与 `$/call`；PATCHES 八十一期。
+- replay diet — v1.0.85 开关已发；本机未设该键（默认开，7d 20 次事件）；A/B 仍待新会话对照；PATCHES 八十一期。
 - IP 端点自签证书放行 — `feat/local-insecure-tls-ip-hosts` 待合；`[network] insecure_tls_hosts`。
 
 ### 待活体验证
@@ -93,6 +94,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/compact <instructions>`（v1.0.75 已部署）。
 
 ### 未开工 / 待拍板
+- fork-harness-efficiency-special — 立项评估完成，候选清单待排期；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
 - workflow-pi-port P2 T2；kimicode T2b；step-code P3/P4；dsh-port P1。
 - zcode 3.17.2 P1；opencode diff；webdav sync；`/dump`；startup-perf 缓解；21 套主题；harness-model-fit；agent-cli-refresh P3。
 - zcode v4.0.0 增补 — P1 推理修复持久化 + tool `is_error`，P2 压缩文件回补 / 停滞提醒 / MCP 状态待拍板；见 `docs-local/zcode-v4-port/README.md`。
@@ -108,7 +110,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 文档地图（docs-local）
 
-- 经济性/缓存：`token-economy-audit-2026-11/`、`token-economy-port/`（路线 + 下钻 + TTL）、`minimax-harness-efficiency-2026-12/`（MiniMax Code harness 成本/效率设计）、`zcode-harness-efficiency-2026-12/`（ZCode v4.0–v4.2 成本/效率设计）、`cache-strategy-port/`、`status-line-perf-wiki.md`、`limit-inference.md`、`usage/`、`usage-quota-estimate-todo.md`。
+- 经济性/缓存：`token-economy-audit-2026-11/`、`token-economy-port/`（路线/下钻/TTL）、`minimax-harness-efficiency-2026-12/`、`zcode-harness-efficiency-2026-12/`（两家 harness 成本/效率）、`harness-efficiency-special-2026-12/`（立项评估）、`cache-strategy-port/`、`status-line-perf-wiki.md`、`limit-inference.md`、`usage/`、`usage-quota-estimate-todo.md`。
 - harness/模型：`harness-model-fit/`、`agent-cli-refresh-2026-11/`、`agent-cli-tracking/`、`model-limits-config.md`、`dsh-port/`。
 - 移植/特性：`workflow-pi-port/`、`kimicode-port/`、`step-code-port/`、`opencode-port/`、`lsp-port/`、`vision-bridge/`、`subagent-model-group-todo.md`、`port-roadmap.md`、`fork-feature-inventory.md`。
 - 上游/兼容：`sync-upstream-2026-09-29.md`、`sync-upstream-2026-09-23.md`、`upstream-responses-event-compat.md`、`PATCHES.md`。
