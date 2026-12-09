@@ -5227,3 +5227,56 @@ Responses 文本请求收到网关的 `response.audio.done` 时，`async-openai`
   真实端点验证被阻断，需换可用 key 后复跑同一 harness。
 - 当前 build.yml 未包含 `-p xai-grok-sampler`，本轮新增单测未在 CI 执行；发布
   二进制由 build/release 编译链与本地 mock 活体验收覆盖。
+
+## v1.0.88 — 2026-12-09（观测性账本）
+
+### 动机
+
+为后续成本治理与 harness 效率下钻补齐回合、工具、压缩、配置四个维度；不改请求字节和模型行为。
+
+### 代码
+
+- `xai-grok-tools/src/model_usage_ledger.rs`：`ModelCallSample` 增加
+  `turnId` / `stepIndex` / `stopReason` / `attempts`（旧行缺省）。
+- `xai-grok-tools/src/cache_break.rs`：`CacheBreakRecord` 增加
+  `previousPromptTokens` / `promptDelta` / `gapMs` / `turnId`；新增
+  `new_turn_cold`、`idle_expiry`，`unknown` 仅保留回合内无法解释的断崖。
+- `xai-grok-shell/src/session/acp_session_impl/turn.rs`：采样写入
+  turn/step/stop reason；回合结束新增 `shell.turn.summary`（outcome、
+  tokens、model calls、failed calls、cost）。
+- `interjection.rs` / `prompt_queue.rs` / `run_loop.rs`：
+  `shell.interjection.queued/drained/fallback`，drain 带 safe point；
+  `shell.cancel.processing` 补 `turn_id`。
+- `tool_calls.rs`：`shell.tool.exec_done` 补 turn/tool id、args/result bytes。
+- `session/compaction.rs`：`shell.compaction.completed`，含 trigger、
+  before/after/freed tokens、summary chars、两遍与重试计数。
+- `run_loop.rs`：`shell.session.config`，记录 steer、replay diet、
+  idle compaction、模型与是否子代理。
+- 测试：cache_break 新分类；interjection drain 调用补 safe point。
+
+### 发版（v1.0.88）
+
+- 代码提交 `e756509b`；tag `v1.0.88` → `e756509b`。
+- main build run `48247285557` 双绿：linux 06:57:43–07:28:38Z、
+  windows 06:57:43–07:06:29Z。
+- release run `48252412498` 双绿：linux 07:29:25–07:52:56Z、
+  windows 07:29:25–07:52:33Z。
+- Windows zip 64,264,698 B，sha256
+  `257c275e2b653875e54b87bfe9a5c2349e508396f12dbd84d0805f78cfd8c57d`。
+- 解包 `grok2.exe` sha256
+  `d39f9f585a165282112b90ea27195959d2fb6c74b446b5131ed4b0b4a3d928d3`，
+  `--version` = `grok 1.0.88 (e756509bb570)`。
+- 本机三处部署同 hash `d39f9f58…`：`D:\tool\cli\grok2.exe`、
+  `C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`。
+- 运行中的两个 `grok2.exe`（pid 18056 / 7240）仍映射 1.0.87；已重命名为
+  `grok2.exe.running-1.0.87-ce59a6b2`，重启 TUI 后生效 1.0.88。
+- 回滚（1.0.87，hash `ce59a6b2…`）：`grok2.exe.1.0.87-ce59a6b2.bak`、
+  `grok.exe.bak-1.0.87-fork`、`agent.exe.bak-1.0.87-fork`。
+
+### 验收
+
+- 新会话启动应出现 `shell.session.config`，`followUpBehavior=steer`。
+- 每回合结束应出现 `shell.turn.summary`，可按 `turnId` 与
+  `model-usage.jsonl` 对齐；取消回合应带 `cancellationCategory`。
+- 工具调用行应带 `turnId` 与 `argsBytes`/`resultBytes`。
+- 压缩完成应出现 `shell.compaction.completed`，`freedTokens` 非负。

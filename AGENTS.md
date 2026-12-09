@@ -7,11 +7,11 @@
 
 ## 🔄 Handoff 摘要
 
-### fork-harness-efficiency-special — 立项评估完成（待排期）
-- **状态：** 两专题已入库（`732457c7`）；评估见 `docs-local/harness-efficiency-special-2026-12/README.md`（7d：$8.83、命中 97.44%、send-now 取消 $0.94/10.7%）；本轮未改代码，候选清单待用户排期。
+### fork-harness-efficiency-special — active（观测性 v1.0.88 已发）
+- **状态：** 账本 v2 随 v1.0.88 发版（回合/步骤/插话/断崖/回合汇总/工具字节/压缩/配置）；降本候选清单待排期。评估见 `docs-local/harness-efficiency-special-2026-12/README.md`。
 
 ### harness-cost-p0-p1 — in-progress（长程观察）
-- **当前状态：** P0 v1.0.83、P1 v1.0.84、replay diet 开关 v1.0.85、冷窗口 microcompaction v1.0.86 已发版；v1.0.87 已部署（`grok 1.0.87 (431630d2fb6f)`），运行中的旧 TUI 仍为 1.0.86，重启后生效。
+- **当前状态：** P0~P1、replay diet、冷窗口 microcompaction 已发版；v1.0.88 已部署（`grok 1.0.88 (e756509bb570)`），运行中的旧 TUI 仍为 1.0.87，重启后生效。
 - **关键证据：** `docs-local/token-economy-port/p1-observation-2026-11-26.md`（首阶段：长回合输入成本 -9~-27%，命中中位 99%）；`replay-diet-2026-11-21.md`；release 46120857404 双绿，v1.0.86 Windows zip sha256 `18589be8…` 已核对；PATCHES 七十九~八十二期。
 - **验收标准：** 长程会话 `shell.relay_compact.relay_summary_verbatim_missing`、`shell.idle_wait_compact.fired/skipped` 与 `shell.idle_microcompact.fired/skipped` 可观测；P1 按 §3.5 验收；replay diet A/B 用 `[compaction] replay_diet` 开关。
 - **详情指针：** [`.handoff/harness-cost-p0-p1.md`](.handoff/harness-cost-p0-p1.md)
@@ -24,9 +24,9 @@
 
 ### 未验证事项
 - [ ] `/stats` 行抽样（composition 字段已落盘）
-- [ ] replay diet A/B：本机未显式设该键（默认开，7d 20 次事件）；需显式设 true/false 后用新会话对照
-- [ ] relay 已见 2 次（24 条缺 1）；idle-wait 0 fired 根因=outstanding_tasks 门控（15 次 skipped 全为此因）；冷窗口 diet 已部署
-- [ ] 冷窗口 microcompact 后续观察：16 fired/27 skipped 已见；继续看下一条 prompt 是否新增 cache 未命中
+- [ ] replay diet A/B：默认开（7d 20 次事件）；显式设 true/false 后用新会话对照
+- [ ] relay 已见 2 次（24 条缺 1）；idle-wait 0 fired 根因=outstanding_tasks 门控；冷窗口 diet 已部署
+- [ ] 冷窗口 microcompact 后续：16 fired/27 skipped 已见；看下一条 prompt 是否新增 cache 未命中
 - [ ] `apikey.casa/v1` 真实端点验证 — key 返回 `API_KEY_DISABLED`；本地 mock 流式 Responses/Chat 已 PASS，换 key 后复跑 `D:\tmp\verify_grok_protocol.py`
 
 ## 代码理解（2026-10-03）
@@ -105,8 +105,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 `grok 1.0.87 (431630d2fb6f)`，三处部署同 hash `ce59a6b2…`；回滚 `grok2.exe.1.0.86-923f09e34bd4.bak`（运行中旧进程 `grok2.exe.running-1.0.86`，重启 TUI 后生效）。
-- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十三期。最近：v1.0.87 LLM 协议外字段/事件容错、v1.0.86 冷窗口 microcompaction、v1.0.85 replay diet 配置开关（`[compaction] replay_diet`）、v1.0.84 P1 长程压缩。
+- 本机 `grok 1.0.88 (e756509bb570)`，三处部署同 hash `d39f9f58…`；回滚 `grok2.exe.1.0.87-ce59a6b2.bak`（运行中旧进程 `grok2.exe.running-1.0.87-ce59a6b2`，重启 TUI 后生效）。
+- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十四期。最近：v1.0.88 观测性账本、v1.0.87 LLM 协议容错、v1.0.86 冷窗口 microcompaction、v1.0.85 replay diet 开关。
 
 ## 文档地图（docs-local）
 
