@@ -1009,7 +1009,7 @@ impl SessionActor {
                             "tool_call_id": prepared.call_id.as_str(),
                             "tool_id": prepared.tool_id.as_str(),
                             "turn_id": turn,
-                            "args_bytes": prepared.authored_arguments().len(),
+                            "args_bytes": prepared.raw_arguments.len(),
                             "result_bytes": result
                                 .as_ref()
                                 .ok()

@@ -1236,7 +1236,7 @@ impl SessionActor {
     /// Current model ID for OTLP span attributes.
     /// Reads from chat_state_handle so it always reflects the latest model override; no stale cached field.
     /// Returns "unknown" if no sampling config is set.
-    async fn current_model_id(&self) -> String {
+    pub(crate) async fn current_model_id(&self) -> String {
         self.chat_state_handle
             .get_sampling_config()
             .await

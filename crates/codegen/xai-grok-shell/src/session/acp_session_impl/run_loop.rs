@@ -369,11 +369,12 @@ pub(super) async fn run_session(
         let idle = crate::util::config::resolve_idle_wait_compact_settings();
         let replay = crate::util::config::resolve_replay_diet_policy();
         let steer = crate::util::config::follow_up_steer_enabled().await;
+        let model_id = session.current_model_id().await;
         xai_grok_telemetry::unified_log::info(
             "shell.session.config",
             Some(session.session_info.id.0.as_ref()),
             Some(serde_json::json!({
-                "model_id": &session.model_id,
+                "model_id": model_id,
                 "follow_up_behavior": if steer { "steer" } else { "queue" },
                 "replay_diet": replay.enabled,
                 "idle_wait_compact": idle.enabled,
