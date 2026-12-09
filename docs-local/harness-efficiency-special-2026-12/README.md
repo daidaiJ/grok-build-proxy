@@ -8,14 +8,14 @@
 ## 0. 结论（先读）
 
 1. **当前 7 天基线：** 1,969 次调用、19 个会话、236.93M 输入 token，缓存命中 97.44%，总成本约 **$8.83**，`$0.00449/call`。缓存读取占支出 78.4%，输出占 11.3%，未命中输入占 10.3%。`[实测]`
-2. **当前最大的可归因浪费是 send-now 取消：** 30 次取消、29/78 个回合被取消；被取消回合的毛成本 **$0.94/7d（10.7%）**。这是本仓既有路线 P5，不是新移植项，但证据比两篇厂商专题更硬，应优先排期。`[实测]`
+2. **当前最大的可归因浪费是 send-now 取消：** 30 次取消、29/78 个回合被取消；被取消回合的毛成本 **$0.94/7d（10.7%）**。本仓已有 `[ui].follow_up_behavior = "steer"` 的 step 边界插话底座，`Ctrl+C` 仍是取消；剩余工作主要是默认值、路由与观察，不需要重写回合模型。`[实测][代码]`
 3. **前缀稳定已经基本到位：** 28 次缓存断崖中 18 次是 `history_rewrite`（压缩/重写），10 次 `unknown` 多数是新回合冷启动或首次请求的正常未命中，未发现系统提示、skill 名单或工具声明在会话中反复改写。MiniMax/ZCode 的 Prompt Snapshot、窗口冻结在本仓的剩余收益很小。`[实测][代码]`
 4. **冷窗口 microcompaction 在工作：** 16 次 `shell.idle_microcompact.fired`，累计释放约 901k token；`shell.replay_diet` 另有 20 次事件。27 次跳过中 19 次是“等待期有排队输入”，属于设计内行为。无需新机制，先观察和微调门控。`[实测]`
 5. **工具/MCP 层已经比较省：** MCP 工具默认不内联，走 `search_tool`/`use_tool`；MCP 结果已做 content/structuredContent 二选一；本机只有 13 个 MCP 工具。剩余缺口是 per-server 状态事实，不是“工具 schema 太大”。`[代码][实测]`
 6. **压缩调用本身便宜：** 13 次压缩调用约 $0.148；压缩引发的 `history_rewrite` 缓存断崖约 $0.34（一阶上界）。两项合计约 5.5% 支出，且压缩断崖无法靠“保留旧前缀”完全消除——历史被替换，前缀必然失效。`[实测][估算]`
 7. **输出上限、preflight cap、压缩后文件回补目前都缺本地证据：** 7 天日志未见 `max_tokens_truncation`/上下文溢出事件，1,194 次推理 0 次重试。先测量，再决定是否实现；不要按厂商设计直接排 P0。`[实测]`
 
-**建议：** 第一批先做“归因测量 + send-now 排队”；`search_tool` 状态事实、文件回补、skill 指纹作为低风险小件；preflight cap、output-limit Continue、窗口冻结、PTC 等有数据或用户拍板后再进。具体候选见 §5。
+**建议：** 第一批先做“归因测量 + 切/验证 steer 插话”；`search_tool` 状态事实、文件回补、skill 指纹作为低风险小件；preflight cap、output-limit Continue、窗口冻结、PTC 等有数据或用户拍板后再进。具体候选见 §5。
 
 ## 1. 范围与方法
 
@@ -179,7 +179,7 @@
 | parked 状态 | **缺口** | 子代理代码未检索到 `parked`；只有并发队列/等待语义 | 候选 B1；先量子代理空转/轮询。 |
 | 强编排 + 便宜 worker | **部分** | `[subagents.models]` 当前三角色都指同一模型；配置支持 per-role | 战略项；需要质量评估。 |
 | 停滞提醒 | **缺口** | shell 未检索到 `stall` 计时器；zcode R4 | 2–3 人天；低优先。 |
-| send-now 取消改排队/steering | **缺口** | `session/commands.rs:436-438` cancel-and-send；`prompt_queue.rs`；7d 30 次取消 | 当前最大可归因浪费；既有 P5；建议第一批。 |
+| send-now 改为 step 边界插话（steer） | **已有底座** | `interjection.rs:334-440` 在 tool batch / loop top / turn end 前 drain；`commands.rs:955-970` 的 `Interject`；`follow_up_behavior.rs` 的 `queue|steer`；7d 30 次取消 | 打开 `[ui].follow_up_behavior="steer"`，运行中 Enter 先入 server queue，在 safe point 提升为 `<user_query>` 插话；`Ctrl+C` 仍是 cancel。剩余是默认值与 "Send now" 路由。 |
 | 前台预算 15s vs 45–60s | **部分** | `tools/config.rs` 默认 15s；`auto_background_on_timeout` 默认 true | 可配置 A/B；影响取消率和 UX。 |
 | 长 sleep 拦截 | **缺口** | 无顶层 `sleep N` 校验；zcode R7 | 0.5–1 人天；低优先。 |
 
@@ -221,15 +221,15 @@
 
 ### 4.2 低风险、可直接做
 
-**H1 — send-now 取消改排队/二次确认（3–5 人天，建议第一批）**
-- 证据：30 次取消、29/78 回合、毛成本 $0.94/7d（10.7%）。`[实测]`
-- 做法（三选一，需用户拍板）：
-  1. 默认排队：运行中收到新消息，先入队，当前回合结束后立即执行；UI 明确显示“已排队”。
-  2. 二次确认：第一次 Enter 提示“将在当前回合结束后发送”，再按一次才取消。
-  3. 2 秒 grace：新消息到达后等 2 秒，若当前回合在这 2 秒内结束则不取消。
-- 收益：上限拿回约 5–10% 净支出；减少重复工作与上下文重建。
-- 风险：交互变化；用户可能确实想立即打断。需要保留显式“立即打断”入口。
-- 验收：取消回合占比下降 ≥50%；用户感知延迟不增加（排队消息在回合结束后 ≤1s 启动）；无新的重复工具调用。
+**H1 — send-now 改为 step 边界插话（已有底座，0.5–1 人天 + 观察）**
+- 证据：30 次取消、29/78 回合、毛成本 $0.94/7d（10.7%）。本仓已有 `[ui].follow_up_behavior = "steer"`：运行中的新消息先入 server queue，在 tool batch / loop top / turn end 前的 safe point 提升为 `<user_query>` 插话；`Ctrl+C` 仍是 `CancelKind::StopGesture`。`[实测][代码]`
+- 做法（按你想要的程度选）：
+  1. 只改配置：`[ui] follow_up_behavior = "steer"`；验证 Enter 在运行中不再 cancel。
+  2. 改默认：把 `queue` 默认改为 `steer`，或首次启动引导。
+  3. 改 "Send now" 按钮语义：把 pager 的 `dispatch_send_prompt_now` 路由到 `dispatch_interject`；保留 `Ctrl+C` 作为唯一取消。
+- 收益：避免取消回合的 259 次推理 / $0.944 毛成本；插话在下一个 step 被模型看到，不需要重建上下文。
+- 风险：插话只在 safe point 生效，长工具期间会等待；UI 需要显示“已插话 / 等待当前步骤”；如果消息在最终 drain 之后到达，会转成 fallback prompt turn（不丢失，但变成下一回合）。
+- 验收：取消回合占比下降；插话在一个 step 内被模型看到；`Ctrl+C` 仍立即取消；无消息丢失。
 
 **R5 — `search_tool` per-server 状态事实（1–2 人天）**
 - 证据：当前只有 `ready/partial`；失败/需要授权公告在别处，但 `search_tool` 结果里看不到。`[代码]`
@@ -368,7 +368,7 @@
 
 | ID | 内容 | 预期收益 | 风险 | 证据 |
 |---|---|---|---|---|
-| H1 | send-now 排队/二次确认 | 上限 5–10% 净支出；减少重复工作 | 交互变化 | 强（$0.94/7d） |
+| H1 | steer 插话（已有底座；切默认/路由） | 避免取消毛成本 10.7%；保留 Ctrl+C 中断 | 低（交互/默认值） | 强（$0.94/7d） |
 | R5 | `search_tool` 状态事实 | 工具成功率/重试下降 | 低 | 中 |
 | R3 | 压缩后文件回补 | 重复 Read 下降 | 中 | 待 M1 |
 | R8 | skill 指纹 + 压缩 delta | <$0.01/7d；正确性 | 低 | 中 |
@@ -463,7 +463,7 @@
 - 压缩后文件回补涉及读权限和磁盘一致性；需严格过滤。
 
 **待拍板：**
-1. **H1 是否进第一批？** 选项：默认排队 / 二次确认 / 2 秒 grace / 暂不做。
+1. **H1 采用哪种落地？** 选项：只切 `[ui].follow_up_behavior="steer"`（0.5 天）/ 改为默认 / 把 "Send now" 按钮也路由到 interject（约 1 天）/ 暂不做。
 2. **第一批是否只做 M0/M1/M2（纯测量）？** 还是并行 R5/R8 这类低风险小件？
 3. **PTC 是否本轮立项？** 建议等 M1/M2 证明请求数是主瓶颈后再开。
 4. **replay diet A/B 口径：** 本机当前未显式配置 `replay_diet`（默认开，7d 20 次事件）；旧记录曾写“已设 false（A 组）”，本轮已核对并在 `AGENTS.md` 更正，需要确认是否还要做 A/B。
@@ -471,7 +471,7 @@
 ## 9. 与现有台账的关系
 
 - `docs-local/zcode-v4-port/README.md`：R1/R2（协议/reasoning）不并入本专项；R3/R5/R8 在本专项中做成本收益评估，排期可复用该台账的验收。
-- `docs-local/token-economy-port/harness-cost-roadmap-2026-11-20.md`：P1 已落地；P2/P3/P5 仍是本专项的候选，其中 P5（取消）证据最强，建议优先。
+- `docs-local/token-economy-port/harness-cost-roadmap-2026-11-20.md`：P1 已落地；P2/P3/P5 仍是本专项的候选。P5（取消）已有 `steer` 插话底座，剩余是默认值与 "Send now" 路由，证据最强，建议优先。
 - `docs-local/startup-perf/`：R5 的首提示 grace 属于启动延迟，归该专题；本专项只评估 `search_tool` 状态事实。
 - `.handoff/fork-harness-efficiency-special.md`：本专项的跨会话交接记录。
 
