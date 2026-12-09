@@ -5,6 +5,9 @@
 > 上游：[zai-org/ZCode](https://github.com/zai-org/ZCode)，本地克隆 `D:/CODE/ai/zcode`，
 > 基准 `a4b4445`（v4.0.0，根 `package.json` 4.0.0，CLI 工作区 0.18.0，README 2026-11-23）。
 >
+> **v4.2 增补**：v4.0–v4.2 的成本/效率设计归纳见
+> [`zcode-harness-efficiency-2026-12`](../zcode-harness-efficiency-2026-12/README.md)；本文保留 v4.0 的移植拍板清单。
+>
 > **事实源分工**：逐条机制、源码锚点与 fork 对照在
 > [`agent-cli-tracking/notes/zcode.md`](../agent-cli-tracking/notes/zcode.md)「2026-11-27 刷新」节；
 > 引入定级、防误报与负面清单在 [`agent-cli-tracking/ADOPTION.md`](../agent-cli-tracking/ADOPTION.md) §11；

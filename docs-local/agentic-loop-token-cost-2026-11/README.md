@@ -10,6 +10,8 @@
 >
 > 方法：源码、设计文档、本仓账本算式。三家均未做运行时 A/B；金额按本仓
 > `deepseek-flash` 价格口径估算，文中标“估算”。插件与内核细节只在解释成本路径时引用。
+> v4.0–v4.2 的 ZCode 成本/效率增补见
+> [`../zcode-harness-efficiency-2026-12/README.md`](../zcode-harness-efficiency-2026-12/README.md)。
 
 ## 0. 结论先行
 

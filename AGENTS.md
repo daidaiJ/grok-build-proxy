@@ -108,7 +108,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 文档地图（docs-local）
 
-- 经济性/缓存：`token-economy-audit-2026-11/`、`token-economy-port/`（路线 + 下钻 + TTL）、`cache-strategy-port/`、`status-line-perf-wiki.md`、`limit-inference.md`、`usage/`、`usage-quota-estimate-todo.md`。
+- 经济性/缓存：`token-economy-audit-2026-11/`、`token-economy-port/`（路线 + 下钻 + TTL）、`minimax-harness-efficiency-2026-12/`（MiniMax Code harness 成本/效率设计）、`zcode-harness-efficiency-2026-12/`（ZCode v4.0–v4.2 成本/效率设计）、`cache-strategy-port/`、`status-line-perf-wiki.md`、`limit-inference.md`、`usage/`、`usage-quota-estimate-todo.md`。
 - harness/模型：`harness-model-fit/`、`agent-cli-refresh-2026-11/`、`agent-cli-tracking/`、`model-limits-config.md`、`dsh-port/`。
 - 移植/特性：`workflow-pi-port/`、`kimicode-port/`、`step-code-port/`、`opencode-port/`、`lsp-port/`、`vision-bridge/`、`subagent-model-group-todo.md`、`port-roadmap.md`、`fork-feature-inventory.md`。
 - 上游/兼容：`sync-upstream-2026-09-29.md`、`sync-upstream-2026-09-23.md`、`upstream-responses-event-compat.md`、`PATCHES.md`。

@@ -4,6 +4,7 @@
 > 语言栈: TypeScript monorepo（pnpm）· 血缘: Z.ai 官方产品，交互/概念体系（hooks 事件名、SKILL.md、agent frontmatter、rewind、plan mode）与 Claude Code 高度同构但为自研实现，非 fork；依赖 Vercel AI SDK（带仓库 patch）；捆绑 superpowers 插件（MIT）
 > 分析基准 commit: `29628c9`（2026-09-23，v3.14.3，2026-10-11 首轮）→ `3c5b2276`（2026-10-20，v3.16.2，2026-10-21 刷新）→ `a9fe401e`（2026-11-03，v3.17.2，2026-11-07 刷新）
 > 范围: 特性设计面（不逐文件流水账）；行号均实际读过源码
+> v4.0–v4.2 成本/效率增补另见: [`zcode-harness-efficiency-2026-12`](../../zcode-harness-efficiency-2026-12/README.md)
 
 ## 定位与血缘
 
