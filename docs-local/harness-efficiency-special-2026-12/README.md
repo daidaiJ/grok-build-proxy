@@ -475,7 +475,27 @@
 - `docs-local/startup-perf/`：R5 的首提示 grace 属于启动延迟，归该专题；本专项只评估 `search_tool` 状态事实。
 - `.handoff/fork-harness-efficiency-special.md`：本专项的跨会话交接记录。
 
-## 10. 证据与复核入口
+## 10. 统计账本补充（v1.0.88 第一批）
+
+已加：
+
+- `model-usage.jsonl`：`turnId`、`stepIndex`、`stopReason`、`attempts`；可按回合聚合取消前成本、插话后首个请求、截断与重试。
+- `cache-breaks.jsonl`：`previousPromptTokens`、`promptDelta`、`gapMs`、`turnId`；`reason` 新增 `new_turn_cold`、`idle_expiry`，`unknown` 只留回合内无法解释的断崖。
+- `shell.interjection.queued/drained/fallback`：回合号、来源、字符数、投递 safe point（`tool_batch` / `loop_top` / `turn_end`）；`shell.cancel.processing` 补 `turn_id`。
+
+第二批（待排期）：
+
+| 项 | 字段/事件 | 评估目标 |
+|---|---|---|
+| 工具调用账本 | `toolName` / `server` / `argsBytes` / `resultBytes` / `status` / `durationMs` / `turnId` / `step` | M2 工具失败、Z3 取消归因、R5 `search_tool` 重试 |
+| 压缩事件账本 | `trigger` / `beforeTokens` / `afterTokens` / `freedTokens` / `compactionSeq` + 后续重复 Read | M1 压缩回补、R3 |
+| 回合汇总 | `outcome` / `cancelTrigger` / `steps` / `calls` / `tokens` / `cost` | H1 取消占比、B1/B2 角色成本 |
+| 子代理/任务 | `taskId` / `parentTurnId` / `role` / `polls` / `wakeups` | B1 轮询空转、B2 角色选模 |
+| 配置快照 | `followUpBehavior` / `replayDiet` / `idleMicrocompact` / `model` | A/B 自动分组 |
+| 请求组成 | `skills` / `tools` / `system` / `history` 估算 | R8 技能名单、MCP 工具声明 |
+| 失败调用 | `errorClass` / `httpStatus` / `retryIndex` | Z1/Z2、429/5xx 成本 |
+
+## 11. 证据与复核入口
 
 只读代码指针：
 
@@ -496,6 +516,7 @@ wc -l ~/.grok/cache/model-usage.jsonl ~/.grok/cache/cache-breaks.jsonl
 rg -c "shell.idle_microcompact.fired|shell.idle_microcompact.skipped|shell.replay_diet|session.cache_break" ~/.grok/logs/unified.jsonl
 ```
 
-## 11. 变更记录
+## 12. 变更记录
 
-- 2026-12-09：立项评估完成。基于 v1.0.87 的 7 天账本/日志，完成机制对照、成本归因、候选清单与测量计划；本轮未改代码。
+- 2026-12-09：立项评估完成。基于 v1.0.87 的 7 天账本/日志，完成机制对照、成本归因、候选清单与测量计划。
+- 2026-12-09：v1.0.88 第一批账本字段落地（回合/步骤/插话/断崖归因），其余批次见 §10。
