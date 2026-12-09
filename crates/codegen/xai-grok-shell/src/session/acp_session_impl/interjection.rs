@@ -87,6 +87,16 @@ impl SessionActor {
     pub(super) async fn flush_stranded_interjections(&self) -> usize {
         let stranded = self.pending_interjections.drain_all();
         let count = stranded.len();
+        if count > 0 {
+            xai_grok_telemetry::unified_log::info(
+                "shell.interjection.fallback",
+                Some(self.session_info.id.0.as_ref()),
+                Some(serde_json::json!({
+                    "turn_id": self.current_turn_number.get(),
+                    "count": count,
+                })),
+            );
+        }
         // Reversed push_fronts keep entry 0 front-most.
         for entry in stranded.into_iter().rev() {
             self.queue_interjection_fallback_prompt(entry.text, entry.attachments, true)
@@ -331,7 +341,10 @@ impl SessionActor {
     /// When follow-up behavior is Steer, promote held queue rows into interjections, then drain.
     /// Call after a tool batch, at loop top, and before the turn returns to the user.
     /// Returns `true` if any interjections were drained (caller may `continue` so the model sees them next).
-    pub(super) async fn drain_interjections_at_safe_point(&self) -> bool {
+    pub(super) async fn drain_interjections_at_safe_point(
+        &self,
+        safe_point: &'static str,
+    ) -> bool {
         // Queue (default) must not re-parse config on every tool, model, or turn-end drain
         // `follow_up_steer_enabled` is mtime-keyed on config.toml, so a live pager settings write is visible without restarting the shell agent
         // The pager is a separate process; an unchanged mtime is a cheap stat
@@ -349,18 +362,21 @@ impl SessionActor {
                 self.promote_queued_as_interjections().await;
             }
         }
-        self.drain_admitted_messages_at_safe_point().await
+        self.drain_admitted_messages_at_safe_point(safe_point).await
     }
 
     /// Drain already-admitted human interjections and parent Steers.
     /// Does not promote held queue rows; use after turn-end bookkeeping so
     /// late admissions still inject into the running turn.
-    pub(super) async fn drain_admitted_messages_at_safe_point(&self) -> bool {
-        let drained_human = self.drain_pending_interjections().await;
+    pub(super) async fn drain_admitted_messages_at_safe_point(
+        &self,
+        safe_point: &'static str,
+    ) -> bool {
+        let drained_human = self.drain_pending_interjections(safe_point).await;
         self.drain_parent_messages_at_safe_point().await || drained_human
     }
 
-    pub(super) async fn drain_pending_interjections(&self) -> bool {
+    pub(super) async fn drain_pending_interjections(&self, safe_point: &'static str) -> bool {
         // Manual drain (not `drain_formatted`): skill parsing needs the raw text.
         // Parsed after wrapping, the envelope's closing `</user_query>` tag would pollute the trailing skill's args.
         // The guard owns the drained entries until the batch is submitted: every await below is a.
@@ -371,6 +387,7 @@ impl SessionActor {
         if guard.entries.is_empty() {
             return false;
         }
+        let drained_count = guard.entries.len();
 
         let mut prepared = Vec::with_capacity(guard.entries.len());
         for PendingInterjection { text, attachments } in &guard.entries {
@@ -433,6 +450,15 @@ impl SessionActor {
             );
         }
         guard.defuse();
+        xai_grok_telemetry::unified_log::info(
+            "shell.interjection.drained",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "turn_id": self.current_turn_number.get(),
+                "count": drained_count,
+                "safe_point": safe_point,
+            })),
+        );
         tracing::info!("Injected mid-turn interjections as standalone synthetic user messages");
         // An interjection never cancels the turn, so it leaves no marker on the next user turn (that field is reserved for fatal aborts)
         // The interjection itself is recorded at enqueue time via `Event::Interjected` (carrying the shared `redirect_kind`)

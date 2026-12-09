@@ -21,6 +21,8 @@ pub const MIN_PREV_HIT_RATE: f64 = 0.9;
 pub const MIN_CACHED_DROP_TOKENS: u64 = 20_000;
 /// Hit-rate collapse that counts even below the absolute threshold.
 pub const MIN_HIT_RATE_DROP: f64 = 0.30;
+/// A gap at or above this is treated as the provider's cache TTL expiring.
+pub const IDLE_EXPIRY_MS: u64 = 5 * 60 * 1000;
 
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const RETAIN_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -50,6 +52,10 @@ impl CacheTurn {
 pub enum CacheBreakReason {
     ModelSwitch,
     HistoryRewrite,
+    /// First request of a new turn soon after the previous one; an expected prefix change.
+    NewTurnCold,
+    /// First request after a gap long enough for the provider cache to expire.
+    IdleExpiry,
     Unknown,
 }
 
@@ -58,6 +64,8 @@ impl CacheBreakReason {
         match self {
             Self::ModelSwitch => "model_switch",
             Self::HistoryRewrite => "history_rewrite",
+            Self::NewTurnCold => "new_turn_cold",
+            Self::IdleExpiry => "idle_expiry",
             Self::Unknown => "unknown",
         }
     }
@@ -71,6 +79,18 @@ pub struct CacheBreakRecord {
     pub session_id: String,
     pub model_id: String,
     pub prompt_tokens: u64,
+    /// Prompt size of the previous request in the same session; old rows are 0.
+    #[serde(default)]
+    pub previous_prompt_tokens: u64,
+    /// This request's prompt growth over the previous one; old rows are 0.
+    #[serde(default)]
+    pub prompt_delta: i64,
+    /// Time since the previous request; old rows are 0.
+    #[serde(default)]
+    pub gap_ms: u64,
+    /// Turn that owns this request; old rows lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
     pub cached_before: u64,
     pub cached_after: u64,
     pub hit_rate_before: f64,
@@ -93,6 +113,8 @@ pub fn evaluate(
     curr: CacheTurn,
     prev_model: &str,
     model: &str,
+    same_turn: bool,
+    gap_ms: u64,
 ) -> Option<CacheBreakReason> {
     if prev.prompt_tokens == 0 || prev.hit_rate() < MIN_PREV_HIT_RATE {
         return None;
@@ -108,12 +130,21 @@ pub fn evaluate(
     if curr.prompt_tokens < prev.prompt_tokens {
         return Some(CacheBreakReason::HistoryRewrite);
     }
+    if !same_turn {
+        return Some(if gap_ms >= IDLE_EXPIRY_MS {
+            CacheBreakReason::IdleExpiry
+        } else {
+            CacheBreakReason::NewTurnCold
+        });
+    }
     Some(CacheBreakReason::Unknown)
 }
 
 struct LastTurn {
     turn: CacheTurn,
     model: String,
+    ts_unix_ms: u64,
+    turn_id: u64,
 }
 
 static LAST_TURN: LazyLock<Mutex<HashMap<String, LastTurn>>> =
@@ -128,6 +159,7 @@ pub fn observe(
     model_id: &str,
     prompt_tokens: u64,
     cached_tokens: u64,
+    turn_id: u64,
     now_unix_ms: u64,
 ) -> Option<CacheBreakRecord> {
     let curr = CacheTurn {
@@ -144,17 +176,31 @@ pub fn observe(
             LastTurn {
                 turn: curr,
                 model: model_id.to_string(),
+                ts_unix_ms: now_unix_ms,
+                turn_id,
             },
         )
-        .map(|last| (last.turn, last.model))
+        .map(|last| (last.turn, last.model, last.ts_unix_ms, last.turn_id))
     };
-    let (prev_turn, prev_model) = prev?;
-    let reason = evaluate(prev_turn, curr, &prev_model, model_id)?;
+    let (prev_turn, prev_model, prev_ts, prev_turn_id) = prev?;
+    let gap_ms = now_unix_ms.saturating_sub(prev_ts);
+    let reason = evaluate(
+        prev_turn,
+        curr,
+        &prev_model,
+        model_id,
+        prev_turn_id == turn_id,
+        gap_ms,
+    )?;
     let record = CacheBreakRecord {
         ts_unix_ms: now_unix_ms,
         session_id: session_id.to_string(),
         model_id: model_id.to_string(),
         prompt_tokens,
+        previous_prompt_tokens: prev_turn.prompt_tokens,
+        prompt_delta: prompt_tokens as i64 - prev_turn.prompt_tokens as i64,
+        gap_ms,
+        turn_id: Some(turn_id),
         cached_before: prev_turn.cached_tokens,
         cached_after: cached_tokens,
         hit_rate_before: prev_turn.hit_rate(),
@@ -241,7 +287,7 @@ mod tests {
     fn no_break_on_small_drop() {
         let prev = turn(100_000, 98_000);
         let curr = turn(100_000, 90_000);
-        assert_eq!(evaluate(prev, curr, "m", "m"), None);
+        assert_eq!(evaluate(prev, curr, "m", "m", true, 1_000), None);
     }
 
     #[test]
@@ -249,8 +295,28 @@ mod tests {
         let prev = turn(100_000, 98_000);
         let curr = turn(120_000, 70_000);
         assert_eq!(
-            evaluate(prev, curr, "m", "m"),
+            evaluate(prev, curr, "m", "m", true, 1_000),
             Some(CacheBreakReason::Unknown)
+        );
+    }
+
+    #[test]
+    fn new_turn_cold_is_distinguished_from_a_mid_turn_cliff() {
+        let prev = turn(100_000, 98_000);
+        let curr = turn(110_000, 70_000);
+        assert_eq!(
+            evaluate(prev, curr, "m", "m", false, 30_000),
+            Some(CacheBreakReason::NewTurnCold)
+        );
+    }
+
+    #[test]
+    fn long_gap_is_idle_expiry() {
+        let prev = turn(100_000, 98_000);
+        let curr = turn(110_000, 0);
+        assert_eq!(
+            evaluate(prev, curr, "m", "m", false, IDLE_EXPIRY_MS),
+            Some(CacheBreakReason::IdleExpiry)
         );
     }
 
@@ -259,7 +325,7 @@ mod tests {
         let prev = turn(100_000, 95_000);
         let curr = turn(50_000, 40_000);
         assert_eq!(
-            evaluate(prev, curr, "m", "m"),
+            evaluate(prev, curr, "m", "m", true, 1_000),
             Some(CacheBreakReason::HistoryRewrite)
         );
     }
@@ -268,7 +334,7 @@ mod tests {
     fn low_previous_hit_rate_is_not_a_break() {
         let prev = turn(100_000, 50_000);
         let curr = turn(100_000, 0);
-        assert_eq!(evaluate(prev, curr, "m", "m"), None);
+        assert_eq!(evaluate(prev, curr, "m", "m", true, 1_000), None);
     }
 
     #[test]
@@ -276,7 +342,7 @@ mod tests {
         let prev = turn(100_000, 95_000);
         let curr = turn(90_000, 0);
         assert_eq!(
-            evaluate(prev, curr, "old-model", "new-model"),
+            evaluate(prev, curr, "old-model", "new-model", true, 1_000),
             Some(CacheBreakReason::ModelSwitch)
         );
     }
@@ -284,7 +350,10 @@ mod tests {
     #[test]
     fn first_request_of_a_session_never_triggers() {
         let first = turn(0, 0);
-        assert_eq!(evaluate(first, turn(50_000, 0), "m", "m"), None);
+        assert_eq!(
+            evaluate(first, turn(50_000, 0), "m", "m", false, 1_000),
+            None
+        );
     }
 
     #[test]
@@ -294,6 +363,10 @@ mod tests {
             session_id: "s".into(),
             model_id: "m".into(),
             prompt_tokens: 120_000,
+            previous_prompt_tokens: 100_000,
+            prompt_delta: 20_000,
+            gap_ms: 1_500,
+            turn_id: Some(3),
             cached_before: 98_000,
             cached_after: 10_000,
             hit_rate_before: 0.98,

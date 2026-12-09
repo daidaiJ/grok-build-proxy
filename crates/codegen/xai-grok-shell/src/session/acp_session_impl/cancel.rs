@@ -429,6 +429,7 @@ impl SessionActor {
                 Some(self.session_info.id.0.as_ref()),
                 Some(serde_json::json!({
                     "prompt_id": &pinned_prompt_id,
+                    "turn_id": self.current_turn_number.get(),
                     "cancel_subagents": cancel_subagents,
                     "kill_background_tasks": kill_background_tasks,
                     "rewind_if_no_output": rewind_requested,

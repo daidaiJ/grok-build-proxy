@@ -21,7 +21,7 @@ async fn drain_interjections_pushes_synthetic_user_message_after_tool_result() {
             });
 
             assert!(
-                actor.drain_pending_interjections().await,
+                actor.drain_pending_interjections("tool_batch").await,
                 "drain must report that an interjection was consumed"
             );
             assert!(
@@ -97,7 +97,7 @@ async fn drain_multiple_interjections_pushes_one_user_message_each_in_order() {
                 attachments: vec![],
             });
 
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
             assert!(actor.pending_interjections.is_empty());
 
             let conversation = actor.chat_state_handle.get_conversation().await;
@@ -236,7 +236,7 @@ async fn drain_with_empty_buffer_is_a_noop() {
         .run_until(async {
             let (actor, _gateway_rx) = build_actor().await;
             let before = actor.chat_state_handle.get_conversation().await.len();
-            assert!(!actor.drain_pending_interjections().await);
+            assert!(!actor.drain_pending_interjections("tool_batch").await);
             let after = actor.chat_state_handle.get_conversation().await.len();
             assert_eq!(before, after, "empty drain must not touch the conversation");
         })
@@ -260,7 +260,7 @@ async fn drain_with_closed_chat_mailbox_does_not_report_model_delivery() {
             });
 
             assert!(
-                !actor.drain_pending_interjections().await,
+                !actor.drain_pending_interjections("tool_batch").await,
                 "a closed chat mailbox must not report delivery to the model"
             );
             // The entries go back to the buffer for the fallback-prompt turn, which persists them itself

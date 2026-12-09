@@ -406,7 +406,7 @@ impl SessionActor {
                 self.chat_state_handle.push_user_message(chat);
             }
         }
-        self.drain_interjections_at_safe_point().await;
+        self.drain_interjections_at_safe_point("tool_batch").await;
         self.flush_pending_skill_reminders().await;
         if let Some(final_result) = final_result {
             return Ok(final_result);

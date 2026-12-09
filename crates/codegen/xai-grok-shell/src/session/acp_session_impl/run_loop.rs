@@ -2105,6 +2105,18 @@ pub(super) async fn run_session(
                                 .ok()
                                 .and_then(|g| g.clone())
                                 .is_some();
+                            xai_grok_telemetry::unified_log::info(
+                                "shell.interjection.queued",
+                                Some(session.session_info.id.0.as_ref()),
+                                Some(serde_json::json!({
+                                    "turn_id": session.current_turn_number.get(),
+                                    "prompt_id": &id,
+                                    "source": "direct",
+                                    "chars": text.chars().count(),
+                                    "image_count": images.len(),
+                                    "held_queue": turn_running,
+                                })),
+                            );
                             if turn_running {
                                 session.pending_interjections.push(PendingInterjection {
                                     text,

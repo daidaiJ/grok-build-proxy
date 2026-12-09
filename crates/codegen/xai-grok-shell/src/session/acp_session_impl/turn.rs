@@ -3041,7 +3041,7 @@ impl SessionActor {
                 }
             }
             if !salvage.awaiting_continuation() {
-                self.drain_interjections_at_safe_point().await;
+                self.drain_interjections_at_safe_point("loop_top").await;
                 self.flush_pending_skill_reminders().await;
                 self.inject_pending_monitor_events().await;
             }
@@ -3324,7 +3324,7 @@ impl SessionActor {
                                     .unwrap_or(crate::sampling::error::SALVAGE_CAUSE_EMPTY),
                             })),
                         );
-                        if self.drain_interjections_at_safe_point().await {
+                        if self.drain_interjections_at_safe_point("loop_top").await {
                             salvage.round_boundary();
                             tracing::info!(
                                 "Drained interjection(s) after an empty continuation; continuing"
@@ -3647,6 +3647,13 @@ impl SessionActor {
                         model_id: model_id.clone(),
                         session_id: Some(self.session_info.id.0.to_string()),
                         purpose: Some(xai_grok_tools::model_usage_ledger::CallPurpose::Main),
+                        turn_id: Some(self.current_turn_number.get()),
+                        step_index: Some(loop_index),
+                        stop_reason: response
+                            .stop_reason
+                            .as_ref()
+                            .map(|r| format!("{r:?}").to_ascii_lowercase()),
+                        attempts: latency.attempts,
                         prompt_tokens: u64::from(usage.map(|u| u.prompt_tokens).unwrap_or(0)),
                         completion_tokens: u64::from(
                             usage.map(|u| u.completion_tokens).unwrap_or(0),
@@ -3671,6 +3678,7 @@ impl SessionActor {
                     &model_id,
                     u64::from(usage.map(|u| u.prompt_tokens).unwrap_or(0)),
                     u64::from(usage.map(|u| u.cached_prompt_tokens).unwrap_or(0)),
+                    self.current_turn_number.get(),
                     xai_grok_tools::model_usage_ledger::ModelCallSample::now_unix_ms(),
                 ) {
                     xai_grok_telemetry::unified_log::info(
@@ -3679,6 +3687,10 @@ impl SessionActor {
                         Some(serde_json::json!({
                             "model_id": record.model_id,
                             "prompt_tokens": record.prompt_tokens,
+                            "previous_prompt_tokens": record.previous_prompt_tokens,
+                            "prompt_delta": record.prompt_delta,
+                            "gap_ms": record.gap_ms,
+                            "turn_id": record.turn_id,
                             "cached_before": record.cached_before,
                             "cached_after": record.cached_after,
                             "hit_rate_before": record.hit_rate_before,
@@ -4077,7 +4089,10 @@ impl SessionActor {
                         ));
                     }
                 }
-                if self.drain_interjections_at_safe_point().await {
+                if self
+                    .drain_interjections_at_safe_point("turn_end")
+                    .await
+                {
                     salvage.round_boundary();
                     tracing::info!("Drained interjection(s) before turn completion; continuing");
                     continue;
@@ -4088,7 +4103,10 @@ impl SessionActor {
                     turn_sampling,
                 )
                 .await;
-                if self.drain_admitted_messages_at_safe_point().await {
+                if self
+                    .drain_admitted_messages_at_safe_point("turn_end")
+                    .await
+                {
                     salvage.round_boundary();
                     tracing::info!(
                         "Drained late interjection(s) or parent Steer(s) during turn-end bookkeeping; continuing"

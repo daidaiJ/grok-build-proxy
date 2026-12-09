@@ -1761,7 +1761,7 @@ async fn drain_at_safe_point_with_steer_off_does_not_promote_held_row() {
                 state.running_task = Some(running_task_stub("running"));
             }
 
-            assert!(!actor.drain_interjections_at_safe_point().await);
+            assert!(!actor.drain_interjections_at_safe_point("tool_batch").await);
             let state = actor.state.lock().await;
             let order: Vec<&str> = state
                 .pending_inputs
@@ -1795,7 +1795,7 @@ async fn drain_at_safe_point_with_steer_on_promotes_and_drains_held_row() {
             }
 
             assert!(
-                actor.drain_interjections_at_safe_point().await,
+                actor.drain_interjections_at_safe_point("tool_batch").await,
                 "Steer must promote and drain the held follow-up"
             );
             let state = actor.state.lock().await;
@@ -2033,7 +2033,7 @@ async fn drain_at_safe_point_with_steer_on_leaves_protected_row_queued() {
             }
 
             assert!(
-                !actor.drain_interjections_at_safe_point().await,
+                !actor.drain_interjections_at_safe_point("tool_batch").await,
                 "protected-only held prefix must not arm steer promotion"
             );
             let state = actor.state.lock().await;

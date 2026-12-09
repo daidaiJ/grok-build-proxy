@@ -660,6 +660,18 @@ impl SessionActor {
                 image_count,
                 redirect_kind: crate::session::events::RedirectKind::Interjection,
             });
+        xai_grok_telemetry::unified_log::info(
+            "shell.interjection.queued",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "turn_id": self.current_turn_number.get(),
+                "prompt_id": &prompt_id,
+                "source": format!("{source:?}").to_ascii_lowercase(),
+                "chars": text.chars().count(),
+                "image_count": image_count,
+                "held_queue": true,
+            })),
+        );
         Self::respond_removed_prompt(respond_to);
         tracing::info!(
             ?source,

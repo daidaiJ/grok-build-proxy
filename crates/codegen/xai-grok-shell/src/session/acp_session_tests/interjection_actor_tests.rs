@@ -121,7 +121,7 @@ async fn drain_interjection_with_images_attaches_image_parts() {
                 attachments: vec![test_image_content()],
             });
 
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
 
             let conversation = actor.chat_state_handle.get_conversation().await;
             let user_item = match conversation.last() {
@@ -167,7 +167,7 @@ async fn grok_build_interjection_with_images_gets_image_files_block() {
                 attachments: vec![test_image_content()],
             });
 
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
 
             let conversation = actor.chat_state_handle.get_conversation().await;
             let user_item = match conversation.last() {
@@ -207,7 +207,7 @@ async fn drain_interjection_strips_placeholder_paths_from_text() {
                 attachments: vec![test_image_content()],
             });
 
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
 
             let conversation = actor.chat_state_handle.get_conversation().await;
             let text = conversation.last().expect("user item").text_content();
@@ -261,7 +261,7 @@ async fn drain_interjection_expands_skill_slash_reference() {
                 text: "/find-session foo".to_string(),
                 attachments: vec![],
             });
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
 
             let conversation = actor.chat_state_handle.get_conversation().await;
             let text = conversation.last().expect("user item").text_content();
@@ -288,7 +288,7 @@ async fn drain_interjection_expands_skill_slash_reference() {
                 text: "don't run /find-session yet".to_string(),
                 attachments: vec![],
             });
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
             let conversation = actor.chat_state_handle.get_conversation().await;
             let text = conversation.last().expect("user item").text_content();
             assert!(
@@ -315,7 +315,7 @@ async fn drain_interjection_truncation_never_touches_image_data() {
                 attachments: vec![original_image.clone()],
             });
 
-            assert!(actor.drain_pending_interjections().await);
+            assert!(actor.drain_pending_interjections("tool_batch").await);
 
             let conversation = actor.chat_state_handle.get_conversation().await;
             let user_item = match conversation.last() {
@@ -359,7 +359,7 @@ async fn cancelled_drain_restores_entries_for_stranded_flush() {
             let conversation_len_before = actor.chat_state_handle.get_conversation().await.len();
 
             {
-                let mut drain = std::pin::pin!(actor.drain_pending_interjections());
+                let mut drain = std::pin::pin!(actor.drain_pending_interjections("tool_batch"));
                 // The first poll runs past the buffer drain to the chat-state round trip
                 // (`current_model_id`) and pends there, before the batch submit.
                 assert!(

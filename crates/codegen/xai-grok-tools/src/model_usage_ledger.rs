@@ -127,6 +127,18 @@ pub struct ModelCallSample {
     /// 调用用途；旧行缺失，按主回合处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<CallPurpose>,
+    /// 回合编号（会话内 prompt index）；旧行缺失。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
+    /// 回合内第几次推理（1 起）；旧行缺失。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_index: Option<u32>,
+    /// 供应商 stop reason；旧行缺失。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    /// 本次成功调用的采样尝试次数（含瞬时重试）；旧行缺失按 0。
+    #[serde(default)]
+    pub attempts: u32,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cached_prompt_tokens: u64,
@@ -432,6 +444,10 @@ mod tests {
             model_id: model.to_string(),
             session_id: None,
             purpose: None,
+            turn_id: None,
+            step_index: None,
+            stop_reason: None,
+            attempts: 0,
             prompt_tokens: prompt,
             completion_tokens: 100,
             cached_prompt_tokens: cached,
