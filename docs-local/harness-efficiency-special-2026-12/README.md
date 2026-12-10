@@ -524,8 +524,13 @@ rg -c "shell.idle_microcompact.fired|shell.idle_microcompact.skipped|shell.repla
 **结论**：
 
 - **H1 收口**：7 次取消 / 21 回合，取消毛成本 $0.259（23.1%；DeepSeek 口径 29.4%）。7/7 都走 queue-row `Send now`，`send_now_cancels_running_turn` 不读 steer。已改为：Steer 下 queue-row Send now 走 mid-turn interjection；Queue 模式保留 cancel-and-run-next；Ctrl+C 仍是取消。
+  - 这 7 行在点击前已排队 47–739s，安全点没有自动提升；owner 匹配或 auto-wake 门控需单独观察，H1 只收口点击路径。
+  - 发版后看 `shell.prompt.send_now_decision` 的 `steer_interjection=true` / `cancels_turn=false` 占比，以及取消毛成本是否下降。
 - **P2 暂缓**：本样本缓存命中 97.04%，缓存读占支出 74%。mid-turn 裁剪会重写前缀，未命中与缓存读是 5 倍价差（$0.15 vs $0.03/M），一次重写会吃掉多轮节省；等 >150k 且 >30 calls 的回合更多，或有 cache-neutral 裁剪点，再评估。
 - **P3 改走 code mode**：不再单独做 `batch_tools` 元工具。参考 `@opencode/codemode` 与 psychoscript：工具作为 host functions 暴露给受限解释器，一个程序内完成多步调用并只返回压缩结果；限制 `maxToolCalls` / `timeoutMs` / `maxOutputBytes`，支持 suspend/resume。先做只读/MCP 工具的有界原型；terminal 继续走现有工具。
+  - 运行时边界：程序只看见 host 提供的工具与扩展；无 ambient filesystem/network/process；每次 host 调用走现有权限/审批/取消，`before` hook 可拒绝。
+  - 返回契约：`value`（JSON-safe）+ `toolCalls` 轨迹 + `logs` + `truncated`；程序内失败返回诊断，不把中间大结果回灌主上下文。
+  - 集成选择：psychoscript 是 Rust 核心 + npm API，优先评估直接嵌入；若只能走 npm，则用 sidecar，代价是多一个运行时与进程边界。先做 30s / 50 calls / 32KB 上限的 read-only spike。
 - **观测缺口**：取消回合不落 `shell.turn.summary`（7/7 缺失，`cancellation_category` 全 null）；`cost_usd_ticks` 14/14 null。H1 验收继续用账本 `turnId` join 取消事件，或补这两处。
 
 **参考**：
