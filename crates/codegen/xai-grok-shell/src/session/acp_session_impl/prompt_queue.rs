@@ -368,6 +368,7 @@ impl SessionActor {
                     "cancels_turn": cancel_running_turn,
                     "blocked_in_wait": blocked_in_wait,
                     "goal_active": goal_active,
+                    "steer": follow_up_steer, // LOCAL: H1 attribution
                     "merged_as_interjection": merge_into_goal,
                     "front_awaiting_commit": front_awaiting_commit_now,
                 })),
@@ -809,6 +810,7 @@ impl SessionActor {
 
     /// Atomically interject a queued (not-yet-running) prompt into the running turn.
     /// The prompt can never both interject and later run as its own turn, the race the client-side interject and remove calls could not avoid.
+    /// Under Steer this is a mid-turn interjection; Queue mode keeps cancel-and-run-next.
     /// An uncommitted front is never cancelled; the promoted row still runs next.
     pub(super) async fn handle_interject_queued_prompt(
         &self,
@@ -817,6 +819,8 @@ impl SessionActor {
         owner: Option<&str>,
         new_text: Option<&str>,
     ) -> SendNowOutcome {
+        // Sampled before the state lock: resolving Steer can touch config.toml.
+        let steer_enabled = crate::util::config::follow_up_steer_enabled().await;
         let mut state = self.state.lock().await;
         let running_front_id = state.running_prompt_id().map(str::to_string);
         let turn_running = running_front_id.is_some();
@@ -846,15 +850,29 @@ impl SessionActor {
             let merge_into_goal = turn_running
                 && goal_active
                 && Self::extract_bash_command(&item.prompt_blocks).is_none();
-            if merge_into_goal {
-                self.enqueue_prompt_as_planner_steering(&item);
+            // LOCAL: Steer turns a queue-row Send now into a mid-turn interjection. The
+            // cancel-and-run-next path stays for Queue mode and for an uncommitted front, where a
+            // cancel would drop a message the model has not seen yet.
+            let steer_interjection = turn_running
+                && steer_enabled
+                && !goal_active
+                && !front_awaiting_commit_now
+                && !item.send_now
+                && Self::extract_bash_command(&item.prompt_blocks).is_none();
+            let merge_as_interjection = merge_into_goal || steer_interjection;
+            if merge_as_interjection {
+                if merge_into_goal {
+                    self.enqueue_prompt_as_planner_steering(&item);
+                }
                 self.enqueue_prompt_as_interjection(
                     item,
                     crate::session::events::InterjectionSource::Queue,
                 );
                 tracing::info!(
                     queued_id = %id,
-                    "send-now: queued row will steer the active goal turn"
+                    goal_active,
+                    steer_enabled,
+                    "send-now: queued row will interject into the running turn"
                 );
             } else {
                 item.send_now = true;
@@ -871,7 +889,9 @@ impl SessionActor {
                     "from_queue_row": true,
                     "cancels_turn": cancel_running_turn,
                     "goal_active": goal_active,
-                    "merged_as_interjection": merge_into_goal,
+                    "steer": steer_enabled, // LOCAL: H1 attribution
+                    "steer_interjection": steer_interjection, // LOCAL: H1 attribution
+                    "merged_as_interjection": merge_as_interjection,
                     "front_awaiting_commit": front_awaiting_commit_now,
                 })),
             );

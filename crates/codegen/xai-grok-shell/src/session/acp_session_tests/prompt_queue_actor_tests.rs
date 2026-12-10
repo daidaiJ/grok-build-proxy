@@ -2740,8 +2740,60 @@ async fn queue_send_now_promotes_row_and_requests_cancel() {
             );
             assert!(
                 actor.pending_interjections.is_empty(),
-                "send-now never merges into the running turn"
+                "bash send-now never merges into the running turn"
             );
+        })
+        .await;
+}
+
+/// Queue-row Send now under Steer interjects into the running turn instead of cancelling it.
+#[tokio::test]
+#[serial_test::serial(follow_up_steer_cache)]
+async fn queue_interject_with_steer_buffers_interjection_without_cancel() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            crate::util::config::set_follow_up_steer_cache(true);
+            let (actor, _rx) = build_actor().await;
+            {
+                let mut state = actor.state.lock().await;
+                state.pending_inputs.push_back(user_item("running", "A"));
+                state.running_task = Some(running_task_stub("running"));
+                state.front_message_committed = true;
+                state.pending_inputs.push_back(user_item("p1", "A"));
+            }
+            *actor
+                .current_prompt_id
+                .lock()
+                .expect("current_prompt_id mutex poisoned") = Some("running".into());
+
+            let outcome = actor
+                .handle_interject_queued_prompt("p1", 0, None, None)
+                .await;
+            assert!(
+                !outcome.cancel_running_turn,
+                "Steer must interject, not cancel the running turn"
+            );
+            assert!(outcome.mutated);
+
+            let state = actor.state.lock().await;
+            assert_eq!(
+                state
+                    .pending_inputs
+                    .iter()
+                    .map(|item| item.prompt_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["running"],
+                "the interjected row leaves the queue"
+            );
+            drop(state);
+            let interjections: Vec<String> = actor
+                .pending_interjections
+                .drain_all()
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect();
+            assert_eq!(interjections, vec!["text for p1"]);
         })
         .await;
 }

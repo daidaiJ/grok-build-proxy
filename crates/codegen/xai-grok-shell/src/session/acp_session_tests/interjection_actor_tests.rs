@@ -4,10 +4,12 @@ use super::*;
 
 /// Send-now of an image-bearing queued prompt keeps its `ContentBlock::Image`s on the promoted row.
 #[tokio::test]
+#[serial_test::serial(follow_up_steer_cache)]
 async fn queue_send_now_keeps_prompt_block_images_on_promoted_row() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
+            crate::util::config::set_follow_up_steer_cache(false);
             let (actor, _rx) = build_actor().await;
             {
                 let mut state = actor.state.lock().await;
