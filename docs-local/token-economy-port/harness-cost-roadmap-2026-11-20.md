@@ -25,7 +25,7 @@
    工具结果需要 **12.1 次**调用才回本。平均 turn 17.3 次，只有长 turn 明确划算。
    全局收益应来自**冷缓存窗口**与**轮次减少**，不是每轮硬裁。
 3. 路线：**P0 观测/零代码 → P1 冷窗口 replay diet → P2 长 turn A/B →
-   P3 轮次 reminder/batch → P4 code mode 有界评估**。取消 turn（19.8% 毛成本）
+   P3 轮次 reminder → P4 code mode 有界评估**。取消 turn（19.8% 毛成本）
    与固定前缀作为并行小项。
 4. code mode 社区热度高、成本证据强，但本 workload 的 MCP 只占 4.8%、terminal
    占 62.2%。它是**轮次杠杆的第二层**，排在 reminder/batch 之后；不直接移植
@@ -91,7 +91,7 @@
 | **P0** | 观测 + 零代码 A/B | 配置 + 账本 | 5–10% | 质量回退 | 1 周 |
 | **P1** | 冷窗口 replay diet | `request_builder` + 会话触发 | 5–10% | 低 | 2–3 周 |
 | **P2** | 长 turn 中点裁剪 A/B | 同上，按 turn 长度门控 | 长 turn 10–20% | 缓存断崖、Responses 配对 | 1–2 周，数据门控 |
-| **P3** | 轮次：reminder → batch_tools | prompt/reminder + meta-tool | 5–15% | 模型不配合 | 1–2 周 |
+| **P3** | 轮次：reminder → code mode | prompt/reminder + 受限解释器 | 5–15% | 模型不配合 | 1–2 周 |
 | **P4** | code mode 有界原型 | MCP-only `execute`，纯解释器 | 待验证 | 模型适配、沙箱 | 2–4 周评估 |
 
 收益有重叠，不可相加。**压缩阈值不在任何阶段内。**
@@ -128,20 +128,26 @@
 - Responses API 约束：删除时把 `(reasoning, assistant tool_calls, tool_results)`
   作为整体处理；当前轮 reasoning 保留，只删更早轮次。
 - 先由 P0 度量证明长 turn 占比，再开 A/B；预期长 turn 10–20%，短 turn 持平或略亏。
+- **2026-12-10 暂缓**：v1.0.88 三会话缓存命中 97.04%，缓存读占支出 74%；mid-turn
+  裁剪会重写前缀，未命中与缓存读是 5 倍价差（$0.15 vs $0.03/M），一次重写会吃掉
+  多轮节省。等更多 >150k 且 >30 calls 的回合，或设计出 cache-neutral 的裁剪点，
+  再评估。
 
-### P3 — 轮次：先 reminder，后 batch（1–2 周）
+### P3 — 轮次：reminder → code mode（1–2 周，2026-12-10 调整）
 
 - 分发层已并行：`tool_calls.rs:1023` 的 `FuturesUnordered`，同一响应里的多个
   call 会同时跑。缺的是模型愿不愿意一轮发多个。
-- 第一步 reminder；第二步 `batch_tools` meta-tool：参数是 `[{tool, args}]` 列表，
-  复用现有并发分发，返回每调用的压缩摘要。没有脚本运行时，风险低。
+- 第一步 reminder 保留；第二步由 `batch_tools` 改为 code mode 有界原型：工具作为
+  host functions 暴露给受限解释器，一个程序内完成多步调用，只返回压缩结果。
+  参考 OpenCode codemode / psychoscript（见 §P4）。
+- `batch_tools` 元工具不再单独做；它覆盖的“平铺批量”并入 code mode 的 host 调用。
 - 验收：`calls/turn` 降 ≥15%，返工率（重复读/重复改）不升。
 
 ### P4 — code mode：有界评估，不直接移植
 
 | 产品 | 落地设计 | 状态/反馈 |
 | --- | --- | --- |
-| **OpenCode** | `@opencode/codemode`，纯解释器 psychoscript（非任意 JS 沙箱）；工具目录/命名空间、`search`/`scanTools`、OpenAPI、hooks、`maxToolCalls`/`maxOutputBytes`/超时、可挂起恢复；MCP server 可 `codemode: false` 退回直接声明 | 设计最完整；拒绝 `execute` 会移除 code mode 并把工具改回直接声明 |
+| **OpenCode** | `@opencode/codemode`，纯解释器 [psychoscript](https://github.com/anomalyco/psychoscript)（Rust 实现、可挂起恢复，非任意 JS 沙箱）；工具目录/命名空间、`search`/`scanTools`、OpenAPI、hooks、`maxToolCalls`/`maxOutputBytes`/超时；MCP server 可 `codemode: false` 退回直接声明 | 设计最完整；拒绝 `execute` 会移除 code mode 并把工具改回直接声明 |
 | **Codex CLI** | `features.code_mode.enabled`；配置参考称“开发中、默认关”，0.162 发布说明有 “opt-in ranked tool search in Code Mode”，0.163 有 “Code Mode cells” | 两处来源口径不一致；程序在哪里运行未公开 |
 | **Claude Code** | 实验特性，`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`，v2.1.323+，交互终端；JS 脚本调工具，默认只显示摘要 | 第三方实测账单降 22–23%，工具密集场景累计 token 降 62–77%；主要担忧是代码隐藏、guardrail、可观测性 |
 | **Cloudflare / Anthropic / OpenAI** | isolate / Python 容器 / 每程序新 V8；OpenAI PTC 官方称 GPT-5.6 质量持平、输出 token 少 24%、快 28% | 运行时在 provider 侧，第三方网关走不了 |
@@ -161,17 +167,20 @@
 （大量 MCP 工具）在这里很小；terminal 本身已能用 bash 组合，缺的是模型批量
 写脚本的习惯。所以：
 
-1. 先做 P3 reminder / `batch_tools`，覆盖“平铺批量”的大部分收益。
-2. 只有当 P3 证明瓶颈是依赖链/循环，再做 MCP-only `execute` 原型：纯解释器、
-   无 ambient authority、带调用数/输出/超时上限、按模型能力位开关。
+1. P3 reminder 先做；batch 能力并入 code mode 原型，不再单独做 `batch_tools`
+   meta-tool。
+2. code mode 先做只读/MCP 工具的有界原型：纯解释器、无 ambient authority、
+   带调用数/输出/超时上限、按模型能力位开关；terminal 继续走现有工具。
 3. **不引入 QuickJS/V8 全量实现**：本仓库 workflow 侧已有 D1 决策（双运行时
-   破坏 journal 确定性），主循环也不应再开第二个脚本运行时。
+   破坏 journal 确定性），主循环也不应再开第二个通用脚本运行时；psychoscript
+   这类受限解释器只作为 code mode 原型的候选。
 
 ### P5 — 取消与固定前缀（并行小项）
 
-- 取消：`send-now` 当前会取消运行中 turn（`prompt_queue.rs:576`），结果打
-  `mid_turn_abort`（`cancel.rs:916/940`）。把默认行为改成排队或二次确认，
-  目标拿回 5–10% 净收益。
+- 取消（2026-12-10 已改，待发版）：queue-row `Send now` 在 Steer 下改为
+  mid-turn interjection；Queue 模式保留 cancel-and-run-next，Ctrl+C 保留。
+  此前 7/7 取消都走 queue-row Send now，毛成本 23.1%；验收看取消占比下降。
+  代码在 `prompt_queue.rs` 的 `handle_interject_queued_prompt`。
 - 固定前缀：v1.0.78 已把零调用内建工具延迟声明（10 个工具、5,667 tokens），
   剩余主要是 AGENTS.md 4.4% 与 system 2.0%。只做精简，不再扩 deferred 面。
 
@@ -228,7 +237,7 @@
 - P1：冷窗口触发次数与每次节省可归因，且不新增缓存未命中。
 - P2：长 turn（>20 调用）成本降 ≥10%，短 turn 不升。
 - P3：`calls/turn` 降 ≥15%，或证明模型不配合、止损。
-- P4：工具密集任务成本降 ≥20% 且质量不降，否则停在 `batch_tools`。
+- P4：工具密集任务成本降 ≥20% 且质量不降，否则停在 reminder。
 
 ## 9. 参考
 

@@ -8,7 +8,7 @@
 ## 0. 结论（先读）
 
 1. **当前 7 天基线：** 1,969 次调用、19 个会话、236.93M 输入 token，缓存命中 97.44%，总成本约 **$8.83**，`$0.00449/call`。缓存读取占支出 78.4%，输出占 11.3%，未命中输入占 10.3%。`[实测]`
-2. **当前最大的可归因浪费是 send-now 取消：** 30 次取消、29/78 个回合被取消；被取消回合的毛成本 **$0.94/7d（10.7%）**。本仓已有 `[ui].follow_up_behavior = "steer"` 的 step 边界插话底座，`Ctrl+C` 仍是取消；剩余工作主要是默认值、路由与观察，不需要重写回合模型。`[实测][代码]`
+2. **当前最大的可归因浪费是 send-now 取消：** 30 次取消、29/78 个回合被取消；被取消回合的毛成本 **$0.94/7d（10.7%）**（2026-12-10 复测 23.1%，见 §12）。本仓已有 `[ui].follow_up_behavior = "steer"` 的 step 边界插话底座，`Ctrl+C` 仍是取消；剩余工作主要是默认值、路由与观察，不需要重写回合模型。`[实测][代码]`
 3. **前缀稳定已经基本到位：** 28 次缓存断崖中 18 次是 `history_rewrite`（压缩/重写），10 次 `unknown` 多数是新回合冷启动或首次请求的正常未命中，未发现系统提示、skill 名单或工具声明在会话中反复改写。MiniMax/ZCode 的 Prompt Snapshot、窗口冻结在本仓的剩余收益很小。`[实测][代码]`
 4. **冷窗口 microcompaction 在工作：** 16 次 `shell.idle_microcompact.fired`，累计释放约 901k token；`shell.replay_diet` 另有 20 次事件。27 次跳过中 19 次是“等待期有排队输入”，属于设计内行为。无需新机制，先观察和微调门控。`[实测]`
 5. **工具/MCP 层已经比较省：** MCP 工具默认不内联，走 `search_tool`/`use_tool`；MCP 结果已做 content/structuredContent 二选一；本机只有 13 个 MCP 工具。剩余缺口是 per-server 状态事实，不是“工具 schema 太大”。`[代码][实测]`
@@ -321,16 +321,16 @@
 - 风险：高；模型适配、沙箱、错误处理、可观测性。
 - 建议：等 M0/M1 证明“请求数”是主要瓶颈后再立项；先做 MCP-only、只读、无网络的纯解释器原型。
 
-**P3 — batch_tools / 轮次提醒（1–2 周，既有路线）**
-- 证据：无 `batch_tools` meta-tool；模型可并行调用但缺显式引导。`[代码]`
+**P3 — 轮次 → code mode（1–2 周，2026-12-10 调整）**
+- 证据：无 `batch_tools` meta-tool；模型可并行调用但缺显式引导；54.6% assistant 消息只带 1 个工具调用。`[代码][实测]`
 - 收益：calls/turn 降 5–15%；比 PTC 风险低。
-- 建议：与 H1 同批或紧随其后；先做 reminder，再看 batch。
+- 建议：reminder 保留；batch 能力并入 code mode 有界原型，参考 OpenCode codemode / psychoscript（见 §12）。
 
 **P2 — 长 turn 中点裁剪（1–2 周，既有路线，数据门控）**
 - 证据：长回合 >150k 占日志样本 25.7%；既有路线盈亏平衡 12–16 次调用。`[实测][代码]`
 - 收益：长回合 10–20%；短回合不升。
 - 风险：缓存断崖、Responses 配对。
-- 建议：等 M0 归因后再开 A/B；不默认开。
+- 建议：2026-12-10 暂缓；v1.0.88 样本缓存命中 97.04%，mid-turn 重写前缀会吃掉收益。等更多 >150k 且 >30 calls 回合或 cache-neutral 裁剪点，见 §12。
 
 **B5 — 工具/skill 声明窗口冻结（5–10 人天）**
 - 证据：本机 mid-session 变化少；断崖未指向它。`[实测][代码]`
@@ -388,7 +388,7 @@
 
 | ID | 内容 | 进入条件 |
 |---|---|---|
-| P3 | batch_tools / 轮次提醒 | 第二批后 calls/turn 仍是瓶颈 |
+| P3 | code mode（reminder 先行） | 第二批后 calls/turn 仍是瓶颈 |
 | P2 | 长 turn 中点裁剪 | M0 归因完成，长回合占比确认 |
 | B3 | 两阶段压缩 | 压缩质量/token 数据支持 |
 | B4 | 按需文件召回 | R3 证明文件连续性重要 |
@@ -517,7 +517,25 @@ wc -l ~/.grok/cache/model-usage.jsonl ~/.grok/cache/cache-breaks.jsonl
 rg -c "shell.idle_microcompact.fired|shell.idle_microcompact.skipped|shell.replay_diet|session.cache_break" ~/.grok/logs/unified.jsonl
 ```
 
-## 12. 变更记录
+## 12. 2026-12-10 账本复盘与排期调整
+
+**样本**：v1.0.88 三个已结束会话（OpenSandbox、higress×2），20 个有调用的回合、304 次模型调用、28.54M 输入、97.04% 命中、270k 输出、423 次工具执行。美元按 `$0.15/$0.03/$0.60` 口径估算为 $1.12；按 DeepSeek 价目表 `$0.003/M` 缓存读重算为 $0.37。账本 `cost_usd_ticks` 全为 null。
+
+**结论**：
+
+- **H1 收口**：7 次取消 / 21 回合，取消毛成本 $0.259（23.1%；DeepSeek 口径 29.4%）。7/7 都走 queue-row `Send now`，`send_now_cancels_running_turn` 不读 steer。已改为：Steer 下 queue-row Send now 走 mid-turn interjection；Queue 模式保留 cancel-and-run-next；Ctrl+C 仍是取消。
+- **P2 暂缓**：本样本缓存命中 97.04%，缓存读占支出 74%。mid-turn 裁剪会重写前缀，未命中与缓存读是 5 倍价差（$0.15 vs $0.03/M），一次重写会吃掉多轮节省；等 >150k 且 >30 calls 的回合更多，或有 cache-neutral 裁剪点，再评估。
+- **P3 改走 code mode**：不再单独做 `batch_tools` 元工具。参考 `@opencode/codemode` 与 psychoscript：工具作为 host functions 暴露给受限解释器，一个程序内完成多步调用并只返回压缩结果；限制 `maxToolCalls` / `timeoutMs` / `maxOutputBytes`，支持 suspend/resume。先做只读/MCP 工具的有界原型；terminal 继续走现有工具。
+- **观测缺口**：取消回合不落 `shell.turn.summary`（7/7 缺失，`cancellation_category` 全 null）；`cost_usd_ticks` 14/14 null。H1 验收继续用账本 `turnId` join 取消事件，或补这两处。
+
+**参考**：
+
+- <https://github.com/anomalyco/opencode/tree/main/packages/codemode>
+- <https://github.com/anomalyco/psychoscript>
+- 本仓 `docs-local/token-economy-port/harness-cost-roadmap-2026-11-20.md` §P3/P4 已同步调整。
+
+## 13. 变更记录
 
 - 2026-12-09：立项评估完成。基于 v1.0.87 的 7 天账本/日志，完成机制对照、成本归因、候选清单与测量计划。
 - 2026-12-09：v1.0.88 账本字段落地（回合/步骤/插话/断崖归因/回合汇总/工具字节/压缩完成/会话配置），其余见 §10。
+- 2026-12-10：新账本复盘；H1 改为 queue-row Send now→steer 并进入发版，P2 因缓存命中暂缓，P3 转 code mode（opencode codemode / psychoscript 参考）。
