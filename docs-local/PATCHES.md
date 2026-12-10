@@ -5280,3 +5280,55 @@ Responses 文本请求收到网关的 `response.audio.done` 时，`async-openai`
   `model-usage.jsonl` 对齐；取消回合应带 `cancellationCategory`。
 - 工具调用行应带 `turnId` 与 `argsBytes`/`resultBytes`。
 - 压缩完成应出现 `shell.compaction.completed`，`freedTokens` 非负。
+
+## v1.0.89 — 2026-12-10（H1：队列行 Send now 走插话）
+
+### 动机
+
+v1.0.88 三场会话账本显示 7 次取消全部来自队列行 `[Send now]`：`send_now_cancels_running_turn`
+忽略 steer 配置，取消已跑回合并重发上下文，占回合成本 23.1%（按 DeepSeek 缓存价 29.4%）。
+Steer 模式下改为回合内安全点插话，复用模型已缓存的上下文。
+
+### 代码
+
+- `xai-grok-shell/src/session/acp_session_impl/prompt_queue.rs`：
+  - 锁前采样 `follow_up_steer_enabled()`（避免持锁读 config.toml）。
+  - 队列行 Send now 在 Steer、文本行、无 goal、front 已提交时，
+    `merge_as_interjection` 走 `enqueue_prompt_as_interjection`；Queue 模式、
+    front 未提交、bash 行保持取消并跑下一条。
+  - `shell.prompt.send_now_decision` 补 `steer`、`steer_interjection`；
+    intake send-now 事件补 `steer`。
+- 测试：
+  - 新增 `queue_interject_with_steer_buffers_interjection_without_cancel`
+    （serial 于 `follow_up_steer_cache`，断言无 cancel、p1 出队、pending interjection）。
+  - 图片队列行 send-now 测试固定 steer=false，保留原取消语义断言；
+    bash 行断言文案改为 "bash send-now never merges into the running turn"。
+
+### 发版（v1.0.89）
+
+- 代码提交 `0b07ec79`（fix）、`1ed39120` / `32343bbc`（docs）；tag `v1.0.89` →
+  `32343bbc`。
+- main build run `48474156303` 双绿：linux 04:43:58–05:17:56Z、
+  windows 04:43:59–04:53:43Z；CI 日志确认新增/改动的队列测试均 ok。
+- release run `48478568682` 双绿：linux 05:18:47–05:50:15Z、
+  windows 05:18:47–05:49:06Z。
+- Windows zip 64,262,595 B，sha256
+  `9f4f82aa8a7e2af14b719fa27bf3bd1da7df01496332145fe7a4edae47e36da1`。
+- 解包 `grok2.exe` sha256
+  `83d87f21e19b22dea2bd3777f2baf794a08e4089e5b52cdd33c18696b36fe392`，
+  `--version` = `grok 1.0.89 (32343bbc96d8)`。
+- 本机三处部署同 hash `83d87f21…`：`D:\tool\cli\grok2.exe`、
+  `C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`。
+- 运行中的 TUI（pid 15680）仍映射 1.0.88；原文件已重命名为
+  `grok2.exe.running-1.0.88-d39f9f58`，重启 TUI 后生效 1.0.89。
+- 回滚（1.0.88，hash `d39f9f58…`）：`grok2.exe.1.0.88-d39f9f58.bak`、
+  `grok.exe.bak-1.0.88-d39f9f58`、`agent.exe.bak-1.0.88-d39f9f58`。
+
+### 验收
+
+- Steer 模式下对运行中回合的队列行点 `[Send now]`：应出现
+  `shell.prompt.send_now_decision` 且 `steer=true`、`steer_interjection=true`、
+  `merged_as_interjection=true`，随后 `shell.interjection.queued/drained`；不应出现
+  `shell.cancel.processing`。
+- Queue 模式同一操作仍取消当前回合并发送下一条（`steer=false`）。
+- bash 队列行 send-now 不并入回合。

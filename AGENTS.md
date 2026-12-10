@@ -7,11 +7,11 @@
 
 ## 🔄 Handoff 摘要
 
-### fork-harness-efficiency-special — active（观测性 v1.0.88 已发）
-- **状态：** 账本 v2 随 v1.0.88 发版（回合/步骤/插话/断崖/回合汇总/工具字节/压缩/配置）；降本候选清单待排期。评估见 `docs-local/harness-efficiency-special-2026-12/README.md`。
+### fork-harness-efficiency-special — active（H1 v1.0.89 已发）
+- **状态：** 账本 v2 随 v1.0.88 发版；H1（队列行 Send now → 插话）随 v1.0.89 发版；P2 因 97% 缓存命中暂缓，P3 转 code mode（参考 OpenCode/psychoscript）。见 `docs-local/harness-efficiency-special-2026-12/README.md`。
 
 ### harness-cost-p0-p1 — in-progress（长程观察）
-- **当前状态：** P0~P1、replay diet、冷窗口 microcompaction 已发版；v1.0.88 已部署（`grok 1.0.88 (e756509bb570)`），运行中的旧 TUI 仍为 1.0.87，重启后生效。
+- **当前状态：** P0~P1、replay diet、冷窗口 microcompaction 已发版；v1.0.89 已部署（`grok 1.0.89 (32343bbc96d8)`），运行中 TUI 仍为 1.0.88，重启后生效。
 - **关键证据：** `docs-local/token-economy-port/p1-observation-2026-11-26.md`（首阶段：长回合输入成本 -9~-27%，命中中位 99%）；`replay-diet-2026-11-21.md`；release 46120857404 双绿，v1.0.86 Windows zip sha256 `18589be8…` 已核对；PATCHES 七十九~八十二期。
 - **验收标准：** 长程会话 `shell.relay_compact.relay_summary_verbatim_missing`、`shell.idle_wait_compact.fired/skipped` 与 `shell.idle_microcompact.fired/skipped` 可观测；P1 按 §3.5 验收；replay diet A/B 用 `[compaction] replay_diet` 开关。
 - **详情指针：** [`.handoff/harness-cost-p0-p1.md`](.handoff/harness-cost-p0-p1.md)
@@ -82,7 +82,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
 - token 经济二轮 — P1 首阶段台账（11-22–26）已出：长回合输入成本 -9~-27%、命中中位 99%；idle-wait 0 fired 已定位为 outstanding_tasks 门控，冷窗口 diet 已部署待验收；待 12-10 或 10 个长会话续观；`token-economy-port/p1-observation-2026-11-26.md`。
-- 冷窗口 microcompaction — v1.0.86 已发版；v1.0.87 已部署（`ce59a6b2…`），重启 TUI 后生效；验收 `shell.idle_microcompact.fired/skipped`；PATCHES 八十二期。
+- 冷窗口 microcompaction — v1.0.86 已发版，v1.0.89 已部署；验收 `shell.idle_microcompact.fired/skipped`；PATCHES 八十二期。
 - replay diet — v1.0.85 开关已发；本机未设该键（默认开，7d 20 次事件）；A/B 仍待新会话对照；PATCHES 八十一期。
 - IP 端点自签证书放行 — `feat/local-insecure-tls-ip-hosts` 待合；`[network] insecure_tls_hosts`。
 
@@ -94,7 +94,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/compact <instructions>`（v1.0.75 已部署）。
 
 ### 未开工 / 待拍板
-- fork-harness-efficiency-special — 立项评估完成，候选清单待排期；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
+- fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
 - workflow-pi-port P2 T2；kimicode T2b；step-code P3/P4；dsh-port P1。
 - zcode 3.17.2 P1；opencode diff；webdav sync；`/dump`；startup-perf 缓解；21 套主题；harness-model-fit；agent-cli-refresh P3。
 - zcode v4.0.0 增补 — P1 推理修复持久化 + tool `is_error`，P2 压缩文件回补 / 停滞提醒 / MCP 状态待拍板；见 `docs-local/zcode-v4-port/README.md`。
@@ -105,8 +105,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 `grok 1.0.88 (e756509bb570)`，三处部署同 hash `d39f9f58…`；回滚 `grok2.exe.1.0.87-ce59a6b2.bak`（运行中旧进程 `grok2.exe.running-1.0.87-ce59a6b2`，重启 TUI 后生效）。
-- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十四期。最近：v1.0.88 观测性账本、v1.0.87 LLM 协议容错、v1.0.86 冷窗口 microcompaction、v1.0.85 replay diet 开关。
+- 本机 `grok 1.0.89 (32343bbc96d8)`，三处部署同 hash `83d87f21…`；回滚 `grok2.exe.1.0.88-d39f9f58.bak`（运行中旧进程 `grok2.exe.running-1.0.88-d39f9f58`，重启 TUI 后生效）。
+- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十五期。最近：v1.0.89 H1 队列插话、v1.0.88 观测性账本、v1.0.87 LLM 协议容错、v1.0.86 冷窗口 microcompaction。
 
 ## 文档地图（docs-local）
 
