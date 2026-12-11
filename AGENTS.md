@@ -8,7 +8,7 @@
 ## 🔄 Handoff 摘要
 
 ### fork-harness-efficiency-special — active（H1 v1.0.89 已发）
-- **状态：** 账本 v2 随 v1.0.88 发版；H1（队列行 Send now → 插话）随 v1.0.89 发版；P2 因 97% 缓存命中暂缓，P3 转 code mode（参考 OpenCode/psychoscript）。见 `docs-local/harness-efficiency-special-2026-12/README.md`。
+- **状态：** 账本 v2 随 v1.0.88 发版；H1（队列行 Send now → 插话）随 v1.0.89 发版；P2 因 97% 缓存命中暂缓，P3 转 code mode（参考 OpenCode/pi/psychoscript；运行时候选见 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`）。见 `docs-local/harness-efficiency-special-2026-12/README.md`。
 
 ### harness-cost-p0-p1 — in-progress（长程观察）
 - **当前状态：** P0~P1、replay diet、冷窗口 microcompaction 已发版；v1.0.89 已部署（`grok 1.0.89 (32343bbc96d8)`），运行中 TUI 仍为 1.0.88，重启后生效。

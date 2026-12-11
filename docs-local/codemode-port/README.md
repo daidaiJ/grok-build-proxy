@@ -1,14 +1,16 @@
-# Code Mode 接入规划（2026-11-28）
+# Code Mode 接入规划（2026-11-28；2026-12-11 增补）
 
-> 结论：**现在不接入，先观察 2–3 个月；2027-02-15 做 gate 评审。**
-> 不做只读/裁剪版 Code Mode。gate 通过后按本文的完整链路一次性接入；
-> gate 不通过就继续等，不在等待期堆半成品。
+> 结论（2026-12-11 更新）：**完整链路一次性接入的方向不变，但运行时候选从单一 psychoscript
+> 扩为 Monty / psychoscript / QuickJS；先做有界 spike 选运行时，再按 §5 gate 评审。**
+> 不交付半成品：spike 只读/MCP、可丢弃，不默认开启；完整接入仍走 freeform + 嵌套执行 + 回放。
+>
+> pi codemode 设计与运行时对比见 [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md)。
 
-## 1. 为什么现在不建议动手
+## 1. 为什么 2026-11-28 当时不建议动手（历史快照）
 
-### 1.1 psychoscript 的成熟度
+### 1.1 psychoscript 的成熟度（2026-11-28 快照）
 
-`anomalyco/psychoscript` 是 Code Mode 的语言层，也是整个移植的关键依赖。截至 2026-11-28：
+当时把 `anomalyco/psychoscript` 视为 Code Mode 的语言层和关键依赖。截至 2026-11-28：
 
 | 指标 | 数值 | 含义 |
 |---|---|---|
@@ -19,8 +21,12 @@
 | 破坏性变更 | 0.2.0 根 API 改为 Promise；未发布 changelog 里 snapshot format 4 不兼容旧状态 | API/状态格式仍在动 |
 | Rust crate | 本地 clone `e8380b6` 为 `0.1.3`；GitHub release 到 `v0.4.0` | Rust crate 与语言包版本号要分开跟踪 |
 
-这说明它不是一个可以“钉一个版本、半年不动”的依赖。现在接，维护成本会集中在
-追 API、追 snapshot 格式、追 oxc/ICU 依赖上，而不是 Code Mode 本身。
+**2026-12-11 状态：** npm `psychoscript` 已到 `0.16.1`（12-11），crates.io Rust crate 到 `0.7.0`
+（12-10）；仍是 0.x，CHANGELOG 仍有 suspend/compile 的 breaking 变更。上表是 11-28 决策快照，
+保留作依据；新对比见 [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md) §3。
+
+这说明当时它不是一个可以“钉一个版本、半年不动”的依赖。2026-12-11 的运行时对比
+与 Monty 路线见 [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md)。
 
 ### 1.2 opencode 的背书与边界
 
@@ -28,7 +34,7 @@
   但它是“opencode 自己的 code mode 实现”，不是广泛生产验证的通用组件。
 - opencode 是主要背书方；社区口碑目前集中在“设计完整、解释器路线可信”，
   还缺少“多项目长期跑通”的证据。
-- 这不否定方向。它说明：**方向对，时机早。**
+- 这没有否定方向；11-28 的判断是“方向对、时机早”。12-11 起改为先 spike 选运行时。
 
 ### 1.3 为什么不做猴版
 
@@ -41,6 +47,9 @@ Code Mode 的成本目标：
 - 没有历史回放和嵌套权限，后面还要重做一遍。
 
 所以本文的立场是：**要么按完整链路接，要么等；不交付一个达不到预期目标的中间态。**
+
+> 2026-12-11：S1 的只读/MCP spike 属于 disposable 验证，不发布、不默认开启，
+> 不属于这里说的“裁剪版交付”；见 [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md) §5。
 
 ## 2. 预期目标（验收口径）
 
@@ -61,22 +70,25 @@ Code Mode 是否值得接，用下面这组指标判断，而不是“功能能�
 
 ### 选项 A：现在全量接（不推荐）
 
-- 范围：freeform wire + 嵌套执行器 + psychoscript + 全工具。
-- 估时：36–48 人日。
+- 范围：freeform wire + 嵌套执行器 + 运行时（psychoscript/Monty）+ 全工具。
+- 估时：36–48 人日（按 psychoscript 估；Monty 需在 spike 后重估）。
 - 风险：psychoscript 0.x API 和 snapshot 格式继续变；每轮升级都要重跑
   Windows release 和回放测试。
-- 适用：用户明确接受“追版本”的维护成本，且愿意把 psychoscript vendor 进来。
+- 适用：用户明确接受“追版本”的维护成本，且愿意把运行时 vendor 进来。
 
-### 选项 B：现在做只读/裁剪版（明确不做）
+### 选项 B：只读/裁剪版作为可交付（明确不做；disposable spike 可做）
 
 - 能验证协议，但省不下主链路的 step 和 token。
 - 后续 freeform、历史回放、权限还要重做。
-- 结论：不做。
+- 结论：不作为可交付版本。2026-12-11：只读/MCP 的 disposable spike 可以做，
+  见 [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md) §5；不默认开启、不发布。
 
-### 选项 C：等待 + gate（推荐）
+### 选项 C：等待 + gate（2026-11-28 推荐；12-11 改为先 spike 选运行时）
 
 - 2026-11-28 → 2027-02-15 观察 psychoscript / opencode / provider 支持。
 - 等待期不写 Code Mode 代码，不做工具链升级；只做零成本的跟踪。
+- 2026-12-11：运行时扩为 Monty / psychoscript / QuickJS；先做有界 spike 选型，
+  再按第 5 节完整接入 gate 评审。
 - 2027-02-15 按第 5 节 gate 评审：过则启动完整接入，不过则顺延一个季度。
 
 ### 选项 D：现在就做非 Code Mode 的成本优化
@@ -88,7 +100,7 @@ Code Mode 是否值得接，用下面这组指标判断，而不是“功能能�
 - replay diet / compaction 的继续验收；
 - 工具结果大小与重复调用治理。
 
-这些不依赖 psychoscript，也不会在 Code Mode 接入后作废。
+这些不依赖具体运行时，也不会在 Code Mode 接入后作废。
 
 ## 4. 等待期跟踪清单（2026-12 → 2027-02）
 
@@ -115,6 +127,10 @@ Code Mode 是否值得接，用下面这组指标判断，而不是“功能能�
    - 只在 gate 前做一次 CI-only 的依赖 spike，不在等待期反复烧构建。
 
 ## 5. Gate 评审（2027-02-15）
+
+> 2026-12-11：下面这组条件以 psychoscript 为锚。若选 Monty 或 JS 运行时，按
+> [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md) §5 的 S1/S2 门槛重排；
+> 完整接入的 freeform/回放/权限/CI 条件仍适用。
 
 全部满足才启动完整接入：
 
@@ -154,10 +170,13 @@ AssistantItem.freeform_calls (replay side table)
 
 ### 6.2 接入顺序
 
+> 2026-12-11：G2 前先做运行时有界 spike（Monty/psychoscript），见
+> [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md) §5；spike 不替代 G3–G6。
+
 | 阶段 | 内容 | 出口条件 |
 |---|---|---|
 | G1 工具链 | Rust 1.100.x；`rust-toolchain.toml` + CI action 同步 | CI 双绿，release 时间可接受 |
-| G2 依赖 spike | `xai-grok-codemode` + `psychoscript`，feature 隔离 | Linux/Windows 构建、体积、依赖树达标 |
+| G2 依赖 spike | `xai-grok-codemode` + 运行时（Monty/psychoscript），feature 隔离 | Linux/Windows 构建、体积、依赖树达标 |
 | G3 freeform 链路 | 工具声明、接收、归一化、历史回放、流式 | Responses/Chat fixture 全绿 |
 | G4 嵌套执行 | `NestedToolService` + read/edit/write/terminal + 权限/hook/锁/取消 | 纵切可用，feature 默认关 |
 | G5 狗粮与指标 | 真实会话、账本对照、权限/取消/回放 | 达到第 2 节指标 |
@@ -178,6 +197,9 @@ AssistantItem.freeform_calls (replay side table)
   plan/ask 控制面工具。
 - **限制**：timeout、max_tool_calls、max_output_bytes、max_heap_bytes、代码大小；
   取消时 abort 嵌套派发并释放文件锁。
+- **运行时可换**：`CodeRuntime` 适配 Monty/psychoscript/QuickJS；声明渲染、事件 ABI、
+  结果归一在 adapter 层，工具统一走 `NestedToolService`；见
+  [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md) §4。
 
 ### 6.4 工作量
 
@@ -214,7 +236,12 @@ provider custom tool 无法稳定 fallback、或维护成本超过收益。任�
 - **2026-11-28**：决定等待，2027-02-15 gate 评审。
 - 不做只读/裁剪版；不把 JSON `{code}` 当正式路径。
 - 等待期只跟踪，不写 Code Mode 代码、不升级工具链。
-- 下次更新：2027-02-15（或 psychoscript 发生重大版本/安全事件时提前）。
+- **2026-12-11**：纳入 pi codemode 设计（单工具 host functions、`value + calls + output` 结果契约、
+  `timeout/memory/中断预算`、确定性 `start()/deliver()`）；运行时候选扩为 Monty（Rust Python 1.7.0）、
+  psychoscript（npm 0.16.1 / Rust 0.7.0）、QuickJS（rquickjs）、RustPython、Boa。
+  建议先做 Monty 只读/MCP 有界 spike，语言无关 ABI 不变；详见
+  [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md)。
+- 下次更新：2027-02-15（或 psychoscript/Monty 发生重大版本/安全事件时提前）。
 
 ## 9. 参考
 

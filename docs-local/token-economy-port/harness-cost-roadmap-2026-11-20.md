@@ -139,7 +139,7 @@
   call 会同时跑。缺的是模型愿不愿意一轮发多个。
 - 第一步 reminder 保留；第二步由 `batch_tools` 改为 code mode 有界原型：工具作为
   host functions 暴露给受限解释器，一个程序内完成多步调用，只返回压缩结果。
-  参考 OpenCode codemode / psychoscript（见 §P4）。
+  参考 OpenCode / pi codemode / psychoscript（运行时候选见 §P4）。
 - `batch_tools` 元工具不再单独做；它覆盖的“平铺批量”并入 code mode 的 host 调用。
 - 验收：`calls/turn` 降 ≥15%，返工率（重复读/重复改）不升。
 
@@ -150,6 +150,8 @@
 | **OpenCode** | `@opencode/codemode`，纯解释器 [psychoscript](https://github.com/anomalyco/psychoscript)（Rust 实现、可挂起恢复，非任意 JS 沙箱）；工具目录/命名空间、`search`/`scanTools`、OpenAPI、hooks、`maxToolCalls`/`maxOutputBytes`/超时；MCP server 可 `codemode: false` 退回直接声明 | 设计最完整；拒绝 `execute` 会移除 code mode 并把工具改回直接声明 |
 | **Codex CLI** | `features.code_mode.enabled`；配置参考称“开发中、默认关”，0.162 发布说明有 “opt-in ranked tool search in Code Mode”，0.163 有 “Code Mode cells” | 两处来源口径不一致；程序在哪里运行未公开 |
 | **Claude Code** | 实验特性，`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`，v2.1.323+，交互终端；JS 脚本调工具，默认只显示摘要 | 第三方实测账单降 22–23%，工具密集场景累计 token 降 62–77%；主要担忧是代码隐藏、guardrail、可观测性 |
+| **pi** | `@earendil-works/pi-codemode`：模型写 JS，在 QuickJS-WASM 里执行；只有注入的 `tools`；`value + calls + output`、`timeout_ms`/`max_output_tokens`、确定性 `start()`/resume | 产品化最完整；QuickJS-WASM + Worker/DO 是 TS 宿主形态，不直接照搬 |
+| **Monty** | Pydantic 的 Rust Python 沙箱（1.7.0）：host functions、快照、内存/时长/递归/挂起上限；无 ambient fs/net | 与 Rust 单二进制最匹配；语言子集与 Windows 体积待 spike |
 | **Cloudflare / Anthropic / OpenAI** | isolate / Python 容器 / 每程序新 V8；OpenAI PTC 官方称 GPT-5.6 质量持平、输出 token 少 24%、快 28% | 运行时在 provider 侧，第三方网关走不了 |
 
 社区信号（2026-11-20 检索）：
@@ -171,9 +173,10 @@
    meta-tool。
 2. code mode 先做只读/MCP 工具的有界原型：纯解释器、无 ambient authority、
    带调用数/输出/超时上限、按模型能力位开关；terminal 继续走现有工具。
-3. **不引入 QuickJS/V8 全量实现**：本仓库 workflow 侧已有 D1 决策（双运行时
-   破坏 journal 确定性），主循环也不应再开第二个通用脚本运行时；psychoscript
-   这类受限解释器只作为 code mode 原型的候选。
+3. **不引入 V8；QuickJS 只作受限绑定备选**：本仓库 workflow 侧已有 D1 决策（双运行时
+   破坏 journal 确定性），主循环也不应再开第二个通用脚本运行时；受限解释器候选
+   为 Monty（Rust Python）与 psychoscript（Rust JS），rquickjs 作为 JS 备选，
+   QuickJS-WASM 只作参考。详见 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`。
 
 ### P5 — 取消与固定前缀（并行小项）
 
@@ -263,3 +266,5 @@
 
 - 2026-11-20：创建。纠正“压缩点裁剪”前提，定 P0–P4 路线；按用户拍板移除
   压缩阈值调整；补 OpenCode Go / Command Code GOAT 缓存 TTL 口径。
+- 2026-12-11：P3/P4 增补 pi codemode 与 Monty 运行时候选；指向
+  `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`。

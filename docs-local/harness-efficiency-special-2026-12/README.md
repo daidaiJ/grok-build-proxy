@@ -530,13 +530,17 @@ rg -c "shell.idle_microcompact.fired|shell.idle_microcompact.skipped|shell.repla
 - **P3 改走 code mode**：不再单独做 `batch_tools` 元工具。参考 `@opencode/codemode` 与 psychoscript：工具作为 host functions 暴露给受限解释器，一个程序内完成多步调用并只返回压缩结果；限制 `maxToolCalls` / `timeoutMs` / `maxOutputBytes`，支持 suspend/resume。先做只读/MCP 工具的有界原型；terminal 继续走现有工具。
   - 运行时边界：程序只看见 host 提供的工具与扩展；无 ambient filesystem/network/process；每次 host 调用走现有权限/审批/取消，`before` hook 可拒绝。
   - 返回契约：`value`（JSON-safe）+ `toolCalls` 轨迹 + `logs` + `truncated`；程序内失败返回诊断，不把中间大结果回灌主上下文。
-  - 集成选择：psychoscript 是 Rust 核心 + npm API，优先评估直接嵌入；若只能走 npm，则用 sidecar，代价是多一个运行时与进程边界。先做 30s / 50 calls / 32KB 上限的 read-only spike。
+  - 集成选择：psychoscript 的 npm 已到 0.16.1，但 crates.io Rust crate 仅 0.7.0；直接嵌入需 vendor 或等 crate 对齐，走 npm 则要 sidecar，代价是多一个运行时与进程边界。先做 30s / 50 calls / 32KB 上限的 read-only spike。
+  - **2026-12-11 增补**：pi codemode 可当行为契约（单 `codemode` 工具、工具作为 host functions、`value + calls + output`、`error.kind`、`timeout_ms`/`memoryLimitBytes`/中断预算、确定性 `start()/deliver()` 恢复、`renderDeclarations` 生成声明）。运行时候选不再限定 psychoscript：Monty（Rust Python 1.7.0，快照/限额/host functions 原生）、psychoscript（npm 0.16.1 / Rust crate 0.7.0）、QuickJS（rquickjs 0.15.0）、RustPython 0.6.0、Boa 0.22.0。建议先做 Monty 只读/MCP spike；详见 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`。
 - **观测缺口**：取消回合不落 `shell.turn.summary`（7/7 缺失，`cancellation_category` 全 null）；`cost_usd_ticks` 14/14 null。H1 验收继续用账本 `turnId` join 取消事件，或补这两处。
 
 **参考**：
 
 - <https://github.com/anomalyco/opencode/tree/main/packages/codemode>
 - <https://github.com/anomalyco/psychoscript>
+- pi codemode：<https://github.com/earendil-works/pi/blob/d57c2d2/packages/codemode/README.md>
+- Monty（Rust Python 沙箱）：<https://github.com/pydantic/monty>
+- 本仓 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`：pi 设计、运行时对比、ABI 与 spike 计划。
 - 本仓 `docs-local/token-economy-port/harness-cost-roadmap-2026-11-20.md` §P3/P4 已同步调整。
 
 ## 13. 变更记录
@@ -544,3 +548,4 @@ rg -c "shell.idle_microcompact.fired|shell.idle_microcompact.skipped|shell.repla
 - 2026-12-09：立项评估完成。基于 v1.0.87 的 7 天账本/日志，完成机制对照、成本归因、候选清单与测量计划。
 - 2026-12-09：v1.0.88 账本字段落地（回合/步骤/插话/断崖归因/回合汇总/工具字节/压缩完成/会话配置），其余见 §10。
 - 2026-12-10：新账本复盘；H1 改为 queue-row Send now→steer 并进入发版，P2 因缓存命中暂缓，P3 转 code mode（opencode codemode / psychoscript 参考）。
+- 2026-12-11：P3 补充 pi codemode 契约与运行时候选（Monty / psychoscript / QuickJS / RustPython / Boa）；新增 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`，建议先做 Monty 只读/MCP spike。

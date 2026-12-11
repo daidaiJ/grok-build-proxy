@@ -60,6 +60,8 @@
   吸收两个思想：① `store()/load()` 按会话分支持久 KV —— 可做成 workflow host fn，
   比 `write_scratch_file` 语义更精细（按 seq 分支隔离）；② bash 结构化结果的
   1 MiB 原始输出 + `full_output_path` 旁路 —— 配合 `docs-local/tool-output-compression-plan.md`。
+  > 2026-12-11：D1 只约束 workflow 引擎（Rhai/journal）；主循环 code mode 的运行时选型
+  > （Monty/psychoscript/QuickJS）不改变本决策，见 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`。
 - **D2 — exposure 分级不照抄 pi 五档**：fork 没有 codemode 档的需求（D1），收敛为
   三档 `direct / deferred / hidden`，见 `deferred-tool-exposure.md`。（0.99.2 pi 自己
   把 `codemode-deferred` 降为 `codemode` 别名、默认 exposure 的 server 退出描述清单，
