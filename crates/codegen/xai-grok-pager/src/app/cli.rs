@@ -855,15 +855,17 @@ impl PagerArgs {
     }
     /// Parse CLI arguments without applying side effects.
     pub fn parse_cli() -> Self {
-        let bin_name = current_binary_name();
+        // clap stores names as `Str`, which requires `'static`; parse_cli runs
+        // once per process, so the one small allocation can live for the process.
+        let bin_name: &'static str = Box::leak(current_binary_name().into_boxed_str());
         // The derive pins `name = "grok"` for the static help/completion surfaces.
         // Runtime usage and errors follow argv[0] so a renamed binary (`grok2`)
         // reports its own name.
         let command = <Self as clap::CommandFactory>::command()
-            .name(bin_name.clone())
-            .bin_name(bin_name.clone());
-        let matches =
-            command.get_matches_from(std::iter::once(bin_name).chain(std::env::args().skip(1)));
+            .name(bin_name)
+            .bin_name(bin_name);
+        let matches = command
+            .get_matches_from(std::iter::once(bin_name.to_owned()).chain(std::env::args().skip(1)));
         <Self as clap::FromArgMatches>::from_arg_matches(&matches)
             .unwrap_or_else(|error| error.exit())
     }
