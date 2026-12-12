@@ -64,6 +64,10 @@ jobs:
       # (it is part of the cached tools prefix), so run that suite here.
       - name: Test send_feedback description
         run: cargo test --locked -p xai-grok-tools --lib send_feedback
+      # The scheduler suite carries the /loop skill mock and the wall-clock
+      # parse/fire tests; xai-grok-tools is otherwise only checked, not tested.
+      - name: Test scheduler skill mock
+        run: cargo test --locked -p xai-grok-tools --lib scheduler
       # One invocation on purpose: every cargo call resolves features over its
       # own -p set, so splitting shell / pager-bin / the touched crates into
       # separate steps re-resolved features and recompiled ~90% of the tree per
