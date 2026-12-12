@@ -2,6 +2,9 @@
 
 pub mod mock;
 
+#[cfg(feature = "codemode-monty")]
+pub mod monty;
+
 use std::time::Instant;
 
 use crate::result::truncate_utf8;

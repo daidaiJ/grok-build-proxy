@@ -1,0 +1,95 @@
+# LOCAL: manual M2 spike for the Code Mode Monty runtime.
+#
+# Monty 1.7 declares rust-version 1.98 while the workspace pins 1.94, so this
+# workflow installs its own toolchain. It is dispatch-only: default CI and
+# releases stay on 1.94 until the build-time/size data below is reviewed.
+#
+# What it measures, per OS:
+#   baseline_seconds / baseline_bytes  — example linking the crate without Monty
+#   monty_seconds / monty_bytes        — same example logic with `codemode-monty`
+#   the smoke run                      — value, print, script error, host
+#                                        rejection, and timeout scenarios
+
+name: codemode-monty-spike
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUSTUP_MAX_RETRIES: "10"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # rust-toolchain.toml pins 1.94; cargo must use the installed 1.98 here.
+      RUSTUP_TOOLCHAIN: "1.98"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: codemode-monty-spike
+          cache-targets: "false"
+      - name: Baseline example (no Monty)
+        shell: bash
+        run: |
+          start=$(date +%s)
+          cargo build --locked --release -p xai-grok-codemode --example baseline
+          echo "baseline_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          stat -c 'baseline_bytes=%s' target/release/examples/baseline | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Monty example
+        shell: bash
+        run: |
+          start=$(date +%s)
+          cargo build --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
+          echo "monty_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          stat -c 'monty_bytes=%s' target/release/examples/monty_smoke | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run Monty smoke
+        run: cargo run --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: "1.98"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: codemode-monty-spike-win
+          cache-targets: "false"
+      - name: Baseline example (no Monty)
+        shell: bash
+        run: |
+          start=$(date +%s)
+          cargo build --locked --release -p xai-grok-codemode --example baseline
+          echo "baseline_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          stat -c 'baseline_bytes=%s' target/release/examples/baseline.exe | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Monty example
+        shell: bash
+        run: |
+          start=$(date +%s)
+          cargo build --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
+          echo "monty_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          stat -c 'monty_bytes=%s' target/release/examples/monty_smoke.exe | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run Monty smoke
+        run: cargo run --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke

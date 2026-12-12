@@ -36,6 +36,62 @@ impl CatalogTool {
             read_only,
         }
     }
+
+    /// Required property names, sorted. This is the order the Python stub
+    /// declares them in; a runtime mapping positional arguments uses the same
+    /// order.
+    pub fn required_parameters(&self) -> Vec<&str> {
+        let Some(properties) = self
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        let required = self.input_schema.get("required").and_then(Value::as_array);
+        let mut names: Vec<&str> = properties
+            .keys()
+            .filter(|name| {
+                required
+                    .map(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.as_str() == Some(name.as_str()))
+                    })
+                    .unwrap_or(false)
+            })
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Optional property names, sorted.
+    pub fn optional_parameters(&self) -> Vec<&str> {
+        let Some(properties) = self
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        let required = self.input_schema.get("required").and_then(Value::as_array);
+        let mut names: Vec<&str> = properties
+            .keys()
+            .filter(|name| {
+                !required
+                    .map(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.as_str() == Some(name.as_str()))
+                    })
+                    .unwrap_or(false)
+            })
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        names
+    }
 }
 
 /// A validated, deterministically ordered catalog.
@@ -347,6 +403,26 @@ mod tests {
                 wire_name: "read_file".to_string()
             }
         );
+    }
+
+    #[test]
+    fn parameter_order_is_required_then_optional_sorted() {
+        let tool = CatalogTool::new(
+            "read_file",
+            "r",
+            json!({
+                "type": "object",
+                "properties": {
+                    "offset": {"type": "integer"},
+                    "target_file": {"type": "string"},
+                    "limit": {"type": "integer"}
+                },
+                "required": ["target_file"]
+            }),
+            true,
+        );
+        assert_eq!(tool.required_parameters(), ["target_file"]);
+        assert_eq!(tool.optional_parameters(), ["limit", "offset"]);
     }
 
     #[test]

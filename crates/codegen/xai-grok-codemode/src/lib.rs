@@ -21,6 +21,8 @@ pub use declarations::{
 pub use names::{ALL_TOOLS_CONSTANT, HELP_FUNCTION, RESERVED_NAMES, python_identifier};
 pub use result::{render_result_text, truncate_utf8};
 pub use runtime::mock::{MockCall, MockRuntime, MockScenario, RecordedCall, RecordingBridge};
+#[cfg(feature = "codemode-monty")]
+pub use runtime::monty::{MontyRuntime, MontyTool};
 pub use runtime::{CodeRuntime, HostCallBridge, run_request};
 pub use types::{
     CallStatus, CodeError, CodeErrorKind, CodeLanguage, CodeLimits, CodeRequest, CodeRequestError,

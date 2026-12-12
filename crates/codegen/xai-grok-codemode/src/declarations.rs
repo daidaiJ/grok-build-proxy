@@ -1,7 +1,5 @@
 //! Deterministic Python stubs, `help()` text, and the `ALL_TOOLS` preamble.
 
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
 use crate::catalog::{Catalog, CatalogTool};
@@ -108,23 +106,8 @@ fn render_params(tool: &CatalogTool) -> String {
         return "**kwargs".to_string();
     }
 
-    let required: BTreeSet<&str> = tool
-        .input_schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-
-    let mut required_names: Vec<&String> = properties
-        .keys()
-        .filter(|name| required.contains(name.as_str()))
-        .collect();
-    let mut optional_names: Vec<&String> = properties
-        .keys()
-        .filter(|name| !required.contains(name.as_str()))
-        .collect();
-    required_names.sort_unstable();
-    optional_names.sort_unstable();
+    let required_names = tool.required_parameters();
+    let optional_names = tool.optional_parameters();
 
     let mut params = Vec::with_capacity(properties.len());
     for name in required_names {

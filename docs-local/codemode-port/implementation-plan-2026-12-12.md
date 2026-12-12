@@ -404,6 +404,9 @@ ${%- endif %}
 - 集成测试/示例：脚本调用 fake host function，验证 value/print/error/timeout。
 - CI 增加手动 `workflow_dispatch` spike job：Linux/Windows 编译、记录构建时间与二进制增量；
   不进入默认 test job。
+- **2026-12-12 实测约束**：Monty 1.7.0 / 1.6.0 声明 `rust-version = 1.98`，本仓
+  `rust-toolchain.toml` 与默认 CI 固定 `1.94.0`。spike job 单独用 1.98；是否升主线 toolchain
+  必须等 spike 数据后单独拍板，不能顺手改默认 CI。
 - 验收：spike job 绿；体积/构建数据落文档；若超红线，停止并评估 psychoscript。
 
 ### M3 — 会话服务 + 嵌套门（7–11 人日）
@@ -576,5 +579,16 @@ ${%- endif %}
   Linux/Windows CI。
 - **本地只读验证**：`rustfmt --check` 通过；`cargo metadata --locked --no-deps` 能解析新 crate
   与 `Cargo.lock`。按本机构建禁令，未运行 `cargo build/check/test`。
-- **待办**：scoped push 触发 CI，确认 `cargo test -p xai-grok-codemode` 绿；M2 Monty CI 构建
-  需用户当次授权。
+- **M1 CI 首跑红（48990118442）**：仅两处声明测试失败——可选参数 schema 已是 `["integer",
+  "null"]` 时渲染成 `int | None | None = None`。修复为仅在类型不含 `None` 时补 `| None`，
+  加回归测试；`b359d5e9` 已推，run `48993270743` Linux/Windows 双绿。
+- **M2 代码完成，待 dispatch**：
+  - `codemode-monty` feature（默认关闭）接入 optional `monty` / `monty-types` / `num-bigint`；
+    `MontyRuntime`/`MontyTool` 驱动 `RunProgress`、映射限额与异常分类、手写 JSON ↔ Monty 值桥。
+  - `examples/monty_smoke.rs` 覆盖 value/print/script error/host rejection/timeout；
+    `examples/baseline.rs` 作为体积基线。
+  - `.github/workflows/codemode-monty-spike.yml` 仅 `workflow_dispatch`，Linux/Windows 装
+    1.98 并用 `RUSTUP_TOOLCHAIN=1.98` 覆盖本仓固定的 1.94；结果写 step summary。
+  - `cargo metadata` 重解引入了 Monty 的依赖树，`Cargo.lock` 新增约 60 个包；共享依赖
+    （ICU 2.0→2.4 等）随新依赖上移，默认 feature 不编译 Monty，但主 CI 需验证这些升级。
+- **待办**：M1 run 绿；dispatch spike，记录构建秒数与 example 体积；再拍板 toolchain。

@@ -366,6 +366,10 @@ return rs[:5]
 - 单工具声明 + 生成桩可能变大；声明渲染不稳定会打断前缀缓存。
 - 模型写 Python/JS 的错误率未知；弱模型可能把 code mode 变成更多重试。
 - Windows 构建/体积是硬约束；上游体积数字不能代替本仓 CI 测量。
+- **MSRV 冲突（2026-12-12 发现）**：Monty 1.7.0 声明 `rust-version = 1.98`，本仓
+  `rust-toolchain.toml` 与 CI 固定 `1.94.0`。M2 spike 用独立 job 装 1.98 并以
+  `RUSTUP_TOOLCHAIN=1.98` 覆盖固定工具链（`codemode-monty-spike.yml`，仅手动 dispatch）；
+  若走完整接入，主线升 toolchain 是独立决策，不能顺手改。
 - 嵌套调用绕过 hook 是最高危回归；必须有 fixture 覆盖。
 
 **待拍板：**
