@@ -78,7 +78,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — **下个会话重点**：参考 OpenCode/pi/psychoscript 同类原型实现；运行时选型见 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`，立项背景见 `harness-efficiency-special-2026-12/README.md` §5。
+- codemode 落地 — M1 ABI/catalog 与 M2 Monty spike 已绿（Linux +94 s/+14.03 MB、Windows +219 s/+10.88 MB，五场景通过）；下一步 M3 会话服务 + 嵌套门，试点前拍板 toolchain；`codemode-port/monty-spike-2026-12-12.md`、`implementation-plan-2026-12-12.md` §16。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
