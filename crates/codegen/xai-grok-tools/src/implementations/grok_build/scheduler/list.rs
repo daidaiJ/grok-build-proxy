@@ -118,6 +118,7 @@ impl xai_tool_runtime::Tool for SchedulerListTool {
             .map(|t| {
                 let next_fire = t.next_fire_at().to_rfc3339();
                 let created = t.created_at.to_rfc3339();
+                let human_schedule = schedule_to_human(t.effective_schedule());
                 let prompt = if t.prompt.len() > 80 {
                     format!("{}...", crate::util::truncate_str(&t.prompt, 80))
                 } else {
@@ -126,7 +127,7 @@ impl xai_tool_runtime::Tool for SchedulerListTool {
                 ScheduledTaskSummary {
                     id: t.id,
                     prompt,
-                    human_schedule: schedule_to_human(t.effective_schedule()),
+                    human_schedule,
                     next_fire_at: next_fire,
                     created_at: created,
                     recurring: t.recurring,

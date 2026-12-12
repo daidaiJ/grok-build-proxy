@@ -1589,11 +1589,13 @@ impl SessionActor {
                                 t.next_fire_at(),
                                 now,
                             );
+                            let interval =
+                                xai_grok_tools::implementations::grok_build::scheduler::interval::schedule_to_human(
+                                    t.effective_schedule(),
+                                );
                             ScheduledLoopSummary {
                                 task_id: t.id,
-                                interval: xai_grok_tools::implementations::grok_build::scheduler::interval::schedule_to_human(
-                                    t.effective_schedule(),
-                                ),
+                                interval,
                                 next_fire_at,
                                 prompt: t.prompt,
                                 recurring: t.recurring,

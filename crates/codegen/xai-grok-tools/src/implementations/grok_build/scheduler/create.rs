@@ -238,9 +238,10 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
                 }
             };
 
+            let human_schedule = schedule_to_human(updated.effective_schedule());
             return Ok(SchedulerCreateOutput {
                 id: updated.id,
-                human_schedule: schedule_to_human(updated.effective_schedule()),
+                human_schedule,
                 updated: true,
             });
         }
