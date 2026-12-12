@@ -582,13 +582,17 @@ ${%- endif %}
 - **M1 CI 首跑红（48990118442）**：仅两处声明测试失败——可选参数 schema 已是 `["integer",
   "null"]` 时渲染成 `int | None | None = None`。修复为仅在类型不含 `None` 时补 `| None`，
   加回归测试；`b359d5e9` 已推，run `48993270743` Linux/Windows 双绿。
-- **M2 代码完成，待 dispatch**：
+- **M2 完成，spike 双绿（49002128424）**：
   - `codemode-monty` feature（默认关闭）接入 optional `monty` / `monty-types` / `num-bigint`；
     `MontyRuntime`/`MontyTool` 驱动 `RunProgress`、映射限额与异常分类、手写 JSON ↔ Monty 值桥。
-  - `examples/monty_smoke.rs` 覆盖 value/print/script error/host rejection/timeout；
+  - `examples/monty_smoke.rs` 覆盖 value/print/script error/host rejection/timeout 且全部通过；
     `examples/baseline.rs` 作为体积基线。
   - `.github/workflows/codemode-monty-spike.yml` 仅 `workflow_dispatch`，Linux/Windows 装
     1.98 并用 `RUSTUP_TOOLCHAIN=1.98` 覆盖本仓固定的 1.94；结果写 step summary。
   - `cargo metadata` 重解引入了 Monty 的依赖树，`Cargo.lock` 新增约 60 个包；共享依赖
-    （ICU 2.0→2.4 等）随新依赖上移，默认 feature 不编译 Monty，但主 CI 需验证这些升级。
-- **待办**：M1 run 绿；dispatch spike，记录构建秒数与 example 体积；再拍板 toolchain。
+    （ICU 2.0→2.4 等）随新依赖上移，feature 关闭的主 build `48996571123` 与 release-warm
+    `48996571238` 双绿。
+  - 实测：Linux +94 s / +14.03 MB，Windows +219 s / +10.88 MB（release example 口径），
+    细节与 `input_names` 绑定缺陷见 `monty-spike-2026-12-12.md`。
+- **待办**：M3 会话服务 + 嵌套门；用户可见试点前单独拍板 toolchain（1.94 主线 + 1.98
+  worker，或升主线）。

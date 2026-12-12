@@ -7,6 +7,8 @@
 > pi codemode 设计与运行时对比见 [`pi-and-runtime-2026-12-11.md`](pi-and-runtime-2026-12-11.md)。
 > 2026-12-12 实施计划（已批准 M0–M6）见
 > [`implementation-plan-2026-12-12.md`](implementation-plan-2026-12-12.md)。
+> M2 Monty spike 实测（构建/体积/五个场景双绿）见
+> [`monty-spike-2026-12-12.md`](monty-spike-2026-12-12.md)。
 
 ## 1. 为什么 2026-11-28 当时不建议动手（历史快照）
 
