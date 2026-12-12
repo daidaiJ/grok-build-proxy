@@ -78,6 +78,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
+- codemode 落地 — **下个会话重点**：参考 OpenCode/pi/psychoscript 同类原型实现；运行时选型见 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`，立项背景见 `harness-efficiency-special-2026-12/README.md` §5。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
@@ -94,7 +95,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/compact <instructions>`（v1.0.75 已部署）。
 
 ### 未开工 / 待拍板
-- fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
+- fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
 - workflow-pi-port P2 T2；kimicode T2b；step-code P3/P4；dsh-port P1。
 - zcode 3.17.2 P1；opencode diff；webdav sync；`/dump`；startup-perf 缓解；21 套主题；harness-model-fit；agent-cli-refresh P3。
 - zcode v4.0.0 增补 — P1 推理修复持久化 + tool `is_error`，P2 压缩文件回补 / 停滞提醒 / MCP 状态待拍板；见 `docs-local/zcode-v4-port/README.md`。
