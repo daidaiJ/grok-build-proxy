@@ -96,6 +96,9 @@ OS timer (每分钟)
 
 - skill 负责脚本顺序、参数和失败处理；scheduler 只负责"到点拉起 headless
   agent"。
+- 运行器在本地解析 skill（`~/.grok/skills/<name>/SKILL.md`、项目 skill 或
+  bundled），把内容注入 headless prompt；不依赖模型在 headless 模式里自己
+  发现 skill。
 - `allow_rules` 是创建时用户确认后固化的，headless 运行只认这份规则；模型
   在运行中不能再扩权。
 - `permission_profile` 可以复用用户已有的 profile；没有 profile 时用
