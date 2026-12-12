@@ -139,9 +139,17 @@ fn render_params(tool: &CatalogTool) -> String {
             .get(name)
             .map(python_type)
             .unwrap_or_else(|| "Any".to_string());
-        params.push(format!("{name}: {ty} | None = None"));
+        params.push(format!("{name}: {} = None", optional_type(ty)));
     }
     params.join(", ")
+}
+
+fn optional_type(ty: String) -> String {
+    if ty.split(" | ").any(|part| part == "None") {
+        ty
+    } else {
+        format!("{ty} | None")
+    }
 }
 
 fn python_type(schema: &Value) -> String {
@@ -331,6 +339,13 @@ mod tests {
         assert!(rendered.contains(
             "def read_file(target_file: str, limit: int | None = None, offset: int | None = None) -> Any: ..."
         ));
+    }
+
+    #[test]
+    fn nullable_optional_parameters_are_not_double_wrapped() {
+        let rendered = render_python_stubs(&catalog(vec![read_file()]));
+        assert!(rendered.contains("limit: int | None = None"));
+        assert!(!rendered.contains("None | None"));
     }
 
     #[test]
