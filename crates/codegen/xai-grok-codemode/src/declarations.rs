@@ -249,7 +249,7 @@ fn json_string(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-fn cap_to_budget(mut text: String) -> String {
+fn cap_to_budget(text: String) -> String {
     if text.len() <= MAX_STUB_BYTES {
         return text;
     }

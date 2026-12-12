@@ -57,6 +57,8 @@ jobs:
           cargo build --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
           echo "monty_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
           stat -c 'monty_bytes=%s' target/release/examples/monty_smoke | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bridge and adapter tests
+        run: cargo test --locked --release -p xai-grok-codemode --features codemode-monty
       - name: Run Monty smoke
         run: cargo run --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
 
@@ -91,5 +93,7 @@ jobs:
           cargo build --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
           echo "monty_seconds=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
           stat -c 'monty_bytes=%s' target/release/examples/monty_smoke.exe | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bridge and adapter tests
+        run: cargo test --locked --release -p xai-grok-codemode --features codemode-monty
       - name: Run Monty smoke
         run: cargo run --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke

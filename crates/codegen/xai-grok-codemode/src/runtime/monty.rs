@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use monty::{FunctionCall, MontyRun, NameLookup, RunProgress};
+use monty::{FunctionCall, MontyRun, RunProgress};
 use monty_types::{
     CallArgs, CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject,
     NameLookupResult, ObjectRef, PrintWriter, ResourceLimits, ResourceTracker,
@@ -101,7 +101,7 @@ impl CodeRuntime for MontyRuntime {
         let mut output = String::new();
         let mut tool_calls: Vec<ToolCallTrace> = Vec::new();
 
-        let mut run = match MontyRun::new(
+        let run = match MontyRun::new(
             request.code.clone(),
             "codemode.py",
             Vec::new(),
@@ -469,4 +469,32 @@ fn monty_to_json(value: ObjectRef<'_>) -> Value {
         return Value::Object(map);
     }
     Value::String(value.py_repr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn json_bridge_preserves_container_types() {
+        assert_eq!(
+            json_to_monty(&json!({"a": 1, "b": [true, null]})).type_name(),
+            "dict"
+        );
+        assert_eq!(json_to_monty(&json!([1, "two"])).type_name(), "list");
+        assert_eq!(json_to_monty(&json!(null)).type_name(), "NoneType");
+        assert_eq!(json_to_monty(&json!(1.5)).type_name(), "float");
+        assert_eq!(json_to_monty(&json!("x")).type_name(), "str");
+    }
+
+    #[test]
+    fn monty_values_round_trip_through_json() {
+        let value = json!({
+            "path": "src/main.rs",
+            "bytes": 42,
+            "tags": ["a", null, true]
+        });
+        assert_eq!(monty_to_json(json_to_monty(&value).as_ref()), value);
+    }
 }
