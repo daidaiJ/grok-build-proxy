@@ -1,6 +1,97 @@
-use super::types::SchedulerError;
+use super::types::{SchedulerError, TaskSchedule};
 
 const MINIMUM_INTERVAL_SECS: u64 = 60;
+
+/// Parse a task schedule: an interval (`5m`, `2h`, `1d`) or a local wall-clock time
+/// (`19:00` every day, `weekdays 19:00` Monday through Friday; `7pm` also works).
+pub fn parse_schedule(s: &str) -> Result<TaskSchedule, SchedulerError> {
+    if let Ok(seconds) = parse_interval(s) {
+        return Ok(TaskSchedule::Interval { seconds });
+    }
+    if let Some((weekdays, hour, minute)) = parse_wall_clock(s) {
+        return Ok(if weekdays {
+            TaskSchedule::Weekdays { hour, minute }
+        } else {
+            TaskSchedule::Daily { hour, minute }
+        });
+    }
+    Err(SchedulerError::InvalidInterval(format!(
+        "invalid schedule {s:?}: use an interval (5m, 2h, 1d), a daily time (19:00), \
+         or a weekday time (weekdays 19:00)"
+    )))
+}
+
+/// Parse the wall-clock forms accepted by [`parse_schedule`]. Tokens may appear in any order,
+/// so "every weekday at 7pm", "weekdays 19:00", and "19:00 weekdays" all mean the same thing.
+fn parse_wall_clock(s: &str) -> Option<(bool, u8, u8)> {
+    let mut weekdays = false;
+    let mut time = None;
+    for token in s.split_whitespace() {
+        match token.to_ascii_lowercase().as_str() {
+            "every" | "at" | "on" => {}
+            "daily" | "day" | "everyday" => weekdays = false,
+            "weekday" | "weekdays" | "workday" | "workdays" | "mon-fri"
+            | "monday-friday" => weekdays = true,
+            other => {
+                if time.is_some() {
+                    return None;
+                }
+                time = Some(parse_time_token(other)?);
+            }
+        }
+    }
+    let (hour, minute) = time?;
+    Some((weekdays, hour, minute))
+}
+
+fn parse_time_token(token: &str) -> Option<(u8, u8)> {
+    let lower = token.to_ascii_lowercase();
+    let (body, meridiem) = if let Some(body) = lower.strip_suffix("am") {
+        (body, Some(false))
+    } else if let Some(body) = lower.strip_suffix("pm") {
+        (body, Some(true))
+    } else {
+        (lower.as_str(), None)
+    };
+    let (hour_str, minute_str) = match body.split_once(':') {
+        Some((hour, minute)) => (hour, minute),
+        // "7pm" carries its own minute; a bare "7" is too ambiguous to accept.
+        None if meridiem.is_some() => (body, "0"),
+        None => return None,
+    };
+    if hour_str.is_empty() || minute_str.is_empty() {
+        return None;
+    }
+    let mut hour: u8 = hour_str.parse().ok()?;
+    let minute: u8 = minute_str.parse().ok()?;
+    if minute > 59 {
+        return None;
+    }
+    match meridiem {
+        Some(true) if hour > 12 => return None,
+        Some(true) if hour < 12 => hour += 12,
+        Some(false) if hour > 12 => return None,
+        Some(false) if hour == 12 => hour = 0,
+        _ => {}
+    }
+    if hour > 23 {
+        return None;
+    }
+    Some((hour, minute))
+}
+
+/// Human-readable schedule, shared by tool output, notifications, and the pager.
+pub fn schedule_to_human(schedule: TaskSchedule) -> String {
+    match schedule {
+        TaskSchedule::Interval { seconds } => interval_to_human(seconds),
+        TaskSchedule::Daily { hour, minute } => {
+            format!("every day at {hour:02}:{minute:02}")
+        }
+        TaskSchedule::Weekdays { hour, minute } => {
+            format!("every weekday at {hour:02}:{minute:02}")
+        }
+    }
+}
 
 /// Parse an interval string like "5m", "2h", "30s", "1d" into seconds.
 /// Minimum interval is 60 seconds; values below are clamped.
@@ -78,6 +169,100 @@ pub fn interval_to_human(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_schedule_keeps_interval_syntax() {
+        assert_eq!(
+            parse_schedule("5m").unwrap(),
+            TaskSchedule::Interval { seconds: 300 }
+        );
+        assert_eq!(
+            parse_schedule("30s").unwrap(),
+            TaskSchedule::Interval { seconds: 60 },
+            "intervals below the minimum are still clamped"
+        );
+    }
+
+    #[test]
+    fn parse_schedule_daily_wall_clock() {
+        assert_eq!(
+            parse_schedule("19:00").unwrap(),
+            TaskSchedule::Daily {
+                hour: 19,
+                minute: 0
+            }
+        );
+        assert_eq!(
+            parse_schedule("9:30").unwrap(),
+            TaskSchedule::Daily {
+                hour: 9,
+                minute: 30
+            }
+        );
+        assert_eq!(
+            parse_schedule("every day at 7pm").unwrap(),
+            TaskSchedule::Daily {
+                hour: 19,
+                minute: 0
+            }
+        );
+    }
+
+    #[test]
+    fn parse_schedule_weekday_wall_clock() {
+        for input in [
+            "weekdays 19:00",
+            "workdays at 19:00",
+            "mon-fri 19:00",
+            "every weekday at 7pm",
+            "19:00 weekdays",
+        ] {
+            assert_eq!(
+                parse_schedule(input).unwrap(),
+                TaskSchedule::Weekdays {
+                    hour: 19,
+                    minute: 0
+                },
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_schedule_rejects_invalid_wall_clock() {
+        for input in [
+            "25:00",
+            "19:60",
+            "weekdays",
+            "0 19 * * 1-5",
+            "19:00 20:00",
+            "13pm",
+        ] {
+            assert!(parse_schedule(input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn schedule_to_human_covers_all_variants() {
+        assert_eq!(
+            schedule_to_human(TaskSchedule::Interval { seconds: 300 }),
+            "every 5 minutes"
+        );
+        assert_eq!(
+            schedule_to_human(TaskSchedule::Daily {
+                hour: 19,
+                minute: 0
+            }),
+            "every day at 19:00"
+        );
+        assert_eq!(
+            schedule_to_human(TaskSchedule::Weekdays {
+                hour: 9,
+                minute: 5
+            }),
+            "every weekday at 09:05"
+        );
+    }
 
     #[test]
     fn parse_minutes() {

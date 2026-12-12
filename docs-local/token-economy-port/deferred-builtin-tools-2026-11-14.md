@@ -69,3 +69,14 @@ deferral round kept it declared.
 - Live check after deploy: new session `tool_definitions.json` stays at 20 tools
   with `scheduler_*` absent; `search_tool("scheduler_create")` returns the entry;
   `use_tool` executes it.
+
+## Reversal: scheduler tools restored (2026-12-12)
+
+`scheduler_create`, `scheduler_delete`, and `scheduler_list` were removed from
+`DEFERRED_BUILTIN_TOOLS`. `/loop` is a first-class command whose injected
+instruction names `scheduler_create` directly, so keeping the tools off the
+per-turn declaration made the command fail unless the model happened to search
+for the tool first. This was a functional regression of the 2026-11-14
+deferral; the other zero-use tools (`workflow`, `reference_to_video`,
+`send_feedback`, `lsp`, image tools) stay deferred. The declared tool surface
+returns to 20 tools in an interactive session.

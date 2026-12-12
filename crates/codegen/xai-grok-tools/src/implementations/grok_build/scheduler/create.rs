@@ -2,7 +2,7 @@ use crate::types::requirements::{Expr, ToolRequirement};
 
 use crate::types::tool::{ToolKind, ToolNamespace};
 
-use super::interval::{interval_to_human, parse_interval};
+use super::interval::{parse_schedule, schedule_to_human};
 use super::types::{ScheduledTask, SchedulerCommand, SchedulerHandle, scheduler_tool_error};
 
 // Canonical /loop wording lives in the light API crate so other consumers can
@@ -21,12 +21,13 @@ pub struct SchedulerCreateInput {
     )]
     pub task_id: Option<String>,
 
-    #[serde(default)]
+    #[serde(default, alias = "interval")]
     #[schemars(
-        description = "Interval between executions, e.g. \"5m\", \"2h\", \"1d\". \
-                       Required to create; optional with task_id"
+        description = "When to run: an interval like \"5m\", \"2h\", \"1d\", or a local \
+                       wall-clock time like \"19:00\" (every day) or \"weekdays 19:00\" \
+                       (Monday-Friday). Required to create; optional with task_id"
     )]
-    pub interval: Option<String>,
+    pub schedule: Option<String>,
 
     #[serde(default)]
     #[schemars(description = "The prompt text to execute on each scheduled fire. \
@@ -52,15 +53,15 @@ pub struct SchedulerCreateInput {
     pub durable: Option<bool>,
 
     /// Whether to fire immediately on creation. Default false (wait for the
-    /// first interval — a "scheduled" task should not run on creation unless
-    /// explicitly asked to).
+    /// first scheduled time — a "scheduled" task should not run on creation
+    /// unless explicitly asked to).
     #[serde(
         default,
         deserialize_with = "crate::types::schema::deserialize_lenient_bool"
     )]
     #[schemars(
         description = "Whether to fire immediately on creation (true) or wait for the first \
-                       interval (false). Default: false. Create-only: ignored with task_id"
+                       scheduled time (false). Default: false. Create-only: ignored with task_id"
     )]
     pub fire_immediately: bool,
 }
@@ -97,18 +98,19 @@ impl crate::types::tool_metadata::ToolMetadata for SchedulerCreateTool {
         // being pinned by a duplicate literal.
         static DESCRIPTION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
             format!(
-                r#"Create a scheduled task that runs a prompt on a recurring interval, or update an existing one in place.
+                r#"Create a scheduled task that runs a prompt on a recurring schedule, or update an existing one in place.
 
-Use this tool when a user asks you to loop, repeat, or schedule a prompt or a task.
+Use this tool when a user asks you to loop, repeat, or schedule a prompt or a task -- including calendar-like requests such as "every weekday at 19:00".
 
-Set fire_immediately: true to also fire once on creation; by default the first run waits for the interval.
+Set fire_immediately: true to also fire once on creation; by default the first run waits for the next scheduled time.
 
-To change an existing task, pass its task_id: provided fields replace old values, omitted ones are unchanged, and the schedule keeps its phase. An unknown id errors.
+To change an existing task, pass its task_id: provided fields replace old values, omitted ones are unchanged. An unknown id errors.
 
 Usage notes:
 - Interval format: "5m" (minutes), "2h" (hours), "1d" (days), "60s" (seconds, min 60)
+- Wall-clock format, in the host's local time: "19:00" (every day) or "weekdays 19:00" (Monday-Friday)
 - Maximum 50 scheduled tasks at once
-- Tasks auto-expire after {} days
+- Interval tasks auto-expire after {} days; wall-clock schedules run until deleted
 - For one-time delayed work, run a background terminal command (e.g. `sleep 1800 && <command>`) instead; its completion notifies you"#,
                 super::types::RECURRING_TASK_TTL_DAYS
             )
@@ -157,7 +159,7 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
     #[tracing::instrument(
         name = "tool.scheduler_create",
         skip_all,
-        fields(interval = input.interval.as_deref().unwrap_or(""), task_id = input.task_id.as_deref().unwrap_or(""))
+        fields(schedule = input.schedule.as_deref().unwrap_or(""), task_id = input.task_id.as_deref().unwrap_or(""))
     )]
     async fn run(
         &self,
@@ -167,10 +169,10 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
         use crate::types::tool_metadata::shared_resources;
         let resources = shared_resources(&ctx)?;
 
-        let interval_secs = input
-            .interval
+        let schedule = input
+            .schedule
             .as_deref()
-            .map(parse_interval)
+            .map(parse_schedule)
             .transpose()
             .map_err(|e| xai_tool_runtime::ToolError::invalid_arguments(e.to_string()))?;
 
@@ -203,26 +205,42 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
         };
 
         if let Some(task_id) = input.task_id {
-            if input.prompt.is_none() && interval_secs.is_none() {
+            if input.prompt.is_none() && schedule.is_none() {
                 return Err(xai_tool_runtime::ToolError::invalid_arguments(
-                    "nothing to update: provide interval and/or prompt alongside task_id",
+                    "nothing to update: provide schedule and/or prompt alongside task_id",
                 ));
             }
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-            let updated = send_and_wait(
-                SchedulerCommand::Update {
-                    id: task_id,
-                    prompt: input.prompt,
-                    interval_secs,
-                    reply: reply_tx,
-                },
-                reply_rx,
-            )
-            .await?;
+            let updated = match schedule {
+                Some(schedule) => {
+                    send_and_wait(
+                        SchedulerCommand::Patch {
+                            id: task_id,
+                            prompt: input.prompt,
+                            schedule,
+                            reply: reply_tx,
+                        },
+                        reply_rx,
+                    )
+                    .await?
+                }
+                None => {
+                    send_and_wait(
+                        SchedulerCommand::Update {
+                            id: task_id,
+                            prompt: input.prompt,
+                            interval_secs: None,
+                            reply: reply_tx,
+                        },
+                        reply_rx,
+                    )
+                    .await?
+                }
+            };
 
             return Ok(SchedulerCreateOutput {
                 id: updated.id,
-                human_schedule: interval_to_human(updated.interval_secs),
+                human_schedule: schedule_to_human(updated.effective_schedule()),
                 updated: true,
             });
         }
@@ -234,9 +252,9 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
             ));
         }
 
-        let interval_secs = interval_secs.ok_or_else(|| {
+        let schedule = schedule.ok_or_else(|| {
             xai_tool_runtime::ToolError::invalid_arguments(
-                "interval is required when creating a task",
+                "schedule is required when creating a task",
             )
         })?;
         let prompt = input.prompt.ok_or_else(|| {
@@ -246,8 +264,8 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
         })?;
 
         let durable = input.durable.unwrap_or(false);
-        let task = ScheduledTask::with_fire_immediately(
-            interval_secs,
+        let task = ScheduledTask::with_schedule(
+            schedule,
             prompt,
             true,
             durable,
@@ -266,7 +284,7 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
 
         Ok(SchedulerCreateOutput {
             id: created.id,
-            human_schedule: interval_to_human(interval_secs),
+            human_schedule: schedule_to_human(schedule),
             updated: false,
         })
     }
@@ -274,8 +292,10 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::TaskSchedule;
     use super::*;
     use crate::implementations::grok_build::scheduler::actor::SchedulerActor;
+    use chrono::{Datelike, Local, Timelike};
     use crate::notification::types::ToolNotificationHandle;
     use crate::types::resources::{Resources, SharedResources, State};
     use crate::types::tool_metadata::test_ctx;
@@ -325,7 +345,7 @@ mod tests {
             .run(test_ctx(resources.clone()), input(serde_json::json!({})))
             .await
             .expect_err("create without interval must fail");
-        assert!(err.to_string().contains("interval is required"));
+        assert!(err.to_string().contains("schedule is required"));
 
         let err = SchedulerCreateTool
             .run(
@@ -449,14 +469,86 @@ mod tests {
         cancel.cancel();
     }
 
+    #[tokio::test]
+    async fn create_accepts_a_weekday_wall_clock_schedule() {
+        let (resources, cancel) = scheduler_resources();
+
+        let created = SchedulerCreateTool
+            .run(
+                test_ctx(resources.clone()),
+                input(serde_json::json!({
+                    "schedule": "weekdays 19:00", "prompt": "summarize the workday"
+                })),
+            )
+            .await
+            .expect("wall-clock create succeeds");
+        assert_eq!(created.human_schedule, "every weekday at 19:00");
+        assert!(!created.updated);
+        cancel.cancel();
+    }
+
+    /// Mock of the `/loop` skill path: the instruction the model sees, the tool call it
+    /// makes for "workday evenings at 7pm", and the task that lands in the scheduler.
+    #[tokio::test]
+    async fn skill_mock_schedules_a_weekday_work_report() {
+        let (resources, cancel) = scheduler_resources();
+
+        let instruction = super::loop_schedule_instruction(
+            "workday evenings at 7pm summarize today's work and write the report",
+        );
+        assert!(instruction.contains("weekdays HH:MM"));
+        assert!(instruction.contains("scheduler_create"));
+
+        let created = SchedulerCreateTool
+            .run(
+                test_ctx(resources.clone()),
+                input(serde_json::json!({
+                    "schedule": "weekdays 19:00",
+                    "prompt": "Use the daily-report skill: index new logs, aggregate them, and write today's report.",
+                    "fire_immediately": false
+                })),
+            )
+            .await
+            .expect("weekday schedule is accepted");
+        assert_eq!(created.human_schedule, "every weekday at 19:00");
+
+        let res = resources.lock().await;
+        let state = res
+            .get::<State<super::super::types::SchedulerState>>()
+            .expect("scheduler state");
+        let task = state.tasks.first().expect("one task");
+        assert_eq!(
+            task.effective_schedule(),
+            TaskSchedule::Weekdays {
+                hour: 19,
+                minute: 0
+            }
+        );
+        let next = task.next_fire_at().with_timezone(&Local);
+        assert_eq!((next.hour(), next.minute()), (19, 0));
+        assert!(
+            matches!(
+                next.weekday(),
+                chrono::Weekday::Mon
+                    | chrono::Weekday::Tue
+                    | chrono::Weekday::Wed
+                    | chrono::Weekday::Thu
+                    | chrono::Weekday::Fri
+            ),
+            "next fire must land on a workday: {next}"
+        );
+        cancel.cancel();
+    }
+
     #[test]
-    fn schema_hides_recurring_and_advertises_task_id() {
+    fn schema_hides_recurring_and_advertises_the_schedule() {
         let schema = schemars::schema_for!(SchedulerCreateInput);
         let json = serde_json::to_string(&schema).unwrap();
         assert!(
             !json.contains("recurring"),
             "recurring must not be advertised: {json}"
         );
+        assert!(json.contains("\"schedule\""));
         assert!(json.contains("task_id"));
     }
 
@@ -478,9 +570,9 @@ mod tests {
             !instr.contains("10m"),
             "instruction must not default: {instr}"
         );
-        assert!(instr.contains("Deriving the interval"));
+        assert!(instr.contains("Deriving the schedule"));
         assert!(instr.contains("<number><unit>"));
-        assert!(instr.contains("ask the user how often"));
+        assert!(instr.contains("ask the user for it"));
         assert!(instr.contains("Do NOT execute the prompt inline"));
         // Raw request forwarded verbatim for the model to parse.
         assert!(instr.contains(args));

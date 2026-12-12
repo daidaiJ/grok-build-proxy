@@ -1591,8 +1591,8 @@ impl SessionActor {
                             );
                             ScheduledLoopSummary {
                                 task_id: t.id,
-                                interval: xai_grok_tools::implementations::grok_build::scheduler::interval::interval_to_human(
-                                    t.interval_secs,
+                                interval: xai_grok_tools::implementations::grok_build::scheduler::interval::schedule_to_human(
+                                    t.effective_schedule(),
                                 ),
                                 next_fire_at,
                                 prompt: t.prompt,

@@ -905,11 +905,7 @@ impl SessionActor {
             Ok(tasks) => tasks
                 .into_iter()
                 .filter(|t| t.pending_fire_at(now).is_some())
-                .map(|t| ResumeLoop {
-                    id: t.id,
-                    interval_secs: t.interval_secs,
-                    prompt: t.prompt,
-                })
+                .map(|t| ResumeLoop::from_task(&t))
                 .collect(),
             Err(_) => crate::session::resume_status::loops_from_resources_state(&session_dir),
         };

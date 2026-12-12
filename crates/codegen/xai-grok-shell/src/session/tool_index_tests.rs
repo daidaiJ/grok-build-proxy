@@ -2313,10 +2313,20 @@ fn deferred_builtins_are_searchable_but_not_announced_as_mcp_servers() {
 }
 
 #[test]
+fn scheduler_tools_stay_directly_declared() {
+    for name in ["scheduler_create", "scheduler_delete", "scheduler_list"] {
+        assert!(
+            !DEFERRED_BUILTIN_TOOLS.contains(&name),
+            "{name} must stay directly declared: /loop calls it without a search step"
+        );
+    }
+}
+
+#[test]
 fn deferred_builtin_metadata_follows_the_shared_name_list() {
     use xai_grok_sampling_types::ToolDefinition;
 
-    let defs = ["scheduler_create", "run_terminal_command", "lsp"]
+    let defs = ["workflow", "run_terminal_command", "lsp"]
         .into_iter()
         .map(|name| {
             ToolDefinition::function(
@@ -2329,7 +2339,7 @@ fn deferred_builtin_metadata_follows_the_shared_name_list() {
 
     let metadata = deferred_builtin_metadata(&defs);
     let names: Vec<&str> = metadata.iter().map(|m| m.qualified_name.as_str()).collect();
-    assert_eq!(names, vec!["scheduler_create", "lsp"]);
+    assert_eq!(names, vec!["workflow", "lsp"]);
     assert_eq!(metadata[0].server_name, "built-in");
     assert_eq!(metadata[0].parameters, vec!["a".to_string()]);
 }

@@ -1,4 +1,7 @@
 use agent_client_protocol as acp;
+use xai_grok_tools::implementations::grok_build::scheduler::interval::{
+    parse_schedule, schedule_to_human,
+};
 use xai_grok_tools::implementations::grok_build::{
     SCHEDULER_CREATE_TOOL_NAME, loop_schedule_instruction, loop_usage_message,
 };
@@ -13,80 +16,55 @@ const LOOP_REQUIRED_TOOLS: &[&str] = &[SCHEDULER_CREATE_TOOL_NAME];
 
 pub struct LoopCommand;
 
-/// Split `/loop` args into an optional leading compact interval token (only for seeding the provisional preview) and the prompt.
-/// Returns `Some(token)` only for a `^\d+[smhd]$` first token followed by prompt text.
-/// Otherwise returns `None` and the model derives the real interval; there is no host-side default.
+/// Split `/loop` args into an optional leading schedule (only for seeding the provisional preview)
+/// and the prompt. Recognizes the tool's interval and wall-clock forms; without a recognizable
+/// prefix the model derives the schedule and there is no host-side default.
 fn parse_loop_args(args: &str) -> (Option<&str>, &str) {
     let trimmed = args.trim();
-    if let Some((first, rest)) = trimmed
-        .find(char::is_whitespace)
-        .and_then(|space| trimmed.split_at_checked(space))
-    {
-        let rest = rest.trim_start();
-        if is_interval_token(first) && !rest.is_empty() {
-            return (Some(first), rest);
-        }
+    match split_schedule_prefix(trimmed) {
+        Some((schedule, prompt)) => (Some(schedule), prompt),
+        None => (None, trimmed),
     }
-    (None, trimmed)
 }
 
-/// Whether a token is a schedulable interval: non-zero digits followed by one of s/m/h/d.
-/// Zero is rejected so the preview never shows a cadence the tool would reject (`parse_interval` errors on zero).
-fn is_interval_token(s: &str) -> bool {
-    if s.len() < 2 {
-        return false;
+/// Longest schedule prefix (up to five tokens) that parses and leaves prompt text.
+fn split_schedule_prefix(input: &str) -> Option<(&str, &str)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    for (index, ch) in input.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = start.take() {
+                tokens.push((start, index));
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
     }
-    let (digits, suffix) = s.split_at(s.len() - 1);
-    matches!(suffix, "s" | "m" | "h" | "d")
-        && digits.chars().all(|c| c.is_ascii_digit())
-        && digits.parse::<u64>().is_ok_and(|n| n > 0)
-}
-
-/// Convert an interval token like "5m" to a human string like "every 5 minutes".
-fn interval_to_human(token: &str) -> String {
-    let (digits, suffix) = token.split_at(token.len() - 1);
-    let n: u64 = digits.parse().unwrap_or(0);
-    match suffix {
-        "s" => {
-            if n <= 1 {
-                "every 1 second".into()
-            } else {
-                format!("every {n} seconds")
-            }
-        }
-        "m" => {
-            if n == 1 {
-                "every 1 minute".into()
-            } else {
-                format!("every {n} minutes")
-            }
-        }
-        "h" => {
-            if n == 1 {
-                "every 1 hour".into()
-            } else {
-                format!("every {n} hours")
-            }
-        }
-        "d" => {
-            if n == 1 {
-                "every 1 day".into()
-            } else {
-                format!("every {n} days")
-            }
-        }
-        _ => format!("every {token}"),
+    if let Some(start) = start {
+        tokens.push((start, input.len()));
     }
+    for count in (1..=tokens.len().min(5)).rev() {
+        let end = tokens[count - 1].1;
+        let schedule = &input[..end];
+        let prompt = input[end..].trim_start();
+        if prompt.is_empty() {
+            continue;
+        }
+        if parse_schedule(schedule).is_ok() {
+            return Some((schedule, prompt));
+        }
+    }
+    None
 }
 
 impl SlashCommand for LoopCommand {
     slash_meta! {
         name: "loop",
-        description: "Run a prompt on a recurring interval",
-        usage: "/loop [interval] <prompt>",
+        description: "Run a prompt on a recurring schedule",
+        usage: "/loop [schedule] <prompt>",
         takes_args: true,
         args_required: true,
-        arg_placeholder: "[interval] <prompt>",
+        arg_placeholder: "[schedule] <prompt>",
         required_tools: LOOP_REQUIRED_TOOLS,
     }
 
@@ -95,14 +73,14 @@ impl SlashCommand for LoopCommand {
             return CommandResult::Message(loop_usage_message().to_string());
         }
 
-        let (interval_token, prompt) = parse_loop_args(args);
+        let (schedule_token, prompt) = parse_loop_args(args);
 
-        // Show a concrete cadence only for an unambiguous leading token; otherwise show a neutral placeholder
+        // Show a concrete schedule only for an unambiguous leading token; otherwise show a neutral placeholder
         // The authoritative schedule arrives when the model calls scheduler_create, whose ScheduledTaskCreated replaces this provisional entry
-        let human_schedule = match interval_token {
-            Some(token) => interval_to_human(token),
-            None => "scheduling…".to_string(),
-        };
+        let human_schedule = schedule_token
+            .and_then(|token| parse_schedule(token).ok())
+            .map(schedule_to_human)
+            .unwrap_or_else(|| "scheduling…".to_string());
 
         CommandResult::InjectSkill {
             display_text: format!("/loop {args}"),
@@ -219,14 +197,33 @@ mod tests {
     }
 
     #[test]
-    fn interval_to_human_formats() {
-        assert_eq!(interval_to_human("5m"), "every 5 minutes");
-        assert_eq!(interval_to_human("1m"), "every 1 minute");
-        assert_eq!(interval_to_human("2h"), "every 2 hours");
-        assert_eq!(interval_to_human("1h"), "every 1 hour");
-        assert_eq!(interval_to_human("1d"), "every 1 day");
-        assert_eq!(interval_to_human("7d"), "every 7 days");
-        assert_eq!(interval_to_human("60s"), "every 60 seconds");
+    fn parse_weekday_wall_clock() {
+        let (schedule, prompt) = parse_loop_args("weekdays 19:00 summarize the workday");
+        assert_eq!(schedule, Some("weekdays 19:00"));
+        assert_eq!(prompt, "summarize the workday");
+    }
+
+    #[test]
+    fn parse_daily_wall_clock() {
+        let (schedule, prompt) = parse_loop_args("19:00 write the daily report");
+        assert_eq!(schedule, Some("19:00"));
+        assert_eq!(prompt, "write the daily report");
+    }
+
+    #[test]
+    fn shared_schedule_formats() {
+        assert_eq!(
+            schedule_to_human(parse_schedule("5m").unwrap()),
+            "every 5 minutes"
+        );
+        assert_eq!(
+            schedule_to_human(parse_schedule("2h").unwrap()),
+            "every 2 hours"
+        );
+        assert_eq!(
+            schedule_to_human(parse_schedule("weekdays 19:00").unwrap()),
+            "every weekday at 19:00"
+        );
     }
 
     fn run_loop(args: &str) -> CommandResult {
@@ -253,6 +250,20 @@ mod tests {
             } => {
                 assert_eq!(preview.human_schedule, "every 30 minutes");
                 assert_eq!(preview.prompt, "check deploy status");
+            }
+            other => panic!("expected InjectSkill with preview, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_with_weekday_schedule_shows_concrete_schedule() {
+        match run_loop("weekdays 19:00 summarize the workday") {
+            CommandResult::InjectSkill {
+                scheduled_task_preview: Some(preview),
+                ..
+            } => {
+                assert_eq!(preview.human_schedule, "every weekday at 19:00");
+                assert_eq!(preview.prompt, "summarize the workday");
             }
             other => panic!("expected InjectSkill with preview, got {other:?}"),
         }

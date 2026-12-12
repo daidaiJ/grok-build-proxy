@@ -22,10 +22,11 @@ use crate::types::resources::{NativeToolClientNames, SharedResources, State};
 use crate::types::template_renderer::TemplateRenderer;
 use crate::types::tool::ToolKind;
 
-use super::interval::interval_to_human;
+use super::interval::schedule_to_human;
 use super::types::{
     LOOP_COMPLETION_OUTPUT_CAP, LOOP_FRESH_CHAIN_EVERY, ScheduledTask, SchedulerClock,
     SchedulerCommand, SchedulerError, SchedulerSnapshot, SchedulerState, SchedulerVersion,
+    TaskSchedule,
 };
 
 const MAX_SCHEDULED_TASKS: usize = 50;
@@ -62,7 +63,7 @@ fn task_created_payload(task: &ScheduledTask, version: SchedulerVersion) -> Sche
     ScheduledTaskCreated {
         task_id: task.id.clone(),
         prompt: task.prompt.clone(),
-        human_schedule: interval_to_human(task.interval_secs),
+        human_schedule: schedule_to_human(task.effective_schedule()),
         next_fire_at: Some(task.next_fire_at().to_rfc3339()),
         generation: version.generation(),
         revision: version.revision(),
@@ -312,7 +313,7 @@ impl SchedulerActor {
         let is_expired = task.recurring && task.is_expired(now);
         let should_remove = !task.recurring;
         let prompt = task.prompt.clone();
-        let human_schedule = interval_to_human(task.interval_secs);
+        let human_schedule = schedule_to_human(task.effective_schedule());
         let is_durable = task.durable;
         let last_subagent_id = task.last_subagent_id.clone();
         let iterations_since_fresh = task.iterations_since_fresh;
@@ -447,6 +448,7 @@ impl SchedulerActor {
             return;
         };
         task.last_fired_at = Some(now);
+        task.fire_immediately_pending = false;
         let next_fire_at = task.recurring.then(|| task.next_fire_at().to_rfc3339());
         let events = res.get::<SubagentEventSender>().cloned();
         let session = res.get::<SessionIdResource>().map(|s| s.0.clone());
@@ -882,6 +884,62 @@ impl SchedulerActor {
         }
     }
 
+    async fn apply_update(
+        &mut self,
+        id: String,
+        prompt: Option<String>,
+        schedule: Option<TaskSchedule>,
+        reply: tokio::sync::oneshot::Sender<Result<ScheduledTask, SchedulerError>>,
+    ) {
+        if let Some(pending) = &self.pending_removal {
+            let _ = reply.send(Err(SchedulerError::RemovalPending(pending.task_id.clone())));
+            return;
+        }
+        let mut res = self.resources.lock().await;
+        let state = res.get_or_default::<State<SchedulerState>>();
+        let Some(index) = state.tasks.iter().position(|task| task.id == id) else {
+            let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
+            return;
+        };
+        let mut reservation = self.clock.prepare_transition(1);
+        let Some(task) = state.tasks.get_mut(index) else {
+            let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
+            return;
+        };
+        if let Some(prompt) = prompt {
+            // A new prompt is a new job: the next fire starts a fresh transcript. The
+            // anchor is kept (not cleared) so the in-flight guard still sees a running old
+            // iteration — clearing it here would let the next fire double-spawn.
+            if prompt != task.prompt {
+                task.chain_reset_pending = true;
+                task.iterations_since_fresh = 0;
+            }
+            task.prompt = prompt;
+        }
+        if let Some(schedule) = schedule {
+            task.schedule = Some(schedule);
+            task.interval_secs = match schedule {
+                TaskSchedule::Interval { seconds } => seconds,
+                // Rollback-friendly fallback for readers that only know `intervalSecs`.
+                TaskSchedule::Daily { .. } | TaskSchedule::Weekdays { .. } => 86_400,
+            };
+            // Re-arm from now so a time that just passed waits for tomorrow instead of
+            // firing immediately when the user only meant to change the schedule.
+            task.fire_immediately_pending = false;
+            if task.next_fire_at() <= Utc::now() {
+                task.last_fired_at = Some(Utc::now());
+            }
+        }
+        let updated = task.clone();
+        drop(res);
+
+        let commit = reservation.commit_next(&mut self.clock);
+        log_rollover("update", Some(&id), commit.rollover);
+        self.notification_handle
+            .send_scheduled_task_created(task_created_payload(&updated, commit.version));
+        let _ = reply.send(Ok(updated));
+    }
+
     async fn handle_command(&mut self, cmd: SchedulerCommand) {
         match cmd {
             SchedulerCommand::Create { task, reply } => {
@@ -910,46 +968,16 @@ impl SchedulerActor {
                 interval_secs,
                 reply,
             } => {
-                if let Some(pending) = &self.pending_removal {
-                    let _ =
-                        reply.send(Err(SchedulerError::RemovalPending(pending.task_id.clone())));
-                    return;
-                }
-                let mut res = self.resources.lock().await;
-                let state = res.get_or_default::<State<SchedulerState>>();
-                let Some(index) = state.tasks.iter().position(|task| task.id == id) else {
-                    let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
-                    return;
-                };
-                let mut reservation = self.clock.prepare_transition(1);
-                let Some(task) = state.tasks.get_mut(index) else {
-                    let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
-                    return;
-                };
-                if let Some(prompt) = prompt {
-                    // A new prompt is a new job: the next fire starts a fresh transcript. The
-                    // anchor is kept (not cleared) so the in-flight guard still sees a running old
-                    // iteration — clearing it here would let the next fire double-spawn.
-                    if prompt != task.prompt {
-                        task.chain_reset_pending = true;
-                        task.iterations_since_fresh = 0;
-                    }
-                    task.prompt = prompt;
-                }
-                if let Some(interval_secs) = interval_secs {
-                    task.interval_secs = interval_secs;
-                    if task.next_fire_at() <= Utc::now() {
-                        task.last_fired_at = Some(Utc::now());
-                    }
-                }
-                let updated = task.clone();
-                drop(res);
-
-                let commit = reservation.commit_next(&mut self.clock);
-                log_rollover("update", Some(&id), commit.rollover);
-                self.notification_handle
-                    .send_scheduled_task_created(task_created_payload(&updated, commit.version));
-                let _ = reply.send(Ok(updated));
+                let schedule = interval_secs.map(|seconds| TaskSchedule::Interval { seconds });
+                self.apply_update(id, prompt, schedule, reply).await;
+            }
+            SchedulerCommand::Patch {
+                id,
+                prompt,
+                schedule,
+                reply,
+            } => {
+                self.apply_update(id, prompt, Some(schedule), reply).await;
             }
             SchedulerCommand::Delete { id, reply } => {
                 if self

@@ -5,6 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use xai_grok_tools::implementations::grok_build::scheduler::interval::{
+    interval_to_human, schedule_to_human,
+};
+use xai_grok_tools::implementations::grok_build::scheduler::types::{ScheduledTask, TaskSchedule};
 
 const FILENAME: &str = "resume_status.json";
 
@@ -31,7 +35,22 @@ pub(crate) struct ResumeStatusSnapshot {
 pub(crate) struct ResumeLoop {
     pub id: String,
     pub interval_secs: u64,
+    /// Rendered schedule for this task. Absent in snapshots written before wall-clock
+    /// schedules existed; those fall back to `interval_secs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_schedule: Option<String>,
     pub prompt: String,
+}
+
+impl ResumeLoop {
+    pub(crate) fn from_task(task: &ScheduledTask) -> Self {
+        Self {
+            id: task.id.clone(),
+            interval_secs: task.interval_secs,
+            human_schedule: Some(schedule_to_human(task.effective_schedule())),
+            prompt: task.prompt.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -217,9 +236,16 @@ pub(crate) fn loops_from_resources_state(session_dir: &Path) -> Vec<ResumeLoop> 
         .iter()
         .filter(|task| loop_still_scheduled(task, now))
         .filter_map(|task| {
+            let interval_secs = task.get("intervalSecs")?.as_u64()?;
+            let human_schedule = task
+                .get("schedule")
+                .and_then(|value| serde_json::from_value::<TaskSchedule>(value.clone()).ok())
+                .map(schedule_to_human)
+                .or_else(|| Some(interval_to_human(interval_secs)));
             Some(ResumeLoop {
                 id: task.get("id")?.as_str()?.to_string(),
-                interval_secs: task.get("intervalSecs")?.as_u64()?,
+                interval_secs,
+                human_schedule,
                 prompt: task.get("prompt")?.as_str()?.to_string(),
             })
         })
@@ -311,14 +337,13 @@ pub(crate) fn format_reminder(snapshot: &ResumeStatusSnapshot) -> Option<String>
     if !snapshot.loops.is_empty() {
         body.push_str("\n## Loops\nThese loops are still scheduled despite the restart:\n");
         for item in &snapshot.loops {
+            let schedule = item
+                .human_schedule
+                .clone()
+                .unwrap_or_else(|| format!("every {}s", item.interval_secs));
             let _ = std::fmt::Write::write_fmt(
                 &mut body,
-                format_args!(
-                    "- \"{}\": every {}s — {}\n",
-                    item.id,
-                    item.interval_secs,
-                    one_line(&item.prompt)
-                ),
+                format_args!("- \"{}\": {} — {}\n", item.id, schedule, one_line(&item.prompt)),
             );
         }
     }
@@ -435,6 +460,7 @@ mod tests {
             loops: vec![ResumeLoop {
                 id: "loop1".into(),
                 interval_secs: 1200,
+                human_schedule: None,
                 prompt: "babysit".into(),
             }],
             background: vec![ResumeTask {
@@ -482,6 +508,7 @@ mod tests {
             loops: vec![ResumeLoop {
                 id: "loop1".into(),
                 interval_secs: 60,
+                human_schedule: None,
                 prompt: "tick".into(),
             }],
             ..ResumeStatusSnapshot::default()
@@ -520,6 +547,7 @@ mod tests {
                 loops: vec![ResumeLoop {
                     id: "loop1".into(),
                     interval_secs: 60,
+                    human_schedule: None,
                     prompt: "tick".into(),
                 }],
                 ..ResumeStatusSnapshot::default()
@@ -543,6 +571,7 @@ mod tests {
                 loops: vec![ResumeLoop {
                     id: "loop1".into(),
                     interval_secs: 60,
+                    human_schedule: None,
                     prompt: "tick".into(),
                 }],
                 ..ResumeStatusSnapshot::default()

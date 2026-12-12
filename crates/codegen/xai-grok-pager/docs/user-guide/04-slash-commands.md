@@ -288,16 +288,17 @@ Generate a video from a text (or image) description. It plans shots, generates s
 
 ## Scheduling
 
-### `/loop [interval] <prompt>`
+### `/loop [schedule] <prompt>`
 
-Run a prompt on a recurring interval. Give the interval as `30m`, `1 hour`, or `every 2 days`; leave it out and Grok will ask.
+Run a prompt on a recurring schedule. Give a fixed interval (`30m`, `2h`, `1d`) or a local wall-clock time (`19:00` daily, `weekdays 19:00` Monday-Friday); leave it out and Grok will ask.
 
 ```
 /loop 30m check deploy status
+/loop weekdays 19:00 summarize today's work
 /loop check deploy status every hour
 ```
 
-Intervals are `Ns` (seconds, minimum 60), `Nm` (minutes), `Nh` (hours), or `Nd` (days); anything under 60 seconds is raised to the minimum. Recurring tasks expire after 7 days, and you can cancel one with `scheduler_delete` using the job ID reported when the loop is created.
+Intervals are `Ns` (seconds, minimum 60), `Nm` (minutes), `Nh` (hours), or `Nd` (days); anything under 60 seconds is raised to the minimum. Wall-clock schedules use the host's local time and run until deleted; interval tasks expire after 7 days. Cancel one with `scheduler_delete` using the job ID reported when the loop is created.
 
 ---
 

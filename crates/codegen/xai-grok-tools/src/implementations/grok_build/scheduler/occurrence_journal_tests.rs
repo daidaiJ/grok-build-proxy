@@ -13,6 +13,7 @@ fn task(id: &str, recurring: bool, durable: bool) -> ScheduledTask {
     ScheduledTask {
         id: id.into(),
         interval_secs: 300,
+        schedule: None,
         prompt: format!("run {id}"),
         recurring,
         durable,
@@ -22,6 +23,7 @@ fn task(id: &str, recurring: bool, durable: bool) -> ScheduledTask {
         last_subagent_id: None,
         iterations_since_fresh: 0,
         chain_reset_pending: false,
+        fire_immediately_pending: false,
     }
 }
 

@@ -53,15 +53,15 @@ The task keeps running, and you receive a notification when it completes.
 
 ## The /loop Command
 
-`/loop` runs a prompt on a recurring interval. It is useful for polling tasks, periodic checks, and continuous monitoring.
+`/loop` runs a prompt on a recurring schedule. It supports fixed intervals and local wall-clock times, so it can handle periodic checks and calendar-style jobs such as a weekday work report.
 
 ### Syntax
 
 ```
-/loop [interval] <prompt>
+/loop [schedule] <prompt>
 ```
 
-The interval format supports:
+Interval formats:
 
 | Format | Example | Description        |
 | ------ | ------- | ------------------ |
@@ -70,20 +70,31 @@ The interval format supports:
 | `Nh`   | `2h`    | Every N hours      |
 | `Nd`   | `1d`    | Every N days       |
 
+Wall-clock formats (host local time):
+
+| Format             | Example             | Description                     |
+| ------------------ | ------------------- | ------------------------------- |
+| `HH:MM`            | `19:00`             | Every day at 19:00              |
+| `weekdays HH:MM`   | `weekdays 19:00`    | Monday through Friday at 19:00  |
+
+`7pm`, `every day at 7pm`, and `mon-fri 19:00` are accepted too.
+
 ### Examples
 
 ```
 /loop 5m Check if the test suite passes and report any failures
 /loop 2h Summarize new commits since the last check
 /loop 60s Check if the dev server at localhost:3000 is responding
+/loop weekdays 19:00 Summarize today's work and write the daily report
 ```
 
 ### Behavior
 
-- The prompt fires immediately on creation, then repeats at the specified interval
+- The prompt fires immediately on creation, then repeats on the specified schedule
 - Each firing runs in a detached background subagent, not as a turn in your conversation. The fire cannot see the conversation, so the stored prompt must stand on its own; only its result comes back
-- Recurring tasks auto-expire after 7 days
+- Interval tasks auto-expire after 7 days; wall-clock schedules run until deleted
 - Maximum 50 scheduled tasks can be active at once
+- The scheduler lives in the session process. Closing the TUI stops it; enable leader mode if the schedule must survive client disconnects
 
 ---
 
@@ -151,9 +162,9 @@ Create a scheduled task:
 
 | Parameter        | Description                                              |
 | ---------------- | -------------------------------------------------------- |
-| `interval`       | How often to run: `"5m"`, `"2h"`, `"1d"`, `"60s"`       |
+| `schedule`       | Interval (`"5m"`, `"2h"`, `"1d"`, `"60s"`) or local time (`"19:00"` daily, `"weekdays 19:00"` Monday-Friday) |
 | `prompt`         | The prompt text to execute on each fire                  |
-| `fire_immediately`| Fire on creation in addition to the interval (default: `false`) |
+| `fire_immediately`| Fire on creation in addition to the schedule (default: `false`) |
 | `recurring`      | Repeat (default: `true`) or fire once (`false`)          |
 | `durable`        | Persist across sessions (default: `false`)               |
 
@@ -161,7 +172,7 @@ Every fire runs in a detached background subagent; there is no option to run one
 
 ### scheduler_list
 
-List all active scheduled tasks with their IDs, prompts, intervals, and next fire times.
+List all active scheduled tasks with their IDs, prompts, schedules, and next fire times.
 
 ### scheduler_delete
 

@@ -388,8 +388,8 @@ fn parse_goal_budget(trimmed: &str) -> (String, Option<i64>) {
 }
 const PROMPT_COMMANDS: &[BuiltinCommand] = &[BuiltinCommand {
     name: "loop",
-    description: "Run a prompt on a recurring interval",
-    argument_hint: Some("[interval] <prompt>"),
+    description: "Run a prompt on a recurring schedule",
+    argument_hint: Some("[schedule] <prompt>"),
     aliases: &[],
     model_authored_eligibility: ModelAuthoredEligibility::Denied,
     gate: BuiltinGate::Scheduler,

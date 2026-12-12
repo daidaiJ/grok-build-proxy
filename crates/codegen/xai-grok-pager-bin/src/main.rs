@@ -1991,9 +1991,9 @@ fn install_heap_profile_hooks() {
         prof_available: jemalloc_prof_available,
     });
 }
-fn version_text(channel_label: &str) -> String {
+fn version_text(bin: &str, channel_label: &str) -> String {
     format!(
-        "grok {}\n",
+        "{bin} {}\n",
         xai_grok_version::display_version_with_commit(
             xai_grok_version::full_version(),
             channel_label,
@@ -2001,7 +2001,8 @@ fn version_text(channel_label: &str) -> String {
     )
 }
 fn write_version(writer: &mut impl std::io::Write, channel_label: &str) -> std::io::Result<()> {
-    writer.write_all(version_text(channel_label).as_bytes())
+    let bin = xai_grok_pager::app::cli::current_binary_name();
+    writer.write_all(version_text(&bin, channel_label).as_bytes())
 }
 /// The leader gets its own crash directory: `install()` opens `last-crash.bin` with `O_TRUNC`, so a pager and a
 /// leader sharing one directory would each wipe the other's pending crash blob on start.
@@ -2938,13 +2939,29 @@ mod tests {
             (" [stable]", " [stable]\n"),
             ("", ")\n"),
         ] {
-            let mut output = Vec::new();
-            write_version(&mut output, label).unwrap();
-            let output = String::from_utf8(output).unwrap();
+            let output = version_text("grok", label);
             assert!(output.starts_with("grok "));
             assert!(output.contains(env!("VERSION_WITH_COMMIT")));
             assert!(output.ends_with(expected_suffix), "{output:?}");
+
+            let renamed = version_text("grok2", label);
+            assert!(
+                renamed.starts_with("grok2 "),
+                "a renamed binary keeps its own name: {renamed:?}"
+            );
         }
+    }
+    #[test]
+    fn write_version_uses_the_invoked_binary_name() {
+        xai_grok_version::set_full_version(env!("VERSION_WITH_COMMIT"));
+        let mut output = Vec::new();
+        write_version(&mut output, "").unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let bin = xai_grok_pager::app::cli::current_binary_name();
+        assert!(
+            output.starts_with(&format!("{bin} ")),
+            "got {output:?}, expected prefix {bin:?}"
+        );
     }
     #[test]
     fn version_flags_and_doctor_are_distinct_early_intents() {

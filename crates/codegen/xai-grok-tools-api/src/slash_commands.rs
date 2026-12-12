@@ -9,10 +9,12 @@ pub const SCHEDULER_CREATE_TOOL_NAME: &str = "scheduler_create";
 
 /// Usage hint shown when `/loop` is invoked with no arguments.
 pub fn loop_usage_message() -> &'static str {
-    "Usage: /loop [interval] <prompt>\n\
+    "Usage: /loop [schedule] <prompt>\n\
      Example: /loop 30m check deploy status\n\
-     Example: /loop check deploy status every hour\n\n\
-     Tell me how often it should run (e.g. 30m, 1 hour, every 2 days)."
+     Example: /loop weekdays 19:00 summarize today's work\n\
+     Example: /loop 19:00 write the daily report\n\n\
+     Schedule formats: 30m, 2h, 1d (minimum 60s), 19:00 (every day), or\n\
+     weekdays 19:00 (Monday-Friday), in local time."
 }
 
 /// Build the model instruction that `/loop` expands into for `args`. The model, not brittle host
@@ -34,18 +36,24 @@ pub fn loop_schedule_instruction(args: &str) -> String {
          - Give it a stop condition and an exit: \"when <condition> holds, report it and call\n\
            scheduler_delete <task_id>.\" Without that the loop runs until it expires.\n\
          - Keep it short and concrete -- the stored prompt is re-sent on every fire.\n\n\
-         ## Deriving the interval\n\
-         Convert the user's cadence -- however phrased, at either end of the request -- into a\n\
-         compact `<number><unit>` string (`s`/`m`/`h`/`d`); the remaining text is the prompt.\n\
-         The minimum is 60 seconds and shorter values are raised, so say so when it applies.\n\
-         If no cadence is given, ask the user how often it should run -- never invent one.\n\n\
+         ## Deriving the schedule\n\
+         Accept either form the user gives, wherever it appears in the request:\n\
+         - Fixed interval: convert it to a compact `<number><unit>` string (`s`/`m`/`h`/`d`),\n\
+           e.g. `30m`, `2h`, `1d`. The minimum is 60 seconds and shorter values are raised,\n\
+           so say so when it applies.\n\
+         - Calendar time: use `HH:MM` for every day, or `weekdays HH:MM` for Monday-Friday,\n\
+           in the host's local time. A request like \"workday afternoons at 7pm\" becomes\n\
+           `weekdays 19:00`.\n\
+         The remaining text is the prompt. If no schedule is given, ask the user for it --\n\
+         never invent one.\n\n\
          ## Action\n\
          Schedule from what the user already gave you \u{2014} do not explore the workspace or run\n\
          checks before scheduling; the first fire does that.\n\
-         1. Call scheduler_create with the interval, the prompt, and fire_immediately: true.\n\
-            If the interval is rejected, fix the string rather than guessing.\n\
-         2. Confirm what's scheduled, the cadence, its stop condition, that it auto-expires\n\
-            after 7 days, and the task_id to cancel with scheduler_delete.\n\
+         1. Call scheduler_create with the schedule, the prompt, and fire_immediately: true.\n\
+            If the schedule is rejected, fix the string rather than guessing.\n\
+         2. Confirm what's scheduled, the schedule, its stop condition, that interval tasks\n\
+            auto-expire after 7 days (wall-clock schedules run until deleted), and the task_id\n\
+            to cancel with scheduler_delete.\n\
          3. Do NOT execute the prompt inline. The scheduler fires it immediately.\n\n\
          ## Wrong tool for the job\n\
          - \"Tell me when X finishes\" -> a background command or watch tool that wakes you on\n\

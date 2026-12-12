@@ -2,7 +2,7 @@ use crate::types::requirements::{Expr, ToolRequirement};
 
 use crate::types::tool::{ToolKind, ToolNamespace};
 
-use super::interval::interval_to_human;
+use super::interval::schedule_to_human;
 use super::types::{SchedulerCommand, SchedulerHandle};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -13,7 +13,7 @@ pub struct SchedulerListInput {}
 pub struct ScheduledTaskSummary {
     pub id: String,
     pub prompt: String,
-    pub interval_human: String,
+    pub human_schedule: String,
     pub next_fire_at: String,
     pub created_at: String,
     pub recurring: bool,
@@ -39,7 +39,7 @@ impl crate::types::tool_metadata::ToolMetadata for SchedulerListTool {
     }
 
     fn description_template(&self) -> &str {
-        "List all active scheduled tasks with their IDs, prompts, intervals, and next fire times."
+        "List all active scheduled tasks with their IDs, prompts, schedules, and next fire times."
     }
 
     fn requires_expr(&self) -> Expr<ToolRequirement> {
@@ -126,7 +126,7 @@ impl xai_tool_runtime::Tool for SchedulerListTool {
                 ScheduledTaskSummary {
                     id: t.id,
                     prompt,
-                    interval_human: interval_to_human(t.interval_secs),
+                    human_schedule: schedule_to_human(t.effective_schedule()),
                     next_fire_at: next_fire,
                     created_at: created,
                     recurring: t.recurring,

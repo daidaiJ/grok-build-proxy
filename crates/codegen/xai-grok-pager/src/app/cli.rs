@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// the invoked argv[0] file stem, so a renamed binary (`grok2`, or anything
 /// else) renders copy that actually runs. Falls back to `grok` when argv[0]
 /// is unavailable.
-pub(crate) fn current_binary_name() -> String {
+pub fn current_binary_name() -> String {
     display_name_from_argv0(std::env::args().next().as_deref().unwrap_or(""))
 }
 
@@ -855,17 +855,19 @@ impl PagerArgs {
     }
     /// Parse CLI arguments without applying side effects.
     pub fn parse_cli() -> Self {
-        let bin_name = std::env::args()
-            .next()
-            .as_deref()
-            .map(std::path::Path::new)
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .filter(|n| *n == "grok" || *n == "agent")
-            .unwrap_or("grok")
-            .to_owned();
-        Self::parse_from(std::iter::once(bin_name).chain(std::env::args().skip(1)))
-    }    /// Apply launch-directory path anchoring and `--cwd` after early commands have been dispatched without filesystem or process initialization.
+        let bin_name = current_binary_name();
+        // The derive pins `name = "grok"` for the static help/completion surfaces.
+        // Runtime usage and errors follow argv[0] so a renamed binary (`grok2`)
+        // reports its own name.
+        let command = <Self as clap::CommandFactory>::command()
+            .name(bin_name.clone())
+            .bin_name(bin_name.clone());
+        let matches =
+            command.get_matches_from(std::iter::once(bin_name).chain(std::env::args().skip(1)));
+        <Self as clap::FromArgMatches>::from_arg_matches(&matches)
+            .unwrap_or_else(|error| error.exit())
+    }
+    /// Apply launch-directory path anchoring and `--cwd` after early commands have been dispatched without filesystem or process initialization.
     pub fn apply_cwd(self) -> anyhow::Result<Self> {
         let launch_dir = std::env::current_dir().ok();
         self.apply_cwd_from(launch_dir.as_deref())

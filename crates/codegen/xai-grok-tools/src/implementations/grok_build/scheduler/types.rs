@@ -200,11 +200,32 @@ pub fn scheduler_tool_error(error: SchedulerError) -> xai_tool_runtime::ToolErro
     xai_tool_runtime::ToolError::custom(code, error.to_string())
 }
 
+/// How a recurring task decides when to fire next.
+///
+/// `Interval` keeps the original "every N seconds" behavior. `Daily` and `Weekdays` are
+/// wall-clock schedules in the host's local time; they survive DST changes because the next
+/// occurrence is recomputed from the local calendar rather than by adding fixed seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TaskSchedule {
+    /// Fixed spacing between fires.
+    Interval { seconds: u64 },
+    /// Every day at `hour:minute` local time.
+    Daily { hour: u8, minute: u8 },
+    /// Monday through Friday at `hour:minute` local time.
+    Weekdays { hour: u8, minute: u8 },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledTask {
     pub id: String,
+    /// Interval seconds. Kept for state written before [`TaskSchedule`] existed and as a
+    /// rollback-friendly fallback; wall-clock tasks store 86400 here.
     pub interval_secs: u64,
+    /// Wall-clock schedule. `None` means the legacy interval-only shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<TaskSchedule>,
     pub prompt: String,
     #[serde(default = "default_recurring")]
     pub recurring: bool,
@@ -222,21 +243,74 @@ pub struct ScheduledTask {
     /// running iteration.
     #[serde(default)]
     pub chain_reset_pending: bool,
+    /// A create with `fire_immediately` wants the first tick to run now, on top of whatever the
+    /// regular schedule says. Cleared when the fire is recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fire_immediately_pending: bool,
 }
 
 pub const LOOP_FRESH_CHAIN_EVERY: u32 = 10;
 
 pub const LOOP_COMPLETION_OUTPUT_CAP: usize = 4_000;
 
-/// How long a recurring scheduled task lives before auto-expiry. Single source of truth for the
-/// TTL: task construction stamps `expires_at = now + days(this)`, and user-facing copy (pager
-/// notice, tool descriptions) must read the same constant so the number cannot drift.
+/// How long an interval-based recurring task lives before auto-expiry. Single source of truth
+/// for the TTL: task construction stamps `expires_at = now + days(this)`, and user-facing copy
+/// (pager notice, tool descriptions) must read the same constant so the number cannot drift.
+/// Wall-clock schedules do not expire; a daily report is meant to keep running until deleted.
 pub const RECURRING_TASK_TTL_DAYS: i64 = 7;
 
 const MAX_SCHEDULER_TRANSITIONS: usize = 50;
 
 fn default_recurring() -> bool {
     true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Next local `hour:minute` strictly after `anchor`, in UTC. Weekday schedules skip Sat/Sun.
+fn next_wall_clock_after(
+    anchor: DateTime<Utc>,
+    hour: u8,
+    minute: u8,
+    weekdays_only: bool,
+) -> DateTime<Utc> {
+    use chrono::{Datelike, Local, TimeZone, Weekday};
+
+    let anchor_local = anchor.with_timezone(&Local);
+    let mut date = anchor_local.date_naive();
+    // A week covers the longest skip (Friday evening -> Monday), plus room for DST retries.
+    for _ in 0..8 {
+        if weekdays_only && matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            let Some(next) = date.succ_opt() else { break };
+            date = next;
+            continue;
+        }
+        let Some(naive) = date.and_hms_opt(u32::from(hour), u32::from(minute), 0) else {
+            break;
+        };
+        let candidate = match Local.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => dt,
+            chrono::LocalResult::Ambiguous(earliest, _) => earliest,
+            // The local time was skipped by a DST jump; try the next day.
+            chrono::LocalResult::None => {
+                let Some(next) = date.succ_opt() else { break };
+                date = next;
+                continue;
+            }
+        };
+        let candidate_utc = candidate.with_timezone(&Utc);
+        if candidate_utc > anchor {
+            return candidate_utc;
+        }
+        let Some(next) = date.succ_opt() else {
+            return candidate_utc;
+        };
+        date = next;
+    }
+    // Only reachable at the calendar edge or in a pathological timezone.
+    anchor + chrono::Duration::days(1)
 }
 
 impl ScheduledTask {
@@ -251,37 +325,78 @@ impl ScheduledTask {
         durable: bool,
         fire_immediately: bool,
     ) -> Self {
+        Self::with_schedule(
+            TaskSchedule::Interval {
+                seconds: interval_secs,
+            },
+            prompt,
+            recurring,
+            durable,
+            fire_immediately,
+        )
+    }
+
+    pub fn with_schedule(
+        schedule: TaskSchedule,
+        prompt: String,
+        recurring: bool,
+        durable: bool,
+        fire_immediately: bool,
+    ) -> Self {
         let now = Utc::now();
-        // When fire_immediately is true, anchor created_at in the past so that
-        // next_fire_at() = created_at + interval = now, firing on the first tick.
-        let created_at = if fire_immediately {
-            now - chrono::Duration::seconds(interval_secs as i64)
-        } else {
-            now
+        let interval_secs = match schedule {
+            TaskSchedule::Interval { seconds } => seconds,
+            // Legacy readers only understand `intervalSecs`; a day is the closest fallback.
+            TaskSchedule::Daily { .. } | TaskSchedule::Weekdays { .. } => 86_400,
         };
         Self {
             id: uuid::Uuid::now_v7().to_string(),
             interval_secs,
+            schedule: Some(schedule),
             prompt,
             recurring,
             durable,
-            created_at,
+            created_at: now,
             last_fired_at: None,
-            expires_at: if recurring {
-                Some(now + chrono::Duration::days(RECURRING_TASK_TTL_DAYS))
-            } else {
-                None
+            expires_at: match schedule {
+                TaskSchedule::Interval { .. } if recurring => {
+                    Some(now + chrono::Duration::days(RECURRING_TASK_TTL_DAYS))
+                }
+                // Wall-clock schedules are calendar jobs; they run until deleted.
+                TaskSchedule::Daily { .. } | TaskSchedule::Weekdays { .. } => None,
+                TaskSchedule::Interval { .. } => None,
             },
             last_subagent_id: None,
             iterations_since_fresh: 0,
             chain_reset_pending: false,
+            fire_immediately_pending: fire_immediately,
         }
+    }
+
+    /// The schedule this task follows, synthesizing the legacy interval when state predates it.
+    pub fn effective_schedule(&self) -> TaskSchedule {
+        self.schedule.unwrap_or(TaskSchedule::Interval {
+            seconds: self.interval_secs,
+        })
     }
 
     /// Next fire time, computed from `last_fired_at` (or `created_at` if never fired).
     pub fn next_fire_at(&self) -> DateTime<Utc> {
+        if self.fire_immediately_pending {
+            return Utc::now();
+        }
         let anchor = self.last_fired_at.unwrap_or(self.created_at);
-        anchor + chrono::Duration::seconds(self.interval_secs as i64)
+        match self.effective_schedule() {
+            TaskSchedule::Interval { seconds } => {
+                anchor + chrono::Duration::seconds(seconds as i64)
+            }
+            TaskSchedule::Daily { hour, minute } => {
+                next_wall_clock_after(anchor, hour, minute, false)
+            }
+            TaskSchedule::Weekdays { hour, minute } => {
+                next_wall_clock_after(anchor, hour, minute, true)
+            }
+        }
     }
 
     /// Next moment the actor must wake for this task: the sooner of the next fire and the auto-expiry deadline. Sleeping
@@ -347,6 +462,14 @@ pub enum SchedulerCommand {
         interval_secs: Option<u64>,
         reply: oneshot::Sender<Result<ScheduledTask, SchedulerError>>,
     },
+    /// Replace the schedule and/or prompt in one transition. The tool uses this for
+    /// wall-clock schedules and for explicit interval changes.
+    Patch {
+        id: String,
+        prompt: Option<String>,
+        schedule: TaskSchedule,
+        reply: oneshot::Sender<Result<ScheduledTask, SchedulerError>>,
+    },
     Delete {
         id: String,
         reply: oneshot::Sender<Result<bool, SchedulerError>>,
@@ -359,6 +482,7 @@ pub enum SchedulerCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Datelike, Local, TimeZone, Timelike, Weekday};
 
     #[test]
     fn new_recurring_task_has_ttl_expiry() {
@@ -408,6 +532,92 @@ mod tests {
     fn is_expired_returns_false_for_one_shot() {
         let task = ScheduledTask::new(300, "test".into(), false, false);
         assert!(!task.is_expired(Utc::now()));
+    }
+
+    #[test]
+    fn wall_clock_daily_fires_at_the_requested_local_time() {
+        let mut task = ScheduledTask::with_schedule(
+            TaskSchedule::Daily {
+                hour: 19,
+                minute: 0,
+            },
+            "report".into(),
+            true,
+            false,
+            false,
+        );
+        let anchor = Local
+            .with_ymd_and_hms(2026, 12, 12, 20, 30, 0)
+            .single()
+            .expect("valid local anchor")
+            .with_timezone(&Utc);
+        task.created_at = anchor;
+
+        let next = task.next_fire_at().with_timezone(&Local);
+        assert_eq!(next.date_naive(), chrono::NaiveDate::from_ymd_opt(2026, 12, 13).unwrap());
+        assert_eq!((next.hour(), next.minute()), (19, 0));
+    }
+
+    #[test]
+    fn weekday_schedule_skips_the_weekend() {
+        let mut task = ScheduledTask::with_schedule(
+            TaskSchedule::Weekdays {
+                hour: 19,
+                minute: 0,
+            },
+            "report".into(),
+            true,
+            false,
+            false,
+        );
+        // 2026-12-12 is a Saturday.
+        let anchor = Local
+            .with_ymd_and_hms(2026, 12, 12, 12, 0, 0)
+            .single()
+            .expect("valid local anchor")
+            .with_timezone(&Utc);
+        task.created_at = anchor;
+
+        let next = task.next_fire_at().with_timezone(&Local);
+        assert_eq!(next.weekday(), Weekday::Mon);
+        assert_eq!(next.date_naive(), chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        assert_eq!((next.hour(), next.minute()), (19, 0));
+    }
+
+    #[test]
+    fn wall_clock_tasks_do_not_expire() {
+        let task = ScheduledTask::with_schedule(
+            TaskSchedule::Daily {
+                hour: 19,
+                minute: 0,
+            },
+            "report".into(),
+            true,
+            false,
+            false,
+        );
+        assert!(task.expires_at.is_none());
+    }
+
+    #[test]
+    fn fire_immediately_pending_is_due_now() {
+        let mut task = ScheduledTask::with_schedule(
+            TaskSchedule::Weekdays {
+                hour: 19,
+                minute: 0,
+            },
+            "report".into(),
+            true,
+            false,
+            true,
+        );
+        let before = Utc::now();
+        assert!(task.next_fire_at() >= before);
+        assert!(task.pending_fire_at(Utc::now()).is_some());
+
+        task.fire_immediately_pending = false;
+        task.last_fired_at = Some(Utc::now());
+        assert!(task.next_fire_at() > Utc::now());
     }
 
     #[test]

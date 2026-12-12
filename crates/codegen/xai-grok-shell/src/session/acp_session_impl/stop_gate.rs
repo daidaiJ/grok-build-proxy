@@ -57,8 +57,8 @@ fn stop_cron_from_scheduled(
     StopSessionCron {
         id: task.id.clone(),
         schedule:
-            xai_grok_tools::implementations::grok_build::scheduler::interval::interval_to_human(
-                task.interval_secs,
+            xai_grok_tools::implementations::grok_build::scheduler::interval::schedule_to_human(
+                task.effective_schedule(),
             ),
         recurring: task.recurring,
         prompt: clip_stop_entry_text(&task.prompt),

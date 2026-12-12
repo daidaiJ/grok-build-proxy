@@ -15,9 +15,11 @@ use super::mcp_servers::MCP_TOOL_NAME_DELIMITER;
 /// LOCAL(token-economy): built-in tools that stay out of the per-request declaration and are
 /// declared on demand through `search_tool` / `use_tool`.
 ///
-/// Zero calls in a 30-day window (112 sessions, ~9k tool calls) except `scheduler_*`, which the
-/// user explicitly deferred on 2026-11-14. The list is static so the declared tool surface stays
-/// byte-identical across turns; removing a name restores that tool as a direct declaration.
+/// Zero calls in a 30-day window (112 sessions, ~9k tool calls). `scheduler_*` was deferred on
+/// 2026-11-14 and restored on 2026-12-12: `/loop` is a first-class command whose instruction
+/// calls `scheduler_create` directly, so deferring the tools made the command unusable.
+/// The list is static so the declared tool surface stays byte-identical across turns; removing
+/// a name restores that tool as a direct declaration.
 pub(crate) const DEFERRED_BUILTIN_TOOLS: &[&str] = &[
     "workflow",
     "reference_to_video",
@@ -26,9 +28,6 @@ pub(crate) const DEFERRED_BUILTIN_TOOLS: &[&str] = &[
     "image_gen",
     "image_edit",
     "image_to_video",
-    "scheduler_create",
-    "scheduler_delete",
-    "scheduler_list",
 ];
 
 /// Snapshot entries for deferred built-ins, using the same shape as MCP tools so the BM25 index
