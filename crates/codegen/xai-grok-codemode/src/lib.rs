@@ -1,0 +1,29 @@
+//! Runtime-agnostic building blocks for Code Mode.
+//!
+//! This crate owns the request/result ABI, the tool catalog and its
+//! deterministic Python declaration rendering, and the synchronous host-call
+//! bridge a runtime adapter drives. It deliberately depends on no interpreter:
+//! Monty, psychoscript, or a test double can implement [`runtime::CodeRuntime`].
+
+#![deny(clippy::indexing_slicing)]
+
+pub mod catalog;
+pub mod declarations;
+pub mod names;
+pub mod result;
+pub mod runtime;
+pub mod types;
+
+pub use catalog::{Catalog, CatalogError, CatalogTool};
+pub use declarations::{
+    RENDERER_VERSION, render_help, render_python_all_tools, render_python_stubs,
+};
+pub use names::{ALL_TOOLS_CONSTANT, HELP_FUNCTION, RESERVED_NAMES, python_identifier};
+pub use result::{render_result_text, truncate_utf8};
+pub use runtime::mock::{MockCall, MockRuntime, MockScenario, RecordedCall, RecordingBridge};
+pub use runtime::{CodeRuntime, HostCallBridge, run_request};
+pub use types::{
+    CallStatus, CodeError, CodeErrorKind, CodeLanguage, CodeLimits, CodeRequest, CodeRequestError,
+    CodeResult, DEFAULT_MAX_CODE_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_RECURSION,
+    DEFAULT_MAX_TOOL_CALLS, DEFAULT_TIMEOUT_MS, HostCallError, ToolCallTrace,
+};

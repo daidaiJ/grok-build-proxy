@@ -27,6 +27,7 @@ members = [
     "crates/codegen/xai-grok-auth",
     "crates/codegen/xai-grok-bundle",
     "crates/codegen/xai-grok-cloud-config",
+    "crates/codegen/xai-grok-codemode",
     "crates/codegen/xai-grok-config",
     "crates/codegen/xai-grok-config-types",
     "crates/codegen/xai-grok-dashboard-store",

@@ -149,7 +149,7 @@ worker thread）、`RemoteCodemodeSandbox`（Cloudflare Durable Object）、`Inl
 
 | 运行时 | 版本/日期 | 语言 | 嵌入 | 挂起/恢复 | 限额 | 体积/构建 | 判定 |
 |---|---|---|---|---|---|---|---|
-| **Monty** | 1.7.0 / 2026-11-24 | Python 3.x 子集 | `monty` crate；`monty-pool` 可跑不可信代码 | host function 暂停、`resume`；快照可序列化到字节 | 内存、feed/turn 时长、递归、挂起次数、sleep | 纯 Rust、无 C 依赖；PyPI 包约 4.5MB（上游）；Rust 增量与 Windows 构建待 CI | **首选 spike** |
+| **Monty** | 1.7.0 / 2026-11-24 | Python 3.x 子集 | `monty` crate；`monty-pool` 是父进程侧，需独立 `monty` worker 二进制 | host function 暂停、`resume`；快照可序列化到字节 | feed/turn 时长、递归、挂起次数、sleep；堆上限只在 worker 形态可执行 | 纯 Rust、无 C 依赖；PyPI 包约 4.5MB（上游）；Rust 增量与 Windows 构建待 CI | **首选 spike** |
 | **psychoscript** | npm 0.16.1 / 2026-12-11；Rust crate 0.7.0 / 2026-12-10 | JavaScript | npm（Node/Bun/浏览器）或 Rust crate | 内建 suspend/resume、`toBytes/fromBytes`、build-pinned 快照 | 超时、`maxBytes`；内存/调用数需 host 侧 | Rust 实现；Rust crate 明显落后 npm；仍 0.x | JS 备选 |
 | **rquickjs** | 0.15.0 / 2026-11-27 | JavaScript（ES2020） | Rust 绑定 QuickJS-NG | 无内建快照；需自建 host-call 状态机 | 中断 handler、内存限制需自建 | 需 C 工具链/bindgen；QuickJS 很小 | 第二备选 |
 | **RustPython** | 0.6.0 / 2026-10-02 | Python | `rustpython-vm` | 未见 code-mode 快照/暂停 API | 需自建 | 纯 Rust，但完整 Python 体积大 | 不首选 |
@@ -177,8 +177,10 @@ worker thread）、`RemoteCodemodeSandbox`（Cloudflare Durable Object）、`Inl
 ### 3.1 为什么 Monty 排第一
 
 1. **形态匹配**：纯 Rust crate，可进现有二进制；不引入 C 工具链、wasm 引擎或 Node sidecar。
-2. **契约匹配**：host function 暂停/恢复、快照、`max_suspensions`（≈ maxToolCalls）、
-   `max_feed_duration`（≈ timeout）、`max_memory`、`max_recursion_depth` 都在解释器内。
+2. **契约匹配**：host function 暂停/恢复、快照、`max_feed_duration`（≈ timeout）、
+   `max_recursion_depth` 在解释器内；调用次数由 host 计数并用 `call.abort` 终止。
+   堆上限在 in-process 形态需要 `monty-alloc` 作为进程全局分配器，本仓不替换全局分配器；
+   正式版由 worker 的 `--max-memory` 执行。
 3. **成熟度**：1.7.0，MIT；不是 0.x 追版本状态。
 4. **错误率**：Python 是模型最熟的脚本语言；Monty 自带 `ty` 类型检查，可用工具桩在编译期
    抓参数类型错误（上游称带类型检查约 4.8ms，不带约 4.5μs；本仓待测）。
@@ -287,8 +289,8 @@ return rs[:5]
 | 本仓 | Monty | 备注 |
 |---|---|---|
 | `timeout_ms` | `max_feed_duration` / `request_timeout` | 墙钟；CPU 模式仅 Linux |
-| `max_tool_calls` | `max_suspensions` | 含 host function/OS/name/future；输出用 print/返回值时不占，若加 host emit 需单独计数 |
-| `max_heap_bytes` | `max_memory` | 分配器计数，需留 headroom |
+| `max_tool_calls` | host 计数 + `call.abort` | 不用 `max_suspensions` 做 1:1 映射：它也计 host function/OS/name/future 等内部挂起 |
+| `max_heap_bytes` | worker `--max-memory` | in-process 需 `monty-alloc` 全局分配器，本仓不采用；spike 留 `None` |
 | `max_recursion` | `max_recursion_depth` | 默认 1000，不可关闭 |
 | `max_output_bytes` | host 侧截断 | `PrintWriter` 收集后截断 |
 | 总 sleep | `max_total_sleep` | 防止脚本靠 sleep 拖时间 |
@@ -300,6 +302,14 @@ return rs[:5]
   `deliver`；这比保存整个 VM 更可控。pi 的 `start()` 已证明这套语义可行。`[外部]`
 - 若用 Monty 快照：只接受本进程/本版本产生的快照；反序列化前校验来源与完整性，
   不加载模型或外部输入给的快照。`[外部]`
+
+### 4.6 传输形态（2026-12-12 修订）
+
+- v1 用 function tool `{ "code": "..." }`：Responses/Chat/Messages 三条 wire 都支持，先把权限、
+  限额、结果与缓存跑通。
+- Responses 的 custom/freeform tool 需要新分支：当前 `OutputItem::CustomToolCall` 走后端 X search
+  映射；freeform 还要改工具声明、流式输入组装和回放配对。Chat/Messages 没有 custom tool 形态。
+- 因此 freeform 放 M5，仅 Responses；JSON `{code}` 是默认形态与 fallback。
 
 ## 5. Spike 计划
 
@@ -362,8 +372,8 @@ return rs[:5]
 
 1. **首选语言**：Python（Monty）还是 JS（psychoscript/QuickJS）？建议 Python 先 spike，
    JS 仅在 Python 子集或体积不达标时启用。
-2. **隔离级别**：S1 用 in-process `MontyRun`，还是直接上 `monty-pool` worker/进程？
-   建议 S1 用 worker 池跑不可信代码，避免阻塞 async runtime。
+2. **隔离级别**：S1 用 in-process `MontyRun` 验证 ABI；正式版用 worker 子进程做硬超时/崩溃隔离。
+   剩余待定：worker 是独立 `monty` 二进制，还是本仓新增子命令；`monty-pool` 需要前者配合。
 3. **限额**：30s / 50 calls / 32KB 是否照旧？堆上限给多少（如 64MB）？
 4. **持久化**：v1 是否完全不做 `store/load` 与快照？建议不做。
 5. **工具范围**：第一批只读 + MCP；terminal/edit/write 放到完整接入阶段？

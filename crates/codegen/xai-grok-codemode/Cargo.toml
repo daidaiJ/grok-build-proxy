@@ -1,0 +1,15 @@
+[package]
+license = "Apache-2.0"
+name = "xai-grok-codemode"
+version = "0.1.0"
+edition.workspace = true
+description = "Runtime-agnostic ABI, tool catalog, and Python declaration rendering for Code Mode"
+
+[dependencies]
+blake3 = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

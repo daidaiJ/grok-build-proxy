@@ -86,7 +86,7 @@ jobs:
         timeout-minutes: 40
         run: >-
           cargo test --locked
-          -p xai-grok-config -p xai-chat-state -p xai-grok-status-line
+          -p xai-grok-config -p xai-grok-codemode -p xai-chat-state -p xai-grok-status-line
           -p xai-grok-extra-ca -p xai-proto-build -p xai-grok-hooks -p xai-grok-agent
           -p xai-grok-shell -p xai-grok-pager-bin
           --features xai-grok-shell/test-support
@@ -120,7 +120,9 @@ jobs:
       # lookups) and are exercised on the Linux job instead.
       - name: Check untested crates
         run: >-
-          cargo check --locked -p xai-grok-config -p xai-proto-build -p xai-grok-shell
-          -p xai-grok-hooks -p xai-grok-agent
+          cargo check --locked -p xai-grok-config -p xai-grok-codemode -p xai-proto-build
+          -p xai-grok-shell -p xai-grok-hooks -p xai-grok-agent
       - name: Test portable crates
-        run: cargo test --locked -p xai-chat-state -p xai-grok-status-line -p xai-grok-extra-ca
+        run: >-
+          cargo test --locked -p xai-chat-state -p xai-grok-status-line
+          -p xai-grok-extra-ca -p xai-grok-codemode
