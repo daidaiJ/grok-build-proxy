@@ -101,10 +101,18 @@ impl CodeRuntime for MontyRuntime {
         let mut output = String::new();
         let mut tool_calls: Vec<ToolCallTrace> = Vec::new();
 
+        // Monty fills namespace slots positionally, so input_names must be the
+        // same list, in the same order, as the function inputs passed to start.
+        let input_names: Vec<String> = self
+            .tools
+            .iter()
+            .map(|tool| tool.python_name.clone())
+            .collect();
+
         let run = match MontyRun::new(
             request.code.clone(),
             "codemode.py",
-            Vec::new(),
+            input_names,
             CompileOptions::default(),
         ) {
             Ok(run) => run,

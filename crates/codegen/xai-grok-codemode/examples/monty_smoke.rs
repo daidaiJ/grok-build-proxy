@@ -106,13 +106,9 @@ fn run(code: &str, timeout_ms: u64, host: &mut dyn HostCallBridge) -> CodeResult
 fn main() {
     let mut host = FakeHost::new(false);
     let result = run(
-        "result = read_file(target_file=\"src/main.rs\")\nprint(result)\nresult",
+        "result = read_file(target_file=\"src/main.rs\")\nresult[\"bytes\"]",
         5_000,
         &mut host,
-    );
-    println!(
-        "debug value scenario: calls={:?} error={:?} value={:?} output={:?}",
-        host.calls, result.error, result.value, result.output
     );
     assert!(
         result.error.is_none(),
