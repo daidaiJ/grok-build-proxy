@@ -13,9 +13,11 @@ pub fn current_binary_name() -> String {
 }
 
 fn display_name_from_argv0(argv0: &str) -> String {
-    let name = std::path::Path::new(argv0)
-        .file_name()
-        .and_then(|n| n.to_str())
+    // argv[0] may use either separator even when the host is the other OS
+    // (tests cover Windows paths on Linux); split on both.
+    let name = argv0
+        .rsplit(['/', '\\'])
+        .next()
         .filter(|n| !n.is_empty())
         .unwrap_or("grok");
     name.strip_suffix(".exe").unwrap_or(name).to_owned()
