@@ -94,7 +94,7 @@ fn scheduled_completion_includes_resolved_cleanup_tool() {
         "Check the subagent output using get_task_output(\"abc-123\"). If there are issues, proactively debug and fix them, do not just report it to the user."
     ));
     assert!(result.contains("renamed_scheduler_delete(\"loop-123\")"));
-    assert!(result.contains("renamed_scheduler_create(new_prompt, interval, \"loop-123\")"));
+    assert!(result.contains("renamed_scheduler_create(new_prompt, schedule, \"loop-123\")"));
     assert!(!result.contains("update it with scheduler_create("));
 }
 

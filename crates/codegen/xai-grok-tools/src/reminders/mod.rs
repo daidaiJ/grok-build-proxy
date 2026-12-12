@@ -221,7 +221,7 @@ mod tests {
             "Check the subagent output using get_task_output(\"child-1\"). If there are issues, proactively debug and fix them, do not just report it to the user."
         ));
         assert!(out.contains(
-            "If this schedule is no longer relevant, run scheduler_delete(\"task-1\"). If it is outdated, you can update it with scheduler_create(new_prompt, interval, \"task-1\")."
+            "If this schedule is no longer relevant, run scheduler_delete(\"task-1\"). If it is outdated, you can update it with scheduler_create(new_prompt, schedule, \"task-1\")."
         ));
         assert!(out.ends_with("do stuff"));
     }
@@ -274,7 +274,7 @@ mod tests {
         ));
         assert!(!renamed.contains("get_command_or_subagent_output(\"task-9\")"));
         assert!(renamed.contains(
-            "If this schedule is no longer relevant, run renamed_scheduler_delete(\"task-9\"). If it is outdated, you can update it with renamed_scheduler_create(new_prompt, interval, \"task-9\")."
+            "If this schedule is no longer relevant, run renamed_scheduler_delete(\"task-9\"). If it is outdated, you can update it with renamed_scheduler_create(new_prompt, schedule, \"task-9\")."
         ));
         assert!(!renamed.contains("run scheduler_delete("));
 
@@ -290,7 +290,7 @@ mod tests {
         );
         assert!(!first_fire.contains("Check the subagent output"));
         assert!(first_fire.contains(
-            "If this schedule is no longer relevant, run scheduler_delete(\"task-9\"). If it is outdated, you can update it with scheduler_create(new_prompt, interval, \"task-9\")."
+            "If this schedule is no longer relevant, run scheduler_delete(\"task-9\"). If it is outdated, you can update it with scheduler_create(new_prompt, schedule, \"task-9\")."
         ));
     }
 

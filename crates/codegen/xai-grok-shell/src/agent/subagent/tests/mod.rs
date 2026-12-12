@@ -869,7 +869,7 @@ fn inject_subagent_completed_prompt_sends_prompt() {
                 ));
             assert!(prompt.contains("renamed_scheduler_delete(\"loop-123\")"));
             assert!(prompt.contains(
-                    "renamed_scheduler_create(new_prompt, interval, \"loop-123\")"
+                    "renamed_scheduler_create(new_prompt, schedule, \"loop-123\")"
                 ));
             assert!(!prompt.contains("update it with scheduler_create("));
         }

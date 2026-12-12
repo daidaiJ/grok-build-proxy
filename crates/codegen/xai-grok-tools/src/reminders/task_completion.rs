@@ -419,7 +419,7 @@ pub(crate) fn scheduled_wakeup_footer(
         parts
             .push(
                 format!(
-            "If this schedule is no longer relevant, run {}(\"{schedule_id}\"). If it is outdated, you can update it with {}(new_prompt, interval, \"{schedule_id}\").",
+            "If this schedule is no longer relevant, run {}(\"{schedule_id}\"). If it is outdated, you can update it with {}(new_prompt, schedule, \"{schedule_id}\").",
             schedule.delete,
             schedule.create,
         ),
@@ -2181,7 +2181,7 @@ mod tests {
                  </subagent_result>\n\
                  \n\
                  Check the subagent output using get_task_output(\"sub-loop\"). If there are issues, proactively debug and fix them, do not just report it to the user.\n\
-                 If this schedule is no longer relevant, run renamed_scheduler_delete(\"loop-123\"). If it is outdated, you can update it with renamed_scheduler_create(new_prompt, interval, \"loop-123\")."
+                 If this schedule is no longer relevant, run renamed_scheduler_delete(\"loop-123\"). If it is outdated, you can update it with renamed_scheduler_create(new_prompt, schedule, \"loop-123\")."
             )
         );
         assert_eq!(msg.matches("[output truncated:").count(), 1);
@@ -2280,7 +2280,7 @@ mod tests {
             Some("scheduler_create"),
         );
         assert!(both.contains(
-            "If this schedule is no longer relevant, run scheduler_delete(\"loop-123\"). If it is outdated, you can update it with scheduler_create(new_prompt, interval, \"loop-123\")."
+            "If this schedule is no longer relevant, run scheduler_delete(\"loop-123\"). If it is outdated, you can update it with scheduler_create(new_prompt, schedule, \"loop-123\")."
         ));
         let no_poll = format_subagent_completion(
             &c,
@@ -2387,7 +2387,7 @@ mod tests {
              </subagent_result>\n\
              \n\
              Check the subagent output using get_task_output(\"sub-loop\"). If there are issues, proactively debug and fix them, do not just report it to the user.\n\
-             If this schedule is no longer relevant, run renamed_scheduler_delete(\"loop-123\"). If it is outdated, you can update it with renamed_scheduler_create(new_prompt, interval, \"loop-123\").\n"
+             If this schedule is no longer relevant, run renamed_scheduler_delete(\"loop-123\"). If it is outdated, you can update it with renamed_scheduler_create(new_prompt, schedule, \"loop-123\").\n"
         );
         assert!(!msg.contains("get_task_output(\"loop-123\")"), "{msg}");
         assert!(

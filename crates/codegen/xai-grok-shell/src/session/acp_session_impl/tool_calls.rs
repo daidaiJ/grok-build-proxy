@@ -2695,13 +2695,13 @@ impl SessionActor {
                 vec![],
             ),
             ToolInput::SchedulerCreate(ref sc) => {
-                let title = match (&sc.task_id, &sc.interval) {
-                    (Some(id), Some(interval)) => {
-                        format!("Update scheduled task {id} (every {interval})")
+                let title = match (&sc.task_id, &sc.schedule) {
+                    (Some(id), Some(schedule)) => {
+                        format!("Update scheduled task {id} ({schedule})")
                     }
                     (Some(id), None) => format!("Update scheduled task {id}"),
-                    (None, Some(interval)) => {
-                        format!("Create scheduled task (every {interval})")
+                    (None, Some(schedule)) => {
+                        format!("Create scheduled task ({schedule})")
                     }
                     (None, None) => "Create scheduled task".to_string(),
                 };
