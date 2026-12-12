@@ -93,6 +93,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/stats` 的 `g` 分组与断崖汇总行；`/compress-fast` 在 append 模型上的失效标记。
 - LSP 四项（诊断/懒启动/rename/面板）、`[api_dump]` 落盘、09-29 同步抽查、`/usage` 套餐块。
 - `/compact <instructions>`（v1.0.75 已部署）。
+- `/loop` 墙钟日程 — v1.0.90 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器仍为设计（`scheduled-headless-runner.md`）。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -106,8 +107,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 `grok 1.0.89 (32343bbc96d8)`，三处部署同 hash `83d87f21…`；回滚 `grok2.exe.1.0.88-d39f9f58.bak`（运行中旧进程 `grok2.exe.running-1.0.88-d39f9f58`，重启 TUI 后生效）。
-- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十五期。最近：v1.0.89 H1 队列插话、v1.0.88 观测性账本、v1.0.87 LLM 协议容错、v1.0.86 冷窗口 microcompaction。
+- 本机 `grok2 1.0.90 (d9dca3b9e0d8)`，三处部署同 hash `93bc2bfa…`；回滚 `grok2.exe.1.0.89-83d87f21.bak`（运行中旧进程 `grok2.exe.running-1.0.89-83d87f21`，重启 TUI 后生效）。
+- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十六期。最近：v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话、v1.0.88 观测性账本、v1.0.87 LLM 协议容错。
 
 ## 文档地图（docs-local）
 

@@ -5332,3 +5332,69 @@ Steer 模式下改为回合内安全点插话，复用模型已缓存的上下�
   `shell.cancel.processing`。
 - Queue 模式同一操作仍取消当前回合并发送下一条（`steer=false`）。
 - bash 队列行 send-now 不并入回合。
+
+## v1.0.90 — 2026-12-12（/loop 工作日晚间调度 + argv0 CLI identity）
+
+### 动机
+
+`/loop` 会直接调用 `scheduler_create`，但调度工具在 deferred builtin 列表里，模型
+没有先 `search_tool`，定时任务在本 fork 无法落地。另：二进制改名 `grok2` 后，
+帮助与 `--version` 仍硬编码显示 `grok`。本版恢复调度工具直挂，并加入本地墙钟日程
+（每天 / 工作日 HH:MM），支持工作日下午 7 点触发日报 prompt。
+
+### 代码
+
+- `xai-grok-shell/src/session/tool_index.rs`：`scheduler_create/delete/list` 移出
+  `DEFERRED_BUILTIN_TOOLS`，恢复直接声明；`tool_index_tests.rs` 新增守护测试。
+- `scheduler/types.rs`：`TaskSchedule` 增加 `Daily { hour, minute }` 与
+  `Weekdays { hour, minute }`；`next_wall_clock_after` 按 `chrono::Local` 计算，
+  跳过周末与 DST 缺口；墙钟任务不设 7 天 TTL，interval 任务保留。
+- `scheduler/interval.rs`：`parse_schedule` 支持 `19:00`、`daily 19:00`、
+  `weekdays 19:00`、`workdays`、`mon-fri`、AM/PM；`schedule_to_human` 输出
+  `every weekday at 19:00`。
+- `scheduler/create.rs`：`schedule` 字段（serde alias `interval` 兼容旧载荷），
+  update 路径走 `Patch`；schema/描述覆盖墙钟语法。
+- `scheduler/actor.rs`、`list.rs`、shell `compaction.rs`、`resume_status.rs`、
+  `stop_gate.rs`、workspace `hub_server.rs`：统一 `effective_schedule()` 与人类可读
+  日程渲染。
+- `xai-grok-pager`：`parse_cli` 运行时用 argv[0] 设置 clap `name`/`bin_name`；
+  `--version` 同源；`display_name_from_argv0` 同时识别 `/` 与 `\`，泄漏一次
+  `'static` 名字满足 clap `Str`。
+- `xai-grok-tools-api` / pager `/loop`：usage、instruction、preview 接受墙钟语法。
+- 测试：scheduler skill mock（`weekdays 19:00` → `Weekdays {19,0}`，下次触发为
+  工作日 19:00）、argv0 改名、deferred 列表守护。
+- CI：新增 `cargo test --locked -p xai-grok-tools --lib scheduler`；pager 过滤加
+  `commands::loop display_name_from_argv0`。CI 期间修掉两处 argv0 编译/测试问题：
+  clap 4.5 `Str` 只收 `&'static str`（`f226a1b4`），以及 Linux 上反斜杠路径不识别
+  （`d9dca3b9`）。
+- 文档：user-guide 20/04、`scheduled-headless-runner.md`、
+  `token-economy-port/ledger-benefit-2026-12-12.md`。
+
+### 发版（v1.0.90）
+
+- 代码提交 `f8d8041b`（调度字段与提醒）、`f226a1b4`（clap static name）、
+  `d9dca3b9`（argv0 分隔符）；tag `v1.0.90` → `d9dca3b9`。
+- main build run `48949204140` 双绿（07:51:56–08:30:22Z）；windows 8m56s，
+  linux `Test scheduler skill mock`、`touched crates`、`pager additions` 全过。
+- release run `48952702645` 双绿（08:31:35–09:01:57Z）。
+- Windows zip 64,256,138 B，sha256
+  `095eee336e630b61151f0a08992f0ab24cc510acd14af83058d52b14a833472c`。
+- 解包 `grok2.exe` sha256
+  `93bc2bfae8eeb2088b250fcd049d14d806d455ed258090f640e4751bd8e69050`，
+  `--version` = `grok2 1.0.90 (d9dca3b9e0d8)`，`--help` usage 为 `grok2`。
+- 本机三处部署同 hash `93bc2bfa…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`。
+- 运行中的 TUI 仍映射 1.0.89；原文件已重命名为
+  `grok2.exe.running-1.0.89-83d87f21`，重启 TUI 后生效 1.0.90。
+- 回滚（1.0.89，hash `83d87f21…`）：`grok2.exe.1.0.89-83d87f21.bak`、
+  `grok.exe.bak-1.0.89-83d87f21`、`agent.exe.bak-1.0.89-83d87f21`。
+
+### 验收
+
+- `/loop weekdays 19:00 <prompt>` 创建任务，`scheduler_list` 显示
+  `every weekday at 19:00`，`next_fire_at` 落在周一至周五 19:00。
+- 新建任务后的首个 `scheduler_create` 不再需要 `search_tool`。
+- 以 `grok2.exe --version` 运行应输出 `grok2 1.0.90 (...)`；`--help` 的 usage
+  同样显示 `grok2`。
+- 会话关闭后不会触发；host 侧定时器仍为设计，见
+  `docs-local/scheduled-headless-runner.md`。
