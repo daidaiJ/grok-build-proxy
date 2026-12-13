@@ -282,7 +282,7 @@ mod tests {
                             .send(Ok(acp::RequestPermissionResponse::new(
                                 acp::RequestPermissionOutcome::Selected(
                                     acp::SelectedPermissionOutcome::new(
-                                        acp::PermissionOptionId::new(answer.as_str()),
+                                        acp::PermissionOptionId::new(answer),
                                     ),
                                 ),
                             )));
