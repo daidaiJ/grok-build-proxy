@@ -5508,11 +5508,11 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   默认 build `49073255286` 双绿。
 - 单测：catalog 选择/排除、help/ALL_TOOLS、嵌套读文件不写历史、hook deny、
   hook ask（yolo 下仍弹一次并放行）、hook rewrite（脚本读到改写后的路径）、
-  permission reject（脚本可见且文件未改）、plan mode 拒绝（文件未改）、
-  预取消不悬挂。
+  permission reject（脚本收到 `permission denied`，未返回文件内容）、
+  plan mode 拒绝（合成目录条目，文件未改）、预取消不悬挂。
 - 待活体：`GROK_CODEMODE=1` + 1.98 二进制下读文件/MCP、取消、MCP 调用。
 
 ### 待办
 
-- toolchain 拍板（升 1.98 或 1.98 worker）；M4 配置/提示/观测；
-  ask/rewrite/reject 的集成测试补齐。
+- 活体验收（读文件/MCP、取消）；toolchain 拍板（升 1.98 或 1.98 worker）；
+  M4 配置/提示/观测。
