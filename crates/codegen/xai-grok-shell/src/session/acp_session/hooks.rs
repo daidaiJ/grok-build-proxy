@@ -42,6 +42,12 @@ pub(super) enum RewriteProblem {
     RetargetsCall,
 }
 
+pub(super) struct ClientHookDeny {
+    pub(super) tool_name: String,
+    pub(super) callback_id: String,
+    pub(super) reason: String,
+}
+
 impl std::fmt::Display for RewriteProblem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -337,24 +343,21 @@ impl SessionActor {
             .collect()
     }
 
-    pub(super) async fn run_pre_tool_use_client_hook(
+    /// Pure client PreToolUse verdict: no history, ACP, or annotation side
+    /// effects. Shared by the direct dispatch path and nested Code Mode calls.
+    pub(super) async fn pre_tool_use_client_deny(
         &self,
-        call: &ToolCallResponse,
-        tool_call_id: &acp::ToolCallId,
         envelope: &HookEventEnvelope,
-    ) -> Result<Option<ToolLoop>, acp::Error> {
+    ) -> Option<ClientHookDeny> {
         let Some(groups) = self
             .client_hooks
             .borrow()
             .get(&HookEventName::PreToolUse)
             .cloned()
         else {
-            return Ok(None);
+            return None;
         };
-        let tool_name = envelope
-            .payload
-            .match_value()
-            .unwrap_or(call.function.name.as_str());
+        let tool_name = envelope.payload.match_value().unwrap_or_default();
 
         let mut pending = self.client_gate_responses(&groups, Some(tool_name), envelope);
         while let Some((callback_id, response, _elapsed, _outcome)) = pending.next().await {
@@ -363,20 +366,40 @@ impl SessionActor {
                     .system_message
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "blocked by client hook".to_string());
-                let reason = clip_text(&reason, MAX_HOOK_FEEDBACK_CHARS);
-                return Ok(Some(
-                    self.deny_tool(
-                        &call.id,
-                        tool_call_id,
-                        tool_name,
-                        format!("client:{callback_id}"),
-                        reason,
-                    )
-                    .await?,
-                ));
+                return Some(ClientHookDeny {
+                    tool_name: tool_name.to_string(),
+                    callback_id: callback_id.to_string(),
+                    reason: clip_text(&reason, MAX_HOOK_FEEDBACK_CHARS),
+                });
             }
         }
-        Ok(None)
+        None
+    }
+
+    pub(super) async fn run_pre_tool_use_client_hook(
+        &self,
+        call: &ToolCallResponse,
+        tool_call_id: &acp::ToolCallId,
+        envelope: &HookEventEnvelope,
+    ) -> Result<Option<ToolLoop>, acp::Error> {
+        let Some(deny) = self.pre_tool_use_client_deny(envelope).await else {
+            return Ok(None);
+        };
+        let tool_name = if deny.tool_name.is_empty() {
+            call.function.name.as_str()
+        } else {
+            deny.tool_name.as_str()
+        };
+        Ok(Some(
+            self.deny_tool(
+                &call.id,
+                tool_call_id,
+                tool_name,
+                format!("client:{}", deny.callback_id),
+                deny.reason,
+            )
+            .await?,
+        ))
     }
 
     pub(super) async fn run_stop_client_hooks(

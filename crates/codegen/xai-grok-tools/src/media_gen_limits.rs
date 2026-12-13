@@ -64,6 +64,7 @@ pub fn max_calls_per_batch(kind: ToolKind, limits: &MediaGenBatchLimits) -> Opti
         | ToolKind::Monitor
         | ToolKind::GoalUpdate
         | ToolKind::Workflow
+        | ToolKind::CodeMode
         | ToolKind::Feedback
         | ToolKind::Other => None,
     }

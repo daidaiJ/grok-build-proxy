@@ -19,6 +19,9 @@ test-support = [
     "xai-grok-workspace/test-support",
 ]
 test-util = []
+# Code Mode session service + Monty runtime. Needs Rust 1.98 (Monty's MSRV),
+# so it stays off the default 1.94 build; the manual codemode CI job owns it.
+codemode-monty = ["dep:xai-grok-codemode", "xai-grok-codemode/codemode-monty"]
 # Local Computer Hub workspace_server (own/attach + crash-restart). Requires
 local-workspace = []
 # CI default set (preferred over cargo `default` for hermetic CI builds):
@@ -151,6 +154,7 @@ xai-grok-session-search = { workspace = true }
 xai-token-estimation = { workspace = true }
 xai-grok-sampling-types = { path = "../xai-grok-sampling-types" }
 xai-grok-tools = { path = "../xai-grok-tools" }
+xai-grok-codemode = { path = "../xai-grok-codemode", optional = true }
 xai-tty-utils = { workspace = true }
 xai-workflow = { path = "../xai-workflow" }
 xai-grok-workspace = { workspace = true }

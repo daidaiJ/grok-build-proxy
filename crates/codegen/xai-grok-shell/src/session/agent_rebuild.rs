@@ -57,6 +57,17 @@ use xai_grok_tools::notification::ToolNotificationHandle;
 use xai_grok_tools::types::SharedApiKeyProvider;
 use xai_grok_tools::types::compat::CompatConfig;
 use xai_grok_tools::types::memory_backend::MemoryBackend;
+
+/// Internal M3 opt-in: the Code Mode tool is advertised only when the runtime
+/// feature is compiled in and `GROK_CODEMODE` is truthy.
+#[cfg(feature = "codemode-monty")]
+fn codemode_enabled() -> bool {
+    matches!(
+        std::env::var("GROK_CODEMODE").ok().as_deref(),
+        Some("1" | "true" | "on" | "yes")
+    )
+}
+
 /// Shell-resolved per-tool `ToolConfig.params` JSON maps.
 /// The struct keeps the spawn functions to a single argument instead of adjacent identically-typed positional arguments a caller could transpose.
 #[derive(Debug, Clone, Default)]
@@ -305,6 +316,22 @@ impl AgentRebuildSpec {
         let is_cursor_template =
             crate::session::is_cursor_system_template(&definition.system_prompt);
         let mut definition = definition;
+        #[cfg(feature = "codemode-monty")]
+        if *prompt_audience != PromptAudience::Subagent
+            && codemode_enabled()
+            && !definition
+                .tool_config
+                .tools
+                .iter()
+                .any(|tool| tool.kind == Some(xai_grok_tools::types::tool::ToolKind::CodeMode))
+        {
+            definition
+                .tool_config
+                .tools
+                .push(xai_grok_tools::registry::types::ToolConfig::for_tool::<
+                    xai_grok_tools::implementations::grok_build::CodeModeTool,
+                >());
+        }
         if let Some(cfg_opts) = web_search_domains.clone() {
             definition
                 .tool_overrides

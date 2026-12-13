@@ -377,6 +377,15 @@ impl SessionActor {
         let mut new_prompt_context = new_agent.prompt_context().clone();
         new_prompt_context.normalize_for_persistence();
         self.abort_and_clear_prefire().await;
+        #[cfg(feature = "codemode-monty")]
+        let codemode_handle = {
+            let toolset = self.agent.borrow().tool_bridge().toolset();
+            toolset
+                .get_resource_cloned::<
+                    xai_grok_tools::implementations::grok_build::codemode::CodeModeHostHandle,
+                >()
+                .await
+        };
         *self.agent.borrow_mut() = new_agent;
         *self.active_agent_type.lock() = Some(new_agent_name.clone());
         self.emit_resolved_tool_overrides();
@@ -421,6 +430,10 @@ impl SessionActor {
                     ),
                 )
                 .await;
+            #[cfg(feature = "codemode-monty")]
+            if let Some(handle) = codemode_handle.clone() {
+                bridge.update_resource(handle).await;
+            }
             if !self.goal_runs_on_workflow_engine() {
                 bridge
                     .update_resource(

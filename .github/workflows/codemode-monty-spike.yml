@@ -61,6 +61,8 @@ jobs:
         run: cargo test --locked --release -p xai-grok-codemode --features codemode-monty
       - name: Run Monty smoke
         run: cargo run --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
+      - name: Shell Code Mode tests
+        run: cargo test --locked -p xai-grok-shell --features codemode-monty codemode
 
   windows:
     runs-on: windows-latest
@@ -97,3 +99,5 @@ jobs:
         run: cargo test --locked --release -p xai-grok-codemode --features codemode-monty
       - name: Run Monty smoke
         run: cargo run --locked --release -p xai-grok-codemode --features codemode-monty --example monty_smoke
+      - name: Shell Code Mode check
+        run: cargo check --locked -p xai-grok-shell --features codemode-monty

@@ -15574,6 +15574,7 @@ dependencies = [
  "xai-grok-auth",
  "xai-grok-bundle",
  "xai-grok-cloud-config",
+ "xai-grok-codemode",
  "xai-grok-compaction",
  "xai-grok-config",
  "xai-grok-config-types",

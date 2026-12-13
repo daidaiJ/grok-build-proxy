@@ -95,6 +95,7 @@ pub enum ToolKind {
     Monitor,
     GoalUpdate,
     Workflow,
+    CodeMode,
     Feedback,
     #[serde(other)]
     Other,

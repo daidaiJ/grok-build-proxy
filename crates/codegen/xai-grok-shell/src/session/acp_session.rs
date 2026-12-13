@@ -122,6 +122,11 @@ use active_agent_message_presentation::*;
 mod post_tool_use_delivery;
 #[path = "acp_session_impl/tool_calls.rs"]
 mod tool_calls;
+// LOCAL (Code Mode M3): session service + Monty runtime; needs Rust 1.98, so it
+// stays behind `codemode-monty` and the default 1.94 build never sees it.
+#[cfg(feature = "codemode-monty")]
+#[path = "codemode/mod.rs"]
+pub(crate) mod codemode;
 use post_tool_use_delivery::*;
 #[path = "acp_session_impl/image_strip.rs"]
 mod image_strip;

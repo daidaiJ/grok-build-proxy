@@ -16,6 +16,7 @@ use num_bigint::BigInt;
 use serde_json::Value;
 
 use crate::catalog::CatalogTool;
+use crate::names::{ALL_TOOLS_CONSTANT, HELP_FUNCTION};
 use crate::runtime::{CodeRuntime, HostCallBridge, elapsed_ms};
 use crate::types::{
     CallStatus, CodeError, CodeErrorKind, CodeRequest, CodeResult, HostCallError, ToolCallTrace,
@@ -64,13 +65,25 @@ impl MontyTool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MontyRuntime {
     tools: Vec<MontyTool>,
+    help_text: String,
+    all_tools: Value,
 }
 
 impl MontyRuntime {
     pub fn new(tools: impl IntoIterator<Item = MontyTool>) -> Self {
         Self {
             tools: tools.into_iter().collect(),
+            help_text: String::new(),
+            all_tools: Value::Array(Vec::new()),
         }
+    }
+
+    /// Install the generated `help()` text and the `ALL_TOOLS` list. The
+    /// session service renders both from the live catalog on every run.
+    pub fn with_help(mut self, help_text: impl Into<String>, all_tools: Value) -> Self {
+        self.help_text = help_text.into();
+        self.all_tools = all_tools;
+        self
     }
 
     fn tool_for_python_name(&self, python_name: &str) -> Option<&MontyTool> {
@@ -102,12 +115,15 @@ impl CodeRuntime for MontyRuntime {
         let mut tool_calls: Vec<ToolCallTrace> = Vec::new();
 
         // Monty fills namespace slots positionally, so input_names must be the
-        // same list, in the same order, as the function inputs passed to start.
-        let input_names: Vec<String> = self
+        // same list, in the same order, as the inputs passed to start. The
+        // generated helpers follow the tools so tool positions stay stable.
+        let mut input_names: Vec<String> = self
             .tools
             .iter()
             .map(|tool| tool.python_name.clone())
             .collect();
+        input_names.push(HELP_FUNCTION.to_string());
+        input_names.push(ALL_TOOLS_CONSTANT.to_string());
 
         let run = match MontyRun::new(
             request.code.clone(),
@@ -121,11 +137,13 @@ impl CodeRuntime for MontyRuntime {
             }
         };
 
-        let inputs: Vec<MontyObject> = self
+        let mut inputs: Vec<MontyObject> = self
             .tools
             .iter()
             .map(|tool| MontyObject::function(tool.python_name.clone(), None))
             .collect();
+        inputs.push(MontyObject::function(HELP_FUNCTION, None));
+        inputs.push(json_to_monty(&self.all_tools));
 
         let mut progress = match run.start(
             inputs,
@@ -170,6 +188,27 @@ impl CodeRuntime for MontyRuntime {
                     };
                 }
                 RunProgress::FunctionCall(call) => {
+                    if call.function_name == HELP_FUNCTION {
+                        let value = Value::String(self.help_text.clone());
+                        match call.resume(
+                            json_to_monty(&value),
+                            PrintWriter::collect_string(&mut output),
+                        ) {
+                            Ok(next) => {
+                                progress = next;
+                                continue;
+                            }
+                            Err(error) => {
+                                return failure(
+                                    error,
+                                    output,
+                                    tool_calls,
+                                    started,
+                                    CodeErrorKind::Script,
+                                );
+                            }
+                        }
+                    }
                     seq = seq.saturating_add(1);
                     if seq > request.limits.max_tool_calls {
                         let limit = request.limits.max_tool_calls;
@@ -482,7 +521,66 @@ fn monty_to_json(value: ObjectRef<'_>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::mock::RecordingBridge;
+    use crate::runtime::run_request;
+    use crate::types::{CodeLanguage, CodeLimits};
     use serde_json::json;
+
+    fn request(code: &str) -> CodeRequest {
+        CodeRequest {
+            code: code.to_string(),
+            language: CodeLanguage::Python,
+            limits: CodeLimits::default(),
+            parent_call_id: "call-1".to_string(),
+            turn_id: Some(1),
+            catalog_digest: "digest".to_string(),
+        }
+    }
+
+    #[test]
+    fn help_and_all_tools_are_available_alongside_tools() {
+        let mut runtime = MontyRuntime::new(vec![MontyTool::new(
+            "read_file",
+            "read_file",
+            ["target_file".to_string()],
+        )])
+        .with_help("HELP: read_file(target_file)", json!([{"name": "read_file"}]));
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("return [help(), ALL_TOOLS[0]['name']]"),
+            &mut bridge,
+        );
+
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(
+            result.value,
+            Some(json!(["HELP: read_file(target_file)", "read_file"]))
+        );
+        assert!(result.tool_calls.is_empty(), "help is not a tool call");
+    }
+
+    #[test]
+    fn tool_positions_stay_aligned_when_helpers_are_appended() {
+        let mut runtime = MontyRuntime::new(vec![
+            MontyTool::new("read_file", "read_file", ["target_file".to_string()]),
+            MontyTool::new("grep", "grep", ["pattern".to_string()]),
+        ])
+        .with_help("help", json!([]));
+        let mut bridge = RecordingBridge::new(vec![Ok(json!({"ok": 42}))]);
+        let result = run_request(
+            &mut runtime,
+            &request("return read_file(target_file='x')['ok']"),
+            &mut bridge,
+        );
+
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.value, Some(json!(42)));
+        assert_eq!(
+            bridge.calls().first().map(|call| call.name.as_str()),
+            Some("read_file")
+        );
+    }
 
     #[test]
     fn json_bridge_preserves_container_types() {

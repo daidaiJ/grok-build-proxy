@@ -72,6 +72,29 @@ pub(crate) fn build_session_runtime() -> std::io::Result<tokio::runtime::Runtime
     let mut builder = tokio::runtime::Builder::new_current_thread();
     xai_tty_utils::runtime::apply_blocking_pool(builder.enable_all()).build()
 }
+/// Registers the Code Mode host handle and starts its service loop on the
+/// session's local set. Feature-gated with the runtime it drives.
+#[cfg(feature = "codemode-monty")]
+async fn spawn_codemode_service(
+    session: &std::sync::Arc<SessionActor>,
+    tx: tokio::sync::mpsc::UnboundedSender<
+        xai_grok_tools::implementations::grok_build::codemode::CodeModeEnvelope,
+    >,
+    rx: tokio::sync::mpsc::UnboundedReceiver<
+        xai_grok_tools::implementations::grok_build::codemode::CodeModeEnvelope,
+    >,
+) {
+    session
+        .agent
+        .borrow()
+        .tool_bridge()
+        .update_resource(
+            xai_grok_tools::implementations::grok_build::codemode::CodeModeHostHandle(tx),
+        )
+        .await;
+    crate::session::acp_session::codemode::spawn(std::sync::Arc::downgrade(session), rx);
+}
+
 fn configured_memory_retrieval_mode(
     config: Option<&crate::config::MemoryConfig>,
 ) -> xai_grok_telemetry::events::MemoryRetrievalMode {
@@ -1739,6 +1762,10 @@ pub(crate) async fn spawn_session_actor(
     let (workflow_launch_tx, workflow_launch_rx) = tokio::sync::mpsc::unbounded_channel::<
         xai_grok_tools::implementations::grok_build::workflow::WorkflowLaunchEnvelope,
     >();
+    #[cfg(feature = "codemode-monty")]
+    let (codemode_tx, codemode_rx) = tokio::sync::mpsc::unbounded_channel::<
+        xai_grok_tools::implementations::grok_build::codemode::CodeModeEnvelope,
+    >();
     crate::session::workflow::request_service::spawn_request_service(
         workflow_launch_rx,
         crate::session::workflow::request_service::RequestServiceOptions {
@@ -2217,6 +2244,8 @@ pub(crate) async fn spawn_session_actor(
                 ),
             )
             .await;
+        #[cfg(feature = "codemode-monty")]
+        spawn_codemode_service(&session, codemode_tx, codemode_rx).await;
         if !background_workflows_enabled {
             session
                 .agent

@@ -14,21 +14,49 @@ use wait_interrupt::{
     wait_task_ids_from_args,
 };
 #[derive(Default)]
-struct PreToolUseGate {
-    hook_ask: Option<HookAsk>,
-    rewrite: Option<GateRewrite>,
-    additional_context: Vec<xai_grok_hooks::dispatcher::AdditionalContext>,
+pub(super) struct PreToolUseGate {
+    pub(super) hook_ask: Option<HookAsk>,
+    pub(super) rewrite: Option<GateRewrite>,
+    pub(super) additional_context: Vec<xai_grok_hooks::dispatcher::AdditionalContext>,
 }
-struct GateRewrite {
-    tool_input: ToolInput,
-    raw_arguments: String,
-    raw_input: serde_json::Value,
-    hook_name: String,
+pub(super) struct GateRewrite {
+    pub(super) tool_input: ToolInput,
+    pub(super) raw_arguments: String,
+    pub(super) raw_input: serde_json::Value,
+    pub(super) hook_name: String,
 }
-struct ValidatedRewrite {
-    rewritten: ToolInput,
-    updated_json: serde_json::Value,
-    hook_name: String,
+pub(super) struct ValidatedRewrite {
+    pub(super) rewritten: ToolInput,
+    pub(super) updated_json: serde_json::Value,
+    pub(super) hook_name: String,
+}
+/// Why the shared PreToolUse gate refused a call. The direct path turns this
+/// into its existing `ToolLoop` side effects; nested Code Mode turns it into
+/// an exception the script can see.
+pub(super) struct PreToolUseGateDeny {
+    pub(super) tool_name: String,
+    pub(super) hook_name: String,
+    pub(super) reason: String,
+    pub(super) cause: GateDenyCause,
+}
+pub(super) enum GateDenyCause {
+    Denied,
+    ClientDenied { callback_id: String },
+    UnusableRewrite(RewriteProblem),
+}
+
+/// A hook rewrite the session cannot apply. `reason` is what the model sees.
+fn rewrite_gate_deny(
+    tool_name: &str,
+    hook_name: &str,
+    problem: RewriteProblem,
+) -> PreToolUseGateDeny {
+    PreToolUseGateDeny {
+        tool_name: tool_name.to_string(),
+        hook_name: hook_name.to_string(),
+        reason: problem.to_string(),
+        cause: GateDenyCause::UnusableRewrite(problem),
+    }
 }
 /// Whether a tool name is an MCP `create_pull_request` (qualified `server__create_pull_request` or bare).
 fn is_mcp_create_pull_request(tool_name: &str) -> bool {
@@ -40,7 +68,7 @@ fn is_mcp_create_pull_request(tool_name: &str) -> bool {
 /// An MCP tool that returned an error result routes to `PostToolUseFailure`
 /// instead of `PostToolUse`. Built-in logical errors (a non-zero
 /// `run_terminal_command` exit, a file-not-found) stay on `PostToolUse`.
-fn is_mcp_error_result(output: &ToolsToolOutput) -> bool {
+pub(super) fn is_mcp_error_result(output: &ToolsToolOutput) -> bool {
     matches!(output, ToolsToolOutput::MCP(_)) && output.is_error()
 }
 /// Maps a typed tool result onto the fixed span/log outcome set (`success` / `error` / `unconfirmed`).
@@ -165,7 +193,7 @@ pub(super) enum PlanEditGate {
 /// Compat-toolset `Delete` is not on the markdown carve-out: it maps to `AccessKind::Edit` and is plan-file-only (same as grok edits).
 /// `apply_patch` is `AccessKind::Tool` (its files are named inside the patch text) and is always rejected: it could touch anything.
 /// `enter_plan_mode` / `exit_plan_mode` map to `AccessKind::Read` and are likewise never gated.
-fn access_kind_for_resolved_tool(tool_name: &str, tool_input: &ToolInput) -> AccessKind {
+pub(super) fn access_kind_for_resolved_tool(tool_name: &str, tool_input: &ToolInput) -> AccessKind {
     if tool_name == xai_grok_tools::implementations::grok_build::SEND_FEEDBACK_TOOL_NAME {
         return match tool_input {
             ToolInput::SendFeedback(_) | ToolInput::Dynamic(_) => {
@@ -281,7 +309,7 @@ fn revise_plan_message(feedback: &str) -> String {
 /// Genuine user cancellations can't occur on this path (there is no user behind a headless
 /// permission request), and execution-environment failures never reach a permission decision.
 /// Extracted as a pure function for unit testing.
-fn resolve_unattended_denial(decision: Decision, continue_mode: bool) -> Decision {
+pub(super) fn resolve_unattended_denial(decision: Decision, continue_mode: bool) -> Decision {
     match decision {
         Decision::Cancelled if continue_mode => Decision::PolicyDeny(
             "no approval channel available (unattended `continue` denial mode)".to_string(),
@@ -1321,15 +1349,20 @@ impl SessionActor {
         }
         Ok(())
     }
-    async fn apply_pre_tool_use_gate(
+    /// Runs the shared PreToolUse decision (config hooks, input rewrite, client hooks)
+    /// without turning a refusal into a `ToolLoop` side effect.
+    ///
+    /// The direct dispatch path wraps this in [`Self::apply_pre_tool_use_gate`] to keep
+    /// its `deny_tool` / `block_unusable_rewrite` behavior; nested Code Mode calls map
+    /// the returned deny into an error the script sees.
+    pub(super) async fn run_pre_tool_use_gate(
         &self,
         call: &crate::sampling::types::ToolCallResponse,
-        tool_call_id: &acp::ToolCallId,
         resolved_tool_name: &str,
         dispatch_target_name: &Option<String>,
         raw_input: &serde_json::Value,
         mcp_preparation: &mcp_file_input::McpFilePreparation,
-    ) -> Result<Result<PreToolUseGate, ToolLoop>, acp::Error> {
+    ) -> Result<Result<PreToolUseGate, PreToolUseGateDeny>, acp::Error> {
         let mut envelope = self.make_pre_tool_use_envelope(resolved_tool_name, &call.id, raw_input);
         let mut gate = PreToolUseGate::default();
         let hook_registry_snapshot = self.hook_registry.borrow().clone();
@@ -1347,15 +1380,12 @@ impl SessionActor {
             .await;
             match pre_result.decision {
                 HookDecision::Deny { reason, hook_name } => {
-                    return Ok(Err(self
-                        .deny_tool(
-                            &call.id,
-                            tool_call_id,
-                            resolved_tool_name,
-                            hook_name,
-                            reason,
-                        )
-                        .await?));
+                    return Ok(Err(PreToolUseGateDeny {
+                        tool_name: resolved_tool_name.to_string(),
+                        hook_name,
+                        reason,
+                        cause: GateDenyCause::Denied,
+                    }));
                 }
                 HookDecision::Ask { reason, hook_name } => {
                     gate.hook_ask = Some(HookAsk { hook_name, reason });
@@ -1372,9 +1402,8 @@ impl SessionActor {
             gate.additional_context = pre_result.additional_context;
             if let Some(rewrite) = pre_result.updated_input {
                 let validated = match self
-                    .validate_hook_rewrite(
+                    .validate_hook_rewrite_input(
                         call,
-                        tool_call_id,
                         resolved_tool_name,
                         dispatch_target_name,
                         rewrite,
@@ -1383,7 +1412,7 @@ impl SessionActor {
                     .await?
                 {
                     Ok(validated) => validated,
-                    Err(blocked) => return Ok(Err(blocked)),
+                    Err(deny) => return Ok(Err(deny)),
                 };
                 envelope = self.make_pre_tool_use_envelope(
                     resolved_tool_name,
@@ -1398,23 +1427,88 @@ impl SessionActor {
                 });
             }
         }
-        if let Some(denied) = self
-            .run_pre_tool_use_client_hook(call, tool_call_id, &envelope)
-            .await?
-        {
-            return Ok(Err(denied));
+        if let Some(deny) = self.pre_tool_use_client_deny(&envelope).await {
+            return Ok(Err(PreToolUseGateDeny {
+                tool_name: resolved_tool_name.to_string(),
+                hook_name: format!("client:{}", deny.callback_id),
+                reason: deny.reason,
+                cause: GateDenyCause::ClientDenied {
+                    callback_id: deny.callback_id,
+                },
+            }));
         }
         Ok(Ok(gate))
     }
-    async fn validate_hook_rewrite(
+
+    /// Direct dispatch path: run the shared gate and translate a refusal into the
+    /// matching `ToolLoop` (denial message, annotation, hook-denied stop).
+    async fn apply_pre_tool_use_gate(
         &self,
         call: &crate::sampling::types::ToolCallResponse,
         tool_call_id: &acp::ToolCallId,
         resolved_tool_name: &str,
         dispatch_target_name: &Option<String>,
+        raw_input: &serde_json::Value,
+        mcp_preparation: &mcp_file_input::McpFilePreparation,
+    ) -> Result<Result<PreToolUseGate, ToolLoop>, acp::Error> {
+        match self
+            .run_pre_tool_use_gate(
+                call,
+                resolved_tool_name,
+                dispatch_target_name,
+                raw_input,
+                mcp_preparation,
+            )
+            .await?
+        {
+            Ok(gate) => Ok(Ok(gate)),
+            Err(deny) => {
+                let blocked = match deny.cause {
+                    GateDenyCause::Denied => {
+                        self.deny_tool(
+                            &call.id,
+                            tool_call_id,
+                            &deny.tool_name,
+                            deny.hook_name,
+                            deny.reason,
+                        )
+                        .await?
+                    }
+                    GateDenyCause::ClientDenied { callback_id } => {
+                        self.deny_tool(
+                            &call.id,
+                            tool_call_id,
+                            &deny.tool_name,
+                            format!("client:{callback_id}"),
+                            deny.reason,
+                        )
+                        .await?
+                    }
+                    GateDenyCause::UnusableRewrite(problem) => {
+                        self.block_unusable_rewrite(
+                            &call.id,
+                            tool_call_id,
+                            &deny.tool_name,
+                            deny.hook_name,
+                            problem,
+                        )
+                        .await?
+                    }
+                };
+                Ok(Err(blocked))
+            }
+        }
+    }
+
+    /// Validates a hook `updatedInput` rewrite without recording a denied call.
+    async fn validate_hook_rewrite_input(
+        &self,
+        call: &crate::sampling::types::ToolCallResponse,
+        resolved_tool_name: &str,
+        dispatch_target_name: &Option<String>,
         rewrite: xai_grok_hooks::dispatcher::InputRewrite,
         mcp_preparation: &mcp_file_input::McpFilePreparation,
-    ) -> Result<Result<ValidatedRewrite, ToolLoop>, acp::Error> {
+    ) -> Result<Result<ValidatedRewrite, PreToolUseGateDeny>, acp::Error> {
         let updated_json = serde_json::Value::Object(rewrite.input);
         let rewritten = match self
             .tool_bridge_handle()
@@ -1424,40 +1518,28 @@ impl SessionActor {
             Ok(input) => input,
             Err(err) => {
                 let schema_error = xai_grok_hooks::event::clip_reason(&err.to_string());
-                return Ok(Err(self
-                    .block_unusable_rewrite(
-                        &call.id,
-                        tool_call_id,
-                        resolved_tool_name,
-                        rewrite.hook_name,
-                        RewriteProblem::FailsSchema(schema_error),
-                    )
-                    .await?));
+                return Ok(Err(rewrite_gate_deny(
+                    resolved_tool_name,
+                    &rewrite.hook_name,
+                    RewriteProblem::FailsSchema(schema_error),
+                )));
             }
         };
         if rewritten.dispatch_target_name() != *dispatch_target_name
             || matches!(&rewritten, ToolInput::UseTool(input) if input.source_path().is_some())
         {
-            return Ok(Err(self
-                .block_unusable_rewrite(
-                    &call.id,
-                    tool_call_id,
-                    resolved_tool_name,
-                    rewrite.hook_name,
-                    RewriteProblem::RetargetsCall,
-                )
-                .await?));
+            return Ok(Err(rewrite_gate_deny(
+                resolved_tool_name,
+                &rewrite.hook_name,
+                RewriteProblem::RetargetsCall,
+            )));
         }
         if let Err(error) = mcp_preparation.validate_rewrite(&rewritten) {
-            return Ok(Err(self
-                .block_unusable_rewrite(
-                    &call.id,
-                    tool_call_id,
-                    resolved_tool_name,
-                    rewrite.hook_name,
-                    RewriteProblem::FailsSchema(error),
-                )
-                .await?));
+            return Ok(Err(rewrite_gate_deny(
+                resolved_tool_name,
+                &rewrite.hook_name,
+                RewriteProblem::FailsSchema(error),
+            )));
         }
         Ok(Ok(ValidatedRewrite {
             rewritten,
@@ -2533,6 +2615,17 @@ impl SessionActor {
             {
                 (
                     "Feedback drafted".to_string(),
+                    acp::ToolKind::Other,
+                    vec![],
+                    vec![],
+                )
+            }
+            ToolInput::Dynamic(_)
+                if wire_name
+                    == xai_grok_tools::implementations::grok_build::CODEMODE_TOOL_NAME =>
+            {
+                (
+                    "Run Code Mode script".to_string(),
                     acp::ToolKind::Other,
                     vec![],
                     vec![],

@@ -69,6 +69,7 @@ impl ToolKind {
             ToolKind::Monitor => "Monitor",
             ToolKind::GoalUpdate => "Update Goal",
             ToolKind::Workflow => "Workflow",
+            ToolKind::CodeMode => "Code Mode",
             ToolKind::Feedback => "Feedback",
             ToolKind::Other => "Tool",
         }
@@ -113,6 +114,7 @@ impl ToolKind {
             | ToolKind::Monitor
             | ToolKind::GoalUpdate
             | ToolKind::Workflow
+            | ToolKind::CodeMode
             | ToolKind::Feedback
             | ToolKind::Other => false,
         }
@@ -133,6 +135,7 @@ pub const WRITING_TOOL_WIRE_NAMES: &[(&str, ToolKind)] = &[
     ("todo_write", ToolKind::Plan),
     ("todowrite", ToolKind::Plan),
     ("workflow", ToolKind::Workflow),
+    ("codemode", ToolKind::CodeMode),
     ("send_feedback", ToolKind::Feedback),
     ("image_gen", ToolKind::ImageGen),
     ("image_edit", ToolKind::ImageGen),
