@@ -3487,3 +3487,47 @@ fn fit_counts_encrypted_reasoning_against_budget() {
         "recent turn must survive"
     );
 }
+
+#[test]
+fn cap_compaction_summary_leaves_within_budget_untouched() {
+    let raw = "<summary>\n1. Primary Request: fix it\n9. Pointers: segment_001.md\n</summary>";
+    let (bounded, capped) = cap_compaction_summary(raw, MAX_COMPACTION_SUMMARY_CHARS);
+    assert!(!capped);
+    assert_eq!(bounded, format_compact_summary(raw));
+    assert!(bounded.contains("1. Primary Request"));
+}
+
+#[test]
+fn cap_compaction_summary_keeps_head_and_tail_and_counts_elision() {
+    let head = "1. Primary Request: keep the API stable";
+    let middle = "x".repeat(40_000);
+    let tail = "9. Pointers: segment_001.md";
+    let raw = format!("<summary>\n{head}\n{middle}\n{tail}\n</summary>");
+    let (bounded, capped) = cap_compaction_summary(&raw, 1_000);
+    assert!(capped);
+    assert!(bounded.contains(head), "head must survive: {bounded}");
+    assert!(bounded.contains(tail), "tail must survive: {bounded}");
+    assert!(bounded.contains("characters of older handoff detail elided"));
+    assert!(bounded.chars().count() <= 1_000 + 200);
+}
+
+#[test]
+fn cap_compaction_summary_is_char_safe_on_multibyte_text() {
+    let raw = format!(
+        "<summary>\n目标：压缩上下文\n{}\n下一步：跑 CI\n</summary>",
+        "汉".repeat(2_000)
+    );
+    let (bounded, capped) = cap_compaction_summary(&raw, 300);
+    assert!(capped);
+    assert!(bounded.contains("目标：压缩上下文"));
+    assert!(bounded.contains("下一步：跑 CI"));
+    assert!(bounded.chars().count() <= 300 + 200);
+}
+
+#[test]
+fn cap_compaction_summary_zero_budget_disables_the_cap() {
+    let raw = "<summary>short</summary>";
+    let (bounded, capped) = cap_compaction_summary(raw, 0);
+    assert!(!capped);
+    assert_eq!(bounded, "Summary:\nshort");
+}

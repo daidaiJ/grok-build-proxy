@@ -949,6 +949,9 @@ impl SessionActor {
             compaction_tokens_before = tracing::field::Empty,
             compaction_tokens_after = tracing::field::Empty,
             compaction_summary_chars = tracing::field::Empty,
+            compaction_summary_raw_chars = tracing::field::Empty,
+            compaction_summary_capped = tracing::field::Empty,
+            compaction_handoff_written = tracing::field::Empty,
             compaction_degenerate_rejections = tracing::field::Empty,
             compaction_input_overflow_rejections = tracing::field::Empty,
             compaction_deterministic_rejections = tracing::field::Empty,
@@ -1437,7 +1440,17 @@ impl SessionActor {
                 compaction_started.elapsed().as_millis() as u64,
             );
         }
-        let generate_session_compact = compact_output.content.clone();
+        // LOCAL(compaction-handoff): repeated full-replace passes used to grow
+        // the replacement summary without bound (a prior summary was treated as
+        // authoritative and carried forward). Bound the handoff here, after both
+        // single-pass and two-pass sampling, while keeping the raw output for the
+        // segment/artifact stores.
+        let (generate_session_compact, summary_capped) =
+            xai_chat_state::compaction_utils::cap_compaction_summary(
+                &compact_output.content,
+                xai_chat_state::compaction_utils::MAX_COMPACTION_SUMMARY_CHARS,
+            );
+        let summary_raw_chars = compact_output.content.chars().count();
         let user_message_prefix = self.build_user_message_prefix().await;
         let conversation = self.chat_state_handle.get_conversation().await;
         let (discovered_agents_md, all_skills_for_compaction, _edited_paths, mut state_context) =
@@ -1944,20 +1957,56 @@ impl SessionActor {
                 .is_some(),
             "compaction: last-turn image context"
         );
-        let transcript_hint = self.transcript_hint();
         let summary_count = self
             .compaction
             .count
             .load(std::sync::atomic::Ordering::Relaxed);
+        // LOCAL(compaction-handoff): the compacted context keeps only the
+        // bounded handoff card. Full pre-compaction history goes to the
+        // workspace's .handoff/auto-compaction/<session>.jsonl log, which the
+        // card points at; a write failure degrades to the session transcript.
+        let handoff_path = if crate::session::helpers::compaction_handoff::enabled() {
+            match crate::session::helpers::compaction_handoff::write_record(
+                std::path::Path::new(&self.session_info.cwd),
+                self.session_info.id.0.as_ref(),
+                summary_count,
+                trigger_str,
+                &conversation,
+            )
+            .await
+            {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    tracing::warn!(
+                        session_id = %self.session_info.id.0,
+                        %error,
+                        "compaction: automatic .handoff record failed; falling back to the session transcript"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let transcript_hint = {
+            let base = self.transcript_hint();
+            let handoff = handoff_path.as_ref().map(|path| {
+                crate::session::helpers::compaction_handoff::pointer_note(
+                    std::path::Path::new(&self.session_info.cwd),
+                    path,
+                )
+            });
+            match (base, handoff) {
+                (Some(base), Some(handoff)) => Some(format!("{base}{handoff}")),
+                (None, Some(handoff)) => Some(handoff),
+                (base, None) => base,
+            }
+        };
         // LOCAL(token-economy P1): carry the original goal and verbatim user
         // messages across compactions outside the LLM summary. Existing fields
         // are append-only; `original_goal` is captured once. `[compaction]
         // relay_anchor = false` restores the legacy summary-only history.
-        let relay_anchor_enabled = self
-            .agent
-            .borrow()
-            .compaction_policy()
-            .relay_anchor_enabled;
+        let relay_anchor_enabled = self.agent.borrow().compaction_policy().relay_anchor_enabled;
         let relay_anchor = if relay_anchor_enabled {
             let previous_relay_anchor =
                 xai_chat_state::compaction_relay::parse_relay_anchor(&conversation);
@@ -1967,8 +2016,7 @@ impl SessionActor {
                 summary_count,
                 self.goal_objective_for_compaction().as_deref(),
             );
-            let relay_chars =
-                xai_chat_state::compaction_relay::render_relay_anchor(&anchor).len();
+            let relay_chars = xai_chat_state::compaction_relay::render_relay_anchor(&anchor).len();
             // Observed payoff: messages the summary did not carry verbatim.
             // A consistently zero count means the anchor is redundant on this
             // model; a non-zero count is the long-horizon case it protects.
@@ -2079,9 +2127,8 @@ impl SessionActor {
         if cancel.is_cancelled() {
             return self.emit_compact_cancelled(auto_trigger).await;
         }
-        let segments_queued = u32::from(
-            self.persist_compaction_segment(&segment_messages, &generate_session_compact),
-        );
+        let segments_queued =
+            u32::from(self.persist_compaction_segment(&segment_messages, &compact_output.content));
         self.chat_state_handle
             .record_compaction_at(prompt_index_at_compaction);
         // LOCAL(token-economy P1): keep the anchor in the checkpoint so a
@@ -2214,8 +2261,11 @@ impl SessionActor {
             span.record("compaction_tokens_after", tokens_after as i64);
             span.record(
                 "compaction_summary_chars",
-                compact_output.content.chars().count() as i64,
+                generate_session_compact.chars().count() as i64,
             );
+            span.record("compaction_summary_raw_chars", summary_raw_chars as i64);
+            span.record("compaction_summary_capped", summary_capped);
+            span.record("compaction_handoff_written", handoff_path.is_some());
             span.record("compaction_attempts", telemetry.attempts as i64);
             span.record(
                 "compaction_degenerate_rejections",
@@ -2262,7 +2312,10 @@ impl SessionActor {
                 "tokens_after": tokens_after,
                 "freed_tokens": tokens_before.saturating_sub(tokens_after),
                 "model_id": &model_id,
-                "summary_chars": compact_output.content.chars().count(),
+                "summary_chars": generate_session_compact.chars().count(),
+                "summary_raw_chars": summary_raw_chars,
+                "summary_capped": summary_capped,
+                "handoff_path": handoff_path.as_ref().map(|path| path.display().to_string()),
                 "two_pass_used": two_pass_used,
                 "segments_queued": segments_queued,
                 "degenerate_retries": telemetry.degenerate_rejections,

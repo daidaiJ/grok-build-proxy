@@ -90,7 +90,7 @@ mod tests {
         let p = build_summary_prompt(Some("focus on auth"));
         assert!(p.contains("**User-provided context for this compaction:**\nfocus on auth"));
         assert!(p.contains("1. Primary Request and Intent"));
-        assert!(p.contains("9. Optional Next Step"));
+        assert!(p.contains("9. Pointers and Recovery"));
     }
 
     #[test]
@@ -98,32 +98,48 @@ mod tests {
         let p = build_summary_prompt(None);
         assert!(!p.contains("**User-provided context for this compaction:**"));
         assert!(p.contains("6. All User Messages"));
-        // Current prompt: no separate analysis block, concise framing.
+        // Current prompt: no separate analysis block, bounded handoff framing.
         assert!(p.contains("do NOT emit a separate analysis block"));
-        assert!(p.contains("faithful, concise summary"));
+        assert!(p.contains("bounded handoff card"));
     }
 
-    /// Handoff-document semantics (ported from kimi-code's compaction-instruction
-    /// intent): language-following, command/result fidelity, and a decided vs.
-    /// undecided split are explicit requirements of the prompt.
+    /// Handoff semantics: language-following, a key-step spine, a decided vs.
+    /// open split, an explicit forward-looking TODO, and a hard size ceiling
+    /// so repeated compaction cannot accumulate without bound.
     #[test]
-    fn summary_prompt_requires_handoff_document_properties() {
+    fn summary_prompt_requires_handoff_card_properties() {
         let p = build_summary_prompt(None);
         assert!(
             p.contains("same language the conversation has been conducted in"),
             "summary must follow the conversation's language"
         );
         assert!(
-            p.contains("already decided or settled from what is still open or undecided"),
-            "summary must separate decided from undecided"
+            p.contains("settled design decisions"),
+            "summary must carry the settled background spec"
         );
         assert!(
-            p.contains("commands run in the recent turns together with their key results"),
-            "summary must preserve recent commands and their results"
+            p.contains("key steps that changed direction"),
+            "summary must keep a key-step spine"
         );
         assert!(
-            p.contains("handoff document"),
-            "summary is framed as a handoff document"
+            p.contains("command/commit/CI id that proves it"),
+            "key steps must preserve evidence"
+        );
+        assert!(
+            p.contains("The single immediate next action"),
+            "summary must state the next action explicitly"
+        );
+        assert!(
+            p.contains("bounded handoff card"),
+            "summary is framed as a handoff card"
+        );
+        assert!(
+            p.contains("Never exceed 12,000 characters"),
+            "summary must carry the hard size ceiling"
+        );
+        assert!(
+            p.contains("it does not extend it"),
+            "summary must replace rather than extend the prior summary"
         );
     }
 

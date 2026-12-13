@@ -842,6 +842,52 @@ const MIN_SUMMARY_SEED_CHARS: usize = 500;
 pub fn is_degenerate_summary(raw_summary: &str) -> bool {
     format_compact_summary(raw_summary).chars().count() < MIN_SUMMARY_SEED_CHARS
 }
+/// Hard ceiling (in `char`s) for one compaction handoff.
+///
+/// Repeated compaction must not grow the replacement context without bound:
+/// a prior summary is rewritten, not extended. 12k chars is roughly 3k tokens:
+/// enough for the goal, the key-step spine, the current state, and the next
+/// action, while leaving the model to reconstruct detail from the workspace,
+/// memory, and the full `.handoff` record.
+pub const MAX_COMPACTION_SUMMARY_CHARS: usize = 12_000;
+/// Bound a compaction summary to a hard handoff budget.
+///
+/// Cleans the raw model output first (tags/scratchpad/control-token defusing),
+/// then, when the cleaned handoff exceeds `max_chars`, keeps the head (goal +
+/// current state) and the tail (current work + next step) around an explicit
+/// elision marker. The full transcript is persisted separately, so the marker
+/// tells the successor where to recover omitted detail.
+///
+/// Returns `(bounded_summary, was_capped)`. `max_chars == 0` disables the cap.
+pub fn cap_compaction_summary(raw_summary: &str, max_chars: usize) -> (String, bool) {
+    let cleaned = format_compact_summary(raw_summary);
+    let total = cleaned.chars().count();
+    if max_chars == 0 || total <= max_chars {
+        return (cleaned, false);
+    }
+
+    let marker = |elided: usize| {
+        format!(
+            "\n\n[... {elided} characters of older handoff detail elided at the compaction budget; \
+             use the handoff record or session transcript for omitted detail ...]\n\n"
+        )
+    };
+    // The marker's length depends only on the digit count of the elided total;
+    // reserve it with the worst-case `total` width so the result is a real cap.
+    let marker_chars = marker(total).chars().count();
+    let budget = max_chars.saturating_sub(marker_chars);
+    if budget < 2 {
+        return (marker(total).trim().to_string(), true);
+    }
+    // Keep slightly more of the tail: Current Work and the next step are the
+    // sections a successor needs first.
+    let head = budget * 2 / 5;
+    let tail = budget - head;
+    let head_str: String = cleaned.chars().take(head).collect();
+    let tail_str: String = cleaned.chars().skip(total - tail).collect();
+    let elided = total - head - tail;
+    (format!("{head_str}{}{tail_str}", marker(elided)), true)
+}
 /// Cap (in `char`s) for the rejected-summary text captured on
 /// [`CompactionAttempt::summary`].
 pub const MAX_CAPTURED_SUMMARY_CHARS: usize = 8_192;

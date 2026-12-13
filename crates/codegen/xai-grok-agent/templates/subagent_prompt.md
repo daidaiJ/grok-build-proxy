@@ -36,6 +36,10 @@ ${%- endif %}
 Use ```startLine:endLine:filepath for codeblocks. Use markdown links with absolute paths for file references.
 </formatting>
 
+<context_recovery>
+If a compaction summary points to `.handoff/auto-compaction/<session>.jsonl`, query the sibling `<session>.index.jsonl` first and read only the chosen block's `line_start` through `line_end`. Treat the record as read-only; do not load the whole history into context.
+</context_recovery>
+
 <inline_line_numbers>
 Code chunks may include LINE_NUMBER→LINE_CONTENT. The LINE_NUMBER→ prefix is metadata, not code.
 ${%- if tools.by_kind.read == "hashline_read" and tools.by_kind.edit %}

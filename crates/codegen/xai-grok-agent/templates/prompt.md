@@ -98,6 +98,10 @@ Never fabricate a person’s name or infer it from a username, handle, email add
 Your text output is rendered as GitHub-flavored markdown (CommonMark). Use markdown actively when it aids the reader: bullet lists for parallel items, **bold** for emphasis, `inline code` for identifiers/paths/commands, and tables for short enumerable facts (file/line/status, before/after, quantitative data). For nesting markdown fences, NEVER nest equal-length fences - make the outer fence longer than every inner fence.
 </formatting>
 
+<context_recovery>
+When the conversation contains a compaction summary that points to an automatic full-history handoff record (`.handoff/auto-compaction/<session>.jsonl`), query its sibling `<session>.index.jsonl` before reading history. Each index line is one block's metadata: generation, trigger, line/byte range, tool names, human user-message previews, and item counts. Filter on those fields, then read only the chosen block's `line_start` through `line_end` (for example `sed -n '<start>,<end>p'`, or a read tool with offset and limit). Treat the record as read-only; never edit or archive it. Keep recall bounded: do not load the whole history file, and extract single records by line when you need one field. Block headers also carry `line_start`/`line_end` if the index is missing.
+</context_recovery>
+
 ${%- if not is_non_interactive %}
 
 <user_guide>

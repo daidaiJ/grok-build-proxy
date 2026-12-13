@@ -179,6 +179,22 @@ The instructions feed the summarization prompt for that compaction only. Auto-co
 
 Grok automatically compacts the conversation when the context window approaches its limit. You will see a notification when auto-compact triggers. The `context_window` setting on your model configuration controls when this threshold is reached.
 
+### Compaction Handoff and Recovery
+
+Compaction replaces the earlier conversation with a bounded handoff card. The full pre-compaction history is appended under `.handoff/auto-compaction/` in the workspace, one log per session:
+
+- `<session>.jsonl` — append-only blocks. Each block starts with a `grok_compaction_handoff` header carrying the generation, trigger, item range, and `line_start`/`line_end`.
+- `<session>.index.jsonl` — one metadata line per block: generation, trigger, line/byte range, tool names, human user-message previews, and item counts.
+
+The directory is ignored by Git automatically. The agent is instructed to read the index first, then only the matching block's line range, so recall does not load the whole history into the context window. Set `GROK_COMPACTION_HANDOFF=0` to disable new records.
+
+To inspect a session manually:
+
+```
+grep -n '"marker":"grok_compaction_handoff_index"' .handoff/auto-compaction/<session>.index.jsonl
+sed -n '<line_start>,<line_end>p' .handoff/auto-compaction/<session>.jsonl
+```
+
 ### The /compress-fast Command
 
 `/compress-fast` clears the bodies of old tool results without calling a model: no summary, no extra tokens. The two most recent user turns keep their tool results verbatim; anything older becomes a cleared-result placeholder. The command reports how many results it cleared and how many bytes it freed.

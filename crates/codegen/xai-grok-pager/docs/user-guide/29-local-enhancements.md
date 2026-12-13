@@ -15,6 +15,7 @@ This build of Grok carries a set of local enhancements on top of upstream: an eg
 | A third-party model returns 400/5xx, garbled streaming, or "decode response body" failures | `~/.grok/dump/` evidence (see [API failure dumps](#api-failure-dumps)) |
 | User wants hover / go-to-definition / find-references from language servers, or asks why the `lsp` tool is (not) active | `/lsp` + builtin detection (see [LSP](#lsp-language-servers)) |
 | Long tool output (build logs, grep, diffs) inflates context or trips auto-compact | `[tool_output_compression]` (see [Tool-output compression](#tool-output-compression)) |
+| Compaction frees less space each time, or the agent needs exact earlier code/output | bounded handoff card + `.handoff` index (see [Compaction handoff](#compaction-handoff)) |
 | A BYOK model repeats the same tool calls or chants the same text/thinking | `/loop-detect` + `[features] loop_detect_abort` (see [Loop detect](#loop-detect)) |
 
 ---
@@ -271,6 +272,23 @@ ttl_secs = 3600
 **When to configure it:** long sessions whose context is dominated by cargo/npm/pytest logs, huge JSON tool payloads, or grep dumps. Leave it off (the default) if you have not opted in.
 
 **Roadmap.** The current transforms are quota-based (keep head/tail, drop the middle) and therefore lossy once past the protected fields. The planned revision stacks a lossless layer first — exact-duplicate collapsing (`x N` markers), repeated-line folding, and full grep hit retention, each reversible and self-checked against the original at runtime — and bounds the lossy fallback to a configurable fraction of the original size. Any truncation will always leave a `<<ccr:HASH>>` marker with a working `expand_output` retrieval path.
+
+---
+
+## Compaction handoff
+
+**What it does.** Replaces the unbounded "summary of a summary" with a bounded handoff card (hard cap 12,000 characters) and appends the full pre-compaction history to `.handoff/auto-compaction/<session>.jsonl` in the workspace. A sibling `<session>.index.jsonl` stores one metadata line per block: generation, trigger, `line_start`/`line_end`, byte range, tool names, human user-message previews, and item counts. The built-in agent prompt tells the model to read the index first and then only the chosen block's line range, so recall stays small. The directory auto-creates a `.gitignore` with `*`.
+
+```bash
+# List blocks without reading the history
+grep -n '"marker":"grok_compaction_handoff_index"' .handoff/auto-compaction/<session>.index.jsonl
+# Read only the block you chose
+sed -n '<line_start>,<line_end>p' .handoff/auto-compaction/<session>.jsonl
+```
+
+Set `GROK_COMPACTION_HANDOFF=0` to disable new automatic records. Existing records stay readable; compaction itself still works.
+
+**When to use it:** keep it on for long sessions. The index is the cheap path for recovering exact commands, code, or decisions after compaction; reading the full JSONL defeats the purpose.
 
 ---
 
