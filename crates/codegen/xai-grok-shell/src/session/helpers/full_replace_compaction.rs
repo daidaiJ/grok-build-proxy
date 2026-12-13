@@ -152,6 +152,9 @@ impl CompactionSampler for ShellCompactionSampler {
     ) -> Result<LlmCompactionOutput, CompactionSampleError> {
         // Append the harness-selected summarization prompt as the final user message (compat short vs structured grok-build)
         // The shared engine's `_prompt` is ignored (see the struct doc)
+        // Keep the summarizer input byte-identical to the main prefix: trimming
+        // old tool results would invalidate the provider's prefix cache, and a
+        // cache hit costs less than a smaller uncached input for this one-off call.
         let chat_history = build_compaction_chat_history(
             turns.to_vec(),
             self.user_context.as_deref(),

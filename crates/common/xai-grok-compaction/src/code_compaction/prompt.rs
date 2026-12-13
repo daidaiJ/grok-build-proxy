@@ -134,8 +134,8 @@ mod tests {
             "summary is framed as a handoff card"
         );
         assert!(
-            p.contains("Never exceed 12,000 characters"),
-            "summary must carry the hard size ceiling"
+            p.contains("model-window-scaled hard cap"),
+            "summary must carry the model-window-scaled hard cap"
         );
         assert!(
             p.contains("it does not extend it"),

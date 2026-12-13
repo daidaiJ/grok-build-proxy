@@ -38,9 +38,10 @@ token 越来越少，最后进入“压完仍接近阈值”的空转。
   commit/CI/命令证据）、当前状态、活跃文件、待办与下一步、恢复指针。
 - **旧摘要只作被覆盖的草稿**：明确“rewrite, not extend”；旧摘要长度是上限而非目标；
   已完成、过时、可从工作区/记忆/记录恢复的细节一律丢弃。
-- **强制预算**：提示词目标 4,000–8,000 字符，硬上限 12,000 字符；代码侧
-  `cap_compaction_summary` 仍然兜底，保留头（目标/状态）与尾（当前工作/下一步），
-  中段用省略标记 + 恢复指针替代。
+- **强制预算**：提示词目标 4,000–8,000 字符；代码侧采用 zcode 式输出预留：
+  `max(21k, 窗口×8%)` tokens，且不超过模型 max output（缺省 32k），
+  按 4 bytes/token 换算成字节帽。`cap_compaction_summary` 仍然保留头（目标/状态）
+  与尾（当前工作/下一步），中段用省略标记 + 恢复指针替代。旧摘要长度是上限而非目标。
 - **全量历史外置**：每次压缩把上一代摘要之后的新增会话项追加写入
   `<workspace>/.handoff/auto-compaction/<session>.jsonl`；每个块有稳定 marker 头
   （`grok_compaction_handoff`）、代次与绝对索引。多个块拼接即全量历史，避免每轮
@@ -59,17 +60,31 @@ token 越来越少，最后进入“压完仍接近阈值”的空转。
 - **提示词单一来源**：shell 的 `detailed_compaction_prompt` 改为调用
   `xai-grok-compaction::build_summary_prompt`，不再维护第二份内联模板。
 
+## 输入裁剪与缓存：评估结论（不做裁剪）
+
+- 压缩请求已对齐主回合的 tools / hosted tools / reasoning effort / 会话 id；
+  Responses 映射还会显式带上同一个 `prompt_cache_key`，目标是复用主会话前缀缓存。
+- 裁剪旧工具结果会改变前缀，缓存从第一个改动点起失效。设命中率 `h`、缓存读取价
+  为输入价的 `r` 倍、裁剪比例 `f`，盈亏平衡为 `f = h(1-r)`。按观测 `h≈97%`、
+  `r≈0.1–0.25`，需要裁掉 73%–87% 才回本；实际工具输出裁剪通常只有 20%–50%，
+  净亏。
+- 因此这次保留全量 summarizer 输入，不实现输入裁剪。新增压缩请求的
+  `prompt_tokens` / `cached_prompt_tokens` / `cache_creation_prompt_tokens`
+  日志（usage ledger 的 `purpose=Compaction` 已有同样数据）；等实测压缩请求命中率
+  低于约 50% 再重新评估。
+
 ## 代码改动
 
 | 文件 | 改动 |
 |---|---|
 | `crates/common/xai-grok-compaction/src/code_compaction/templates/full_replace_summary_prompt.txt` | 重写为有界交接卡模板 |
 | `crates/common/xai-grok-compaction/src/code_compaction/prompt.rs` | 更新提示词语义测试 |
-| `crates/codegen/xai-grok-shell/src/session/helpers/session_compact.rs` | 内联模板改为调用共享 `build_summary_prompt` |
-| `crates/codegen/xai-chat-state/src/compaction_utils.rs` | `MAX_COMPACTION_SUMMARY_CHARS = 12_000`、`cap_compaction_summary` |
+| `crates/codegen/xai-grok-shell/src/session/helpers/session_compact.rs` | 内联模板改为调用共享 `build_summary_prompt`；Responses/Messages 显式带 `prompt_cache_key` |
+| `crates/codegen/xai-grok-shell/src/session/helpers/full_replace_compaction.rs` | 保留全量输入以复用前缀缓存（不裁剪）的约束注释 |
+| `crates/codegen/xai-chat-state/src/compaction_utils.rs` | `compaction_summary_token_budget`（zcode 式预留）、`cap_compaction_summary`（按字节帽） |
 | `crates/codegen/xai-chat-state/src/compaction_utils_tests.rs` | 上限、头尾保留、多字节、0 预算测试 |
 | `crates/codegen/xai-grok-shell/src/session/helpers/compaction_handoff.rs` | `.handoff` 追加记录、marker、索引文件、指针、测试 |
-| `crates/codegen/xai-grok-shell/src/session/compaction.rs` | 应用预算；写 `.handoff`；把指针拼进压缩卡；`summary_capped` / `handoff_path` 遥测 |
+| `crates/codegen/xai-grok-shell/src/session/compaction.rs` | 应用 zcode 式 token 预算；写 `.handoff`；把指针拼进压缩卡；`summary_budget_tokens` / `summary_capped` / `handoff_path` 遥测；压缩请求缓存用量日志 |
 | `crates/codegen/xai-grok-agent/templates/prompt.md` | 新增 `<context_recovery>`：先查索引、只读行区间、记录只读 |
 | `crates/codegen/xai-grok-agent/src/prompt/prompt_encrypted.rs` | 由 `scripts/encrypt_templates.py` 重新生成 |
 | `crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md`、`29-local-enhancements.md` | 用户可见的 handoff/index 说明与查询示例 |
@@ -95,8 +110,9 @@ token 越来越少，最后进入“压完仍接近阈值”的空转。
   `<context_recovery>`；handoff skill 误入时走只读旁路。
 - 事件：`shell.compaction.completed` 新增 `summary_raw_chars`、`summary_capped`、
   `handoff_path`；span 新增对应字段。
-- 长程观察：连续压缩后 `tokens_after` 应稳定在固定前缀 + ≤12k 字符交接卡附近；
-  `summary_capped` 只在模型超预算时为 true；`.handoff` 文件按代次追加、无整段重复。
+- 长程观察：连续压缩后 `tokens_after` 应稳定在固定前缀 + 预算内交接卡附近；
+  `summary_capped` 只在模型超出 zcode 式 token 预算时为 true；`.handoff` 文件按代次
+  追加、无整段重复。
 - 回归：压缩失败不写 `.handoff`、不影响原有失败/重试路径；`GROK_COMPACTION_HANDOFF=0`
   时行为退回旧恢复路径。
 
@@ -104,6 +120,6 @@ token 越来越少，最后进入“压完仍接近阈值”的空转。
 
 - `.handoff` 记录包含完整会话内容（可能有密钥/隐私），只写在本机工作区并自动
   `.gitignore`；需要跨设备同步时由用户显式管理。
-- 12k 字符上限会丢失旧细节，恢复依赖 `.handoff`/segment/transcript 指针；这是有意的
-  上下文经济性取舍。
+- 动态 token 上限（21k–32k tokens）会保留更多旧细节，但仍然是硬边界；恢复依赖
+  `.handoff`/segment/transcript 指针。这是有意的上下文经济性取舍。
 - 旧会话恢复/分支回放仍使用既有 checkpoint；新逻辑只影响后续压缩。

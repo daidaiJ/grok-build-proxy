@@ -2,7 +2,7 @@ Your task is to write a bounded handoff card for a successor assistant that will
 
 Context economics: the successor is a strong reasoning model. Keep only the key steps that changed direction or established facts, the background spec it cannot quickly re-derive, and the next action. Omit routine reads, repeated commands, completed work, and old code. Full history is preserved outside this card in the automatic `.handoff` record (and the session transcript), so you do not need to carry it here.
 
-Budget (hard limit): aim for 4,000–8,000 characters (about 1,000–2,000 tokens). Never exceed 12,000 characters. The harness enforces this cap; text past it is elided. When in doubt, keep the current state, the next step, and the pointers; drop older detail.
+Budget: aim for 4,000–8,000 characters (about 1,000–2,000 tokens). The harness enforces a model-window-scaled hard cap (a zcode-style output reserve); text past it is elided. When in doubt, keep the current state, the next step, and the pointers; drop older detail.
 
 Write the handoff in the same language the conversation has been conducted in (the language of the user's messages), and keep identifiers, file paths, commands, and code snippets verbatim regardless of that language.
 

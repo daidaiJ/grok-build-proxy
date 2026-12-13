@@ -277,7 +277,7 @@ ttl_secs = 3600
 
 ## Compaction handoff
 
-**What it does.** Replaces the unbounded "summary of a summary" with a bounded handoff card (hard cap 12,000 characters) and appends the full pre-compaction history to `.handoff/auto-compaction/<session>.jsonl` in the workspace. A sibling `<session>.index.jsonl` stores one metadata line per block: generation, trigger, `line_start`/`line_end`, byte range, tool names, human user-message previews, and item counts. The built-in agent prompt tells the model to read the index first and then only the chosen block's line range, so recall stays small. The directory auto-creates a `.gitignore` with `*`.
+**What it does.** Replaces the unbounded "summary of a summary" with a bounded handoff card (zcode-style output reserve: at least 21k tokens, 8% of a large window, capped by the model's max output) and appends the full pre-compaction history to `.handoff/auto-compaction/<session>.jsonl` in the workspace. A sibling `<session>.index.jsonl` stores one metadata line per block: generation, trigger, `line_start`/`line_end`, byte range, tool names, human user-message previews, and item counts. The built-in agent prompt tells the model to read the index first and then only the chosen block's line range, so recall stays small. The directory auto-creates a `.gitignore` with `*`.
 
 ```bash
 # List blocks without reading the history

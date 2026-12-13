@@ -949,6 +949,7 @@ impl SessionActor {
             compaction_tokens_before = tracing::field::Empty,
             compaction_tokens_after = tracing::field::Empty,
             compaction_summary_chars = tracing::field::Empty,
+            compaction_summary_budget_tokens = tracing::field::Empty,
             compaction_summary_raw_chars = tracing::field::Empty,
             compaction_summary_capped = tracing::field::Empty,
             compaction_handoff_written = tracing::field::Empty,
@@ -1431,6 +1432,15 @@ impl SessionActor {
                 }));
             }
         };
+        if let Some(usage) = compact_output.usage.as_ref() {
+            tracing::info!(
+                session_id = %self.session_info.id.0,
+                prompt_tokens = usage.prompt_tokens,
+                cached_prompt_tokens = usage.cached_prompt_tokens,
+                cache_creation_prompt_tokens = usage.cache_creation_prompt_tokens,
+                "compaction: prompt cache usage"
+            );
+        }
         if !two_pass_used {
             self.record_compaction_usage(
                 &sampling_config.model,
@@ -1444,11 +1454,20 @@ impl SessionActor {
         // the replacement summary without bound (a prior summary was treated as
         // authoritative and carried forward). Bound the handoff here, after both
         // single-pass and two-pass sampling, while keeping the raw output for the
-        // segment/artifact stores.
+        // segment/artifact stores. The budget follows zcode's output reserve:
+        // max(21k, 8% of the window), capped by the model's max output.
+        let summary_budget_tokens =
+            xai_chat_state::compaction_utils::compaction_summary_token_budget(
+                context_window,
+                sampling_config
+                    .as_ref()
+                    .and_then(|config| config.max_completion_tokens)
+                    .map(u64::from),
+            );
         let (generate_session_compact, summary_capped) =
             xai_chat_state::compaction_utils::cap_compaction_summary(
                 &compact_output.content,
-                xai_chat_state::compaction_utils::MAX_COMPACTION_SUMMARY_CHARS,
+                summary_budget_tokens,
             );
         let summary_raw_chars = compact_output.content.chars().count();
         let user_message_prefix = self.build_user_message_prefix().await;
@@ -2263,6 +2282,10 @@ impl SessionActor {
                 "compaction_summary_chars",
                 generate_session_compact.chars().count() as i64,
             );
+            span.record(
+                "compaction_summary_budget_tokens",
+                summary_budget_tokens as i64,
+            );
             span.record("compaction_summary_raw_chars", summary_raw_chars as i64);
             span.record("compaction_summary_capped", summary_capped);
             span.record("compaction_handoff_written", handoff_path.is_some());
@@ -2313,6 +2336,7 @@ impl SessionActor {
                 "freed_tokens": tokens_before.saturating_sub(tokens_after),
                 "model_id": &model_id,
                 "summary_chars": generate_session_compact.chars().count(),
+                "summary_budget_tokens": summary_budget_tokens,
                 "summary_raw_chars": summary_raw_chars,
                 "summary_capped": summary_capped,
                 "handoff_path": handoff_path.as_ref().map(|path| path.display().to_string()),

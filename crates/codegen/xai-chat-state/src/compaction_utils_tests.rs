@@ -3491,7 +3491,7 @@ fn fit_counts_encrypted_reasoning_against_budget() {
 #[test]
 fn cap_compaction_summary_leaves_within_budget_untouched() {
     let raw = "<summary>\n1. Primary Request: fix it\n9. Pointers: segment_001.md\n</summary>";
-    let (bounded, capped) = cap_compaction_summary(raw, MAX_COMPACTION_SUMMARY_CHARS);
+    let (bounded, capped) = cap_compaction_summary(raw, MIN_COMPACTION_SUMMARY_TOKENS);
     assert!(!capped);
     assert_eq!(bounded, format_compact_summary(raw));
     assert!(bounded.contains("1. Primary Request"));
@@ -3507,8 +3507,8 @@ fn cap_compaction_summary_keeps_head_and_tail_and_counts_elision() {
     assert!(capped);
     assert!(bounded.contains(head), "head must survive: {bounded}");
     assert!(bounded.contains(tail), "tail must survive: {bounded}");
-    assert!(bounded.contains("characters of older handoff detail elided"));
-    assert!(bounded.chars().count() <= 1_000 + 200);
+    assert!(bounded.contains("bytes of older handoff detail elided"));
+    assert!(bounded.len() <= 4_000, "cap must be a real byte budget");
 }
 
 #[test]
@@ -3521,7 +3521,7 @@ fn cap_compaction_summary_is_char_safe_on_multibyte_text() {
     assert!(capped);
     assert!(bounded.contains("目标：压缩上下文"));
     assert!(bounded.contains("下一步：跑 CI"));
-    assert!(bounded.chars().count() <= 300 + 200);
+    assert!(bounded.len() <= 1_200, "cap must be a real byte budget");
 }
 
 #[test]
@@ -3530,4 +3530,21 @@ fn cap_compaction_summary_zero_budget_disables_the_cap() {
     let (bounded, capped) = cap_compaction_summary(raw, 0);
     assert!(!capped);
     assert_eq!(bounded, "Summary:\nshort");
+}
+
+#[test]
+fn compaction_summary_token_budget_matches_zcode_reserve() {
+    assert_eq!(compaction_summary_token_budget(200_000, None), 21_000);
+    assert_eq!(compaction_summary_token_budget(128_000, None), 21_000);
+    assert_eq!(compaction_summary_token_budget(1_000_000, None), 32_000);
+    assert_eq!(
+        compaction_summary_token_budget(1_000_000, Some(128_000)),
+        80_000
+    );
+    assert_eq!(
+        compaction_summary_token_budget(1_000_000, Some(8_000)),
+        8_000
+    );
+    assert_eq!(compaction_summary_token_budget(10_000, None), 10_000);
+    assert_eq!(compaction_summary_token_budget(200_000, Some(0)), 21_000);
 }

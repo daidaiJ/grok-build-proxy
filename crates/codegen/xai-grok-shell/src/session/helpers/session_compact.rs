@@ -654,6 +654,13 @@ pub(crate) async fn generate_session_compact(
                 x_grok_req_id: Some(format!("xai-compact-{}", uuid::Uuid::new_v4())),
                 x_grok_session_id: Some(session_id.to_string()),
                 x_grok_agent_id: Some(xai_grok_telemetry::id::agent_id()),
+                // Responses forwards this field as the provider cache key. Keep
+                // it identical to the main turn so the compaction request can
+                // reuse the conversation prefix. The provider exposes no
+                // skip-cache-write knob, so prefix reuse is the available lever;
+                // trimming that prefix would invalidate the cache and cost more
+                // than the saved input.
+                prompt_cache_key: Some(session_id.to_string()),
                 ..Default::default()
             };
             let stream_result =
@@ -787,6 +794,7 @@ pub(crate) async fn generate_session_compact(
                 x_grok_req_id: Some(format!("xai-compact-{}", uuid::Uuid::new_v4())),
                 x_grok_session_id: Some(session_id.to_string()),
                 x_grok_agent_id: Some(xai_grok_telemetry::id::agent_id()),
+                prompt_cache_key: Some(session_id.to_string()),
                 ..Default::default()
             };
             let stream_result =

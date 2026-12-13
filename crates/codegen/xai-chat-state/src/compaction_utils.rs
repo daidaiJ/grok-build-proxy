@@ -842,51 +842,94 @@ const MIN_SUMMARY_SEED_CHARS: usize = 500;
 pub fn is_degenerate_summary(raw_summary: &str) -> bool {
     format_compact_summary(raw_summary).chars().count() < MIN_SUMMARY_SEED_CHARS
 }
-/// Hard ceiling (in `char`s) for one compaction handoff.
+/// zcode-style output reserve for one compaction handoff.
 ///
-/// Repeated compaction must not grow the replacement context without bound:
-/// a prior summary is rewritten, not extended. 12k chars is roughly 3k tokens:
-/// enough for the goal, the key-step spine, the current state, and the next
-/// action, while leaving the model to reconstruct detail from the workspace,
-/// memory, and the full `.handoff` record.
-pub const MAX_COMPACTION_SUMMARY_CHARS: usize = 12_000;
+/// zcode caps the summary at the auto-compact output reserve: at least 21k
+/// tokens, 8% of a large window, and never above the model's max output
+/// (32k when the model does not state one). The summary is rewritten rather
+/// than extended, so this is a ceiling, not a target.
+pub const MIN_COMPACTION_SUMMARY_TOKENS: u64 = 21_000;
+pub const DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS: u64 = 32_000;
+pub const COMPACTION_SUMMARY_CONTEXT_WINDOW_PERCENT: u64 = 8;
+
+/// Token budget for one compaction handoff, matching zcode's output reserve.
+///
+/// A missing or zero max-output setting falls back to 32k.
+pub fn compaction_summary_token_budget(context_window: u64, max_output_tokens: Option<u64>) -> u64 {
+    let window_reserve =
+        context_window.saturating_mul(COMPACTION_SUMMARY_CONTEXT_WINDOW_PERCENT) / 100;
+    let window_reserve = window_reserve.max(MIN_COMPACTION_SUMMARY_TOKENS);
+    let max_output = max_output_tokens
+        .filter(|tokens| *tokens > 0)
+        .unwrap_or(DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS);
+    max_output.min(window_reserve).min(context_window.max(1))
+}
+
 /// Bound a compaction summary to a hard handoff budget.
 ///
 /// Cleans the raw model output first (tags/scratchpad/control-token defusing),
-/// then, when the cleaned handoff exceeds `max_chars`, keeps the head (goal +
-/// current state) and the tail (current work + next step) around an explicit
-/// elision marker. The full transcript is persisted separately, so the marker
-/// tells the successor where to recover omitted detail.
+/// then, when the cleaned handoff exceeds `max_tokens` (estimated at
+/// [`xai_token_estimation::BYTES_PER_TOKEN`]), keeps the head (goal + current
+/// state) and the tail (current work + next step) around an explicit elision
+/// marker. The full transcript is persisted separately, so the marker tells the
+/// successor where to recover omitted detail.
 ///
-/// Returns `(bounded_summary, was_capped)`. `max_chars == 0` disables the cap.
-pub fn cap_compaction_summary(raw_summary: &str, max_chars: usize) -> (String, bool) {
+/// Returns `(bounded_summary, was_capped)`. `max_tokens == 0` disables the cap.
+pub fn cap_compaction_summary(raw_summary: &str, max_tokens: u64) -> (String, bool) {
     let cleaned = format_compact_summary(raw_summary);
-    let total = cleaned.chars().count();
-    if max_chars == 0 || total <= max_chars {
+    if max_tokens == 0 {
+        return (cleaned, false);
+    }
+    let max_bytes =
+        usize::try_from(max_tokens.saturating_mul(xai_token_estimation::BYTES_PER_TOKEN))
+            .unwrap_or(usize::MAX);
+    if cleaned.len() <= max_bytes {
         return (cleaned, false);
     }
 
     let marker = |elided: usize| {
         format!(
-            "\n\n[... {elided} characters of older handoff detail elided at the compaction budget; \
+            "\n\n[... {elided} bytes of older handoff detail elided at the compaction budget; \
              use the handoff record or session transcript for omitted detail ...]\n\n"
         )
     };
     // The marker's length depends only on the digit count of the elided total;
     // reserve it with the worst-case `total` width so the result is a real cap.
-    let marker_chars = marker(total).chars().count();
-    let budget = max_chars.saturating_sub(marker_chars);
+    let marker_bytes = marker(cleaned.len()).len();
+    let budget = max_bytes.saturating_sub(marker_bytes);
     if budget < 2 {
-        return (marker(total).trim().to_string(), true);
+        return (marker(cleaned.len()).trim().to_string(), true);
     }
     // Keep slightly more of the tail: Current Work and the next step are the
-    // sections a successor needs first.
-    let head = budget * 2 / 5;
-    let tail = budget - head;
-    let head_str: String = cleaned.chars().take(head).collect();
-    let tail_str: String = cleaned.chars().skip(total - tail).collect();
-    let elided = total - head - tail;
+    // sections a successor needs first. Both cuts stay on UTF-8 boundaries.
+    let head_target = budget * 2 / 5;
+    let tail_target = budget - head_target;
+    let head_end = floor_char_boundary(&cleaned, head_target);
+    let tail_start = ceil_char_boundary(&cleaned, cleaned.len() - tail_target);
+    let head_str = &cleaned[..head_end];
+    let tail_str = &cleaned[tail_start..];
+    let elided = tail_start - head_end;
     (format!("{head_str}{}{tail_str}", marker(elided)), true)
+}
+
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
 }
 /// Cap (in `char`s) for the rejected-summary text captured on
 /// [`CompactionAttempt::summary`].
