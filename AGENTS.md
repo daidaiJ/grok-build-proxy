@@ -22,9 +22,9 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
-### codemode-m3 — active（M3 随 v1.0.92 发版，待活体验收）
-- **当前状态：** M1/M2 随 v1.0.91 发版；M3a+M3b 代码提交 `498d1c83`/`84b4e80c`/`c2348150`，1.98 首跑 `49068080696` 因 `spawn` 可见性红，`6c791141` 修复并补 hook ask/rewrite、permission reject、plan-mode 测试；`8fe2e844` 修测试里的 `str::as_str`（E0658），`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission 走 hook ask，plan 门用合成目录）；1.98 `49073271508` 与默认 build `49073255286` 双绿。v1.0.92 release `49078329180` 成功，标准包不含 `codemode-monty`。
-- **关键证据：** 1.98 手动 workflow（Linux crate+shell 测试、Windows shell/pager-bin check）；plan §17。
+### codemode-m3 — active（feature 二进制已部署，待 MCP/取消活体验收）
+- **当前状态：** M1/M2 随 v1.0.91 发版；M3a+M3b 代码提交 `498d1c83`/`84b4e80c`/`c2348150`，1.98 首跑 `49068080696` 因 `spawn` 可见性红，`6c791141` 修复并补 hook ask/rewrite、permission reject、plan-mode 测试；`8fe2e844` 修测试里的 `str::as_str`（E0658），`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission 走 hook ask，plan 门用合成目录）；1.98 `49073271508` 与默认 build `49073255286` 双绿。v1.0.92 release `49078329180` 成功，标准包不含 `codemode-monty`；`9fe90c96` 增加 Windows feature artifact，run `49081875989` 双绿，二进制 `5999ecc0…` 已部署三处、`GROK_CODEMODE=1` 已写入；headless 冒烟 `help()` 与嵌套 `read_file` 通过。
+- **关键证据：** feature 构建 `49081875989`、artifact `grok2-codemode-windows`；smoke 证据摘录在 PATCHES v1.0.92 节；plan §17。
 - **验收标准：** opt-in 脚本可读文件/MCP、取消不悬挂、不写历史/不产 ACP row；hook/permission/plan 拒绝脚本可见且不执行。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
 - **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)
@@ -89,7 +89,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92 发版（标准包不含 feature）；下一步构建 1.98 + `codemode-monty` 的 Windows 二进制、活体验收与 toolchain 拍板；`codemode-port/implementation-plan-2026-12-12.md` §17。
+- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92 发版；Windows feature 二进制已构建、部署三处并完成 `help()`/嵌套 `read_file` 冒烟；余 MCP/取消/hook-plan-permission 活体验收与 toolchain 拍板；`codemode-port/implementation-plan-2026-12-12.md` §17。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
@@ -118,8 +118,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 `grok2 1.0.92 (94c2fd588d46)`，三处部署同 hash `09e31531…`；运行中的 TUI 仍是 1.0.91（`grok2.exe.running-1.0.91-3e264af5`），重启 TUI 后生效 1.0.92。回滚 `grok2.exe.1.0.91-3e264af5.bak`、`grok.exe.bak-1.0.91-3e264af5`、`agent.exe.bak-1.0.91-3e264af5`。
-- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十八期。最近：v1.0.92 Code Mode M3（标准包不含 feature）、v1.0.91 压缩交接卡/全量历史索引、v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话。
+- 本机 `grok2 1.0.92 (9fe90c96f9e3)` feature 构建，三处部署同 hash `5999ecc0…`；用户级 `GROK_CODEMODE=1` 已设，新进程生效。运行中的 TUI 仍旧二进制（`grok2.exe.running-1.0.92-09e31531`），重启后加载 Code Mode。回滚标准 v1.0.92：`grok2.exe.1.0.92-09e31531.bak`、`grok.exe.bak-1.0.92-09e31531`、`agent.exe.bak-1.0.92-09e31531`（hash `09e31531…`）。
+- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十八期。最近：v1.0.92 Code Mode M3（标准包不含 feature；Windows feature 构建 `5999ecc0…` 已部署）、v1.0.91 压缩交接卡/全量历史索引、v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话。
 
 ## 文档地图（docs-local）
 

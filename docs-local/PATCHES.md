@@ -5528,7 +5528,28 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 标准 release 不含 `codemode-monty` feature；本地开启 codemode 需另行
   构建 1.98 + `--features codemode-monty` 的 Windows 二进制。
 
+### Code Mode feature 二进制（Windows，2026-12-13）
+
+- `9fe90c96` 给 `codemode-monty-spike` 增加 Windows release 构建与
+  artifact `grok2-codemode-windows`；run `49081875989` linux/windows 双绿。
+- artifact `grok2-codemode.exe` sha256
+  `5999ecc06f6c5cd774e449bc386df502cd95bd762d6379d860c6571cc5b17d36`；
+  `--version` = `grok2 1.0.92 (9fe90c96f9e3)`（构建自 `9fe90c96`，标准
+  v1.0.92 为 `94c2fd58`）；二进制含 `codemode-monty` feature 符号。
+- 三处已覆盖为 feature 版，同 hash `5999ecc0…`；覆盖前备份
+  `grok2.exe.1.0.92-09e31531.bak`、`grok.exe.bak-1.0.92-09e31531`、
+  `agent.exe.bak-1.0.92-09e31531`；运行中的旧二进制重命名为
+  `grok2.exe.running-1.0.92-09e31531`。
+- 用户级 `GROK_CODEMODE=1` 已写入；新进程生效，运行中的 TUI 需重启。
+- headless 活体冒烟：
+  - 模型实际发起 `tool_name=codemode`；`print(help())` 返回
+    `# codemode catalog v1 (digest: 803f6b28443b954b1bd05d0bc0d1add5bcb2932cd8b89ee81654ebcb07be2d2a)`。
+  - 嵌套 `print(read_file("README.md", limit=1))` 返回
+    `1→# Grok Build 社区增强版（grok2）`，证明 HostCall 桥、catalog 与
+    只读门接通。
+- 未活体验收：嵌套 MCP 工具、脚本取消、hook/plan/permission 拒绝。
+
 ### 待办
 
-- 活体验收（读文件/MCP、取消）；toolchain 拍板（升 1.98 或 1.98 worker）；
-  M4 配置/提示/观测。
+- 活体：嵌套 MCP、脚本取消、hook/plan/permission 拒绝；toolchain 拍板
+  （升 1.98 或 1.98 worker）；M4 配置/提示/观测。
