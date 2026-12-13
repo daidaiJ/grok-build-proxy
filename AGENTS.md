@@ -104,7 +104,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/stats` 的 `g` 分组与断崖汇总行；`/compress-fast` 在 append 模型上的失效标记。
 - LSP 四项（诊断/懒启动/rename/面板）、`[api_dump]` 落盘、09-29 同步抽查、`/usage` 套餐块。
 - `/compact <instructions>`（v1.0.75 已部署）。
-- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.91 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器仍为设计（`scheduled-headless-runner.md`）。
+- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.91 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器设计已定稿（`scheduled-headless-runner.md`），实现待排期。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
