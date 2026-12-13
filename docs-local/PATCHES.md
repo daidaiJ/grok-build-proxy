@@ -5398,3 +5398,75 @@ Steer 模式下改为回合内安全点插话，复用模型已缓存的上下�
   同样显示 `grok2`。
 - 会话关闭后不会触发；host 侧定时器仍为设计，见
   `docs-local/scheduled-headless-runner.md`。
+
+## v1.0.91 — 2026-12-13（压缩交接卡 + 全量历史索引；Code Mode M1/M2 落地）
+
+### 动机
+
+长程任务多次自动压缩后，压缩结果没有变小：会话 `01a26a97` 第一代摘要 14,976 字符、
+压缩后 15,571 tokens；第二代只新增一个 77 字符的用户问题，摘要涨到 21,638 字符、
+压缩后 18,044 tokens。根因是旧提示词把上一代摘要当权威并要求 carry forward，
+第 3 节要求逐文件全文、第 6 节要求全部用户消息，代码只有最小长度校验、没有上限。
+每轮摘要只增不减，压缩释放的 token 越来越少。
+
+同时合入 Code Mode M1（ABI/catalog）与 M2（Monty spike，feature `codemode-monty`
+默认关闭）；M3 会话服务与嵌套门留待下个会话。
+
+### 代码（压缩）
+
+- `xai-grok-compaction/.../full_replace_summary_prompt.txt`：改为有界交接卡
+  （rewrite-not-extend；目标 4–8k 字符；旧摘要只作被覆盖草稿；逐文件全文改为
+  只列活跃文件与恢复指针）。
+- `xai-grok-compaction/.../prompt.rs`：语义测试同步。
+- `xai-chat-state/compaction_utils.rs`：新增
+  `compaction_summary_token_budget`（zcode 式输出预留
+  `min(max_output, max(21k, 8% 窗口))`）与 `cap_compaction_summary`
+  （按 4 bytes/token 截断，保留头 2/5、尾 3/5，中段省略标记指向 `.handoff`）。
+- `xai-grok-shell/session/helpers/compaction_handoff.rs`：逐会话追加
+  `.handoff/auto-compaction/<session>.jsonl`（marker 头、代次、绝对 item 范围、
+  行号）；同目录 `.index.jsonl` 每块一行（工具名、用户消息 preview、byte/line
+  range、counts）；目录内自动 `.gitignore` `*`；`GROK_COMPACTION_HANDOFF=0` 关闭。
+- `xai-grok-shell/session/compaction.rs`：应用预算与字节帽；写 handoff 并把指针
+  拼进压缩卡；`summary_budget_tokens` / `summary_capped` / `handoff_path` 遥测；
+  压缩请求 usage 日志（prompt/cached/cache_creation）。
+- `xai-grok-shell/session/helpers/session_compact.rs`：Responses/Messages 压缩
+  请求显式带 `prompt_cache_key = session_id`；保留主前缀以复用缓存。
+- `xai-grok-agent/templates/prompt.md`、`subagent_prompt.md`：新增
+  `<context_recovery>`（先查索引、按行区间读、只读、不整文件载入）。
+- 用户文档 17/29：`.handoff` 与索引查询示例；`docs-local/compaction-handoff-2026-12-13.md`。
+- 输入裁剪评估：按观测命中率 97%、缓存读取价 0.1–0.25，需裁掉 73%–87% 才回本；
+  本次不做裁剪，先观测压缩请求命中率。
+
+### 代码（Code Mode M1/M2）
+
+- 新增 `xai-grok-codemode` crate：工具 ABI、catalog、声明生成与守护测试。
+- Monty spike 由 feature `codemode-monty` 门控，默认不进入发布二进制；
+  CI 新增 `codemode-monty-spike` 工作流（五场景通过）。
+
+### 发版（v1.0.91）
+
+- 代码提交 `6ea6c471`（交接卡与历史索引）、`ee4f3798`（zcode 预算与缓存键）、
+  `b38710e3`（缓存用量日志）、`45d7efc5`（模板加密按 LF 归一化，修复 Windows
+  autocrlf 导致的 CI staleness）、`3d0ff7b9`（读取 shadowed SamplerConfig）；
+  tag `v1.0.91` → `3d0ff7b9`。
+- main build run `49055675132` 双绿（02:18:49–02:49:15Z）。
+- release run `49058380566` 双绿（02:50:02–03:06:33Z）。
+- Windows zip 64,376,567 B，sha256
+  `66edf7979e16af8b5dd384cd538e56296f9608a72e474e24f2f6d18e60a8fef0`。
+- 解包 `grok2.exe` sha256
+  `3e264af5959e8c01138881573f080f796eb83507aae37434826c4798bb10dda2`，
+  `--version` = `grok2 1.0.91 (3d0ff7b922bb)`。
+- 本机三处部署同 hash `3e264af5…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`。运行中的 TUI 仍映射
+  `grok2.exe.running-1.0.90-93bc2bfa`，重启 TUI 后生效 1.0.91。
+- 回滚（1.0.90，hash `93bc2bfa…`）：`grok2.exe.1.0.90-93bc2bfa.bak`、
+  `grok.exe.bak-1.0.90-93bc2bfa`、`agent.exe.bak-1.0.90-93bc2bfa`。
+
+### 验收
+
+- 连续压缩后 `shell.compaction.completed` 的 `summary_raw_chars` 稳定在目标区间；
+  `summary_capped` 仅在模型超出 21k–32k token 预算时为 true；`tokens_after`
+  不再随代次单调增长。
+- `.handoff/auto-compaction/<session>.jsonl` 逐代追加，`.index.jsonl` 每代一行；
+  `line_start`/`line_end` 可定位；块头在索引缺失时仍可用。
+- 压缩请求日志出现 `cached_prompt_tokens > 0`；命中率低于 50% 时再评估输入裁剪。

@@ -22,7 +22,11 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
+### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
+- **状态：** 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽随 v1.0.91 发版并部署（binary `3e264af5…`）；输入裁剪按缓存净收益暂不做。详情：`docs-local/compaction-handoff-2026-12-13.md`。
+
 ### 未验证事项
+- [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
 - [ ] `/stats` 行抽样（composition 字段已落盘）
 - [ ] replay diet A/B：默认开（7d 20 次事件）；显式设 true/false 后用新会话对照
 - [ ] relay 已见 2 次（24 条缺 1）；idle-wait 0 fired 根因=outstanding_tasks 门控；冷窗口 diet 已部署
@@ -78,12 +82,12 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — M1 ABI/catalog 与 M2 Monty spike 已绿（Linux +94 s/+14.03 MB、Windows +219 s/+10.88 MB，五场景通过）；下一步 M3 会话服务 + 嵌套门，试点前拍板 toolchain；`codemode-port/monty-spike-2026-12-12.md`、`implementation-plan-2026-12-12.md` §16。
+- codemode 落地 — M1 ABI/catalog 与 M2 Monty spike 已绿并随 v1.0.91 发版（feature `codemode-monty` 默认关闭；Linux +94 s/+14.03 MB、Windows +219 s/+10.88 MB，五场景通过）；下一步 M3 会话服务 + 嵌套门，试点前拍板 toolchain；`codemode-port/monty-spike-2026-12-12.md`、`implementation-plan-2026-12-12.md` §16。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
 - token 经济二轮 — P1 首阶段台账（11-22–26）已出：长回合输入成本 -9~-27%、命中中位 99%；idle-wait 0 fired 已定位为 outstanding_tasks 门控，冷窗口 diet 已部署待验收；待 12-10 或 10 个长会话续观；`token-economy-port/p1-observation-2026-11-26.md`。
-- 冷窗口 microcompaction — v1.0.86 已发版，v1.0.89 已部署；验收 `shell.idle_microcompact.fired/skipped`；PATCHES 八十二期。
+- 冷窗口 microcompaction — v1.0.86 已发版，v1.0.91 已部署；验收 `shell.idle_microcompact.fired/skipped`；PATCHES 八十二期。
 - replay diet — v1.0.85 开关已发；本机未设该键（默认开，7d 20 次事件）；A/B 仍待新会话对照；PATCHES 八十一期。
 - IP 端点自签证书放行 — `feat/local-insecure-tls-ip-hosts` 待合；`[network] insecure_tls_hosts`。
 
@@ -93,7 +97,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/stats` 的 `g` 分组与断崖汇总行；`/compress-fast` 在 append 模型上的失效标记。
 - LSP 四项（诊断/懒启动/rename/面板）、`[api_dump]` 落盘、09-29 同步抽查、`/usage` 套餐块。
 - `/compact <instructions>`（v1.0.75 已部署）。
-- `/loop` 墙钟日程 — v1.0.90 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器仍为设计（`scheduled-headless-runner.md`）。
+- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.91 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器仍为设计（`scheduled-headless-runner.md`）。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -107,8 +111,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 `grok2 1.0.90 (d9dca3b9e0d8)`，三处部署同 hash `93bc2bfa…`；回滚 `grok2.exe.1.0.89-83d87f21.bak`（运行中旧进程 `grok2.exe.running-1.0.89-83d87f21`，重启 TUI 后生效）。
-- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十六期。最近：v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话、v1.0.88 观测性账本、v1.0.87 LLM 协议容错。
+- 本机 `grok2 1.0.91 (3d0ff7b922bb)`，三处部署同 hash `3e264af5…`；回滚 `grok2.exe.1.0.90-93bc2bfa.bak`（运行中旧进程 `grok2.exe.running-1.0.90-93bc2bfa`，重启 TUI 后生效 1.0.91）。
+- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十七期。最近：v1.0.91 压缩交接卡/全量历史索引、v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话、v1.0.88 观测性账本。
 
 ## 文档地图（docs-local）
 
