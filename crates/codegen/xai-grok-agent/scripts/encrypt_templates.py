@@ -28,6 +28,12 @@ def xor_encrypt(data: bytes, seed: int) -> bytes:
     return bytes(b ^ ((seed + i) & 0xFF) for i, b in enumerate(data))
 
 
+def read_template(path: Path) -> bytes:
+    # core.autocrlf checks templates out with CRLF on Windows, while CI uses
+    # LF. Normalize so the encrypted blob is identical on both.
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
 def main():
     lines = [
         "// Auto-generated -- do not edit.",
@@ -37,7 +43,7 @@ def main():
     ]
     for const_name, filename in TEMPLATES.items():
         path = TEMPLATE_DIR / filename
-        data = path.read_bytes()
+        data = read_template(path)
         enc = xor_encrypt(data, SEEDS[const_name])
         arr = ", ".join(str(b) for b in enc)
         # `#[rustfmt::skip]` keeps the multi-KB byte array on a single line so
@@ -50,7 +56,7 @@ def main():
     lines.append(f"pub(crate) const PROMPT_SEEDS: [u8; {len(SEEDS)}] = [{seeds_arr}];")
     lines.append("")
 
-    OUT_PATH.write_text("\n".join(lines))
+    OUT_PATH.write_text("\n".join(lines), newline="\n")
     print(f"Wrote {OUT_PATH.relative_to(CRATE_DIR)}")
 
 

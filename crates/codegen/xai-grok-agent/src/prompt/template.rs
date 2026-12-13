@@ -129,7 +129,11 @@ mod tests {
             base,
             "disable strips back to the bare base"
         );
-        assert_eq!(apply_minimal_style(base, false), base, "disabled passthrough");
+        assert_eq!(
+            apply_minimal_style(base, false),
+            base,
+            "disabled passthrough"
+        );
     }
 
     /// Verify the pre-generated encrypted file matches the current template sources.
@@ -142,23 +146,38 @@ mod tests {
                 .map(|(i, &b)| b ^ seed.wrapping_add(i as u8))
                 .collect()
         }
-        let base_raw = include_bytes!("../../templates/prompt.md");
-        let apply_patch_raw = include_bytes!("../../templates/apply_patch_prompt.md");
-        let subagent_raw = include_bytes!("../../templates/subagent_prompt.md");
+        /// `core.autocrlf` gives Windows a CRLF checkout while CI uses LF; the
+        /// encrypted blob normalizes to the repository form.
+        fn lf_normalized(data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(data.len());
+            let mut index = 0;
+            while index < data.len() {
+                if data[index] == b'\r' && data.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+                out.push(data[index]);
+                index += 1;
+            }
+            out
+        }
+        let base_raw = lf_normalized(include_bytes!("../../templates/prompt.md"));
+        let apply_patch_raw =
+            lf_normalized(include_bytes!("../../templates/apply_patch_prompt.md"));
+        let subagent_raw = lf_normalized(include_bytes!("../../templates/subagent_prompt.md"));
 
         assert_eq!(
             BASE_PROMPT_ENC,
-            &xor_encrypt(base_raw, PROMPT_SEEDS[0]),
+            &xor_encrypt(&base_raw, PROMPT_SEEDS[0]),
             "prompt.md encrypted bytes are stale — run scripts/encrypt_templates.py"
         );
         assert_eq!(
             CODEX_PROMPT_ENC,
-            &xor_encrypt(apply_patch_raw, PROMPT_SEEDS[1]),
+            &xor_encrypt(&apply_patch_raw, PROMPT_SEEDS[1]),
             "apply_patch_prompt.md encrypted bytes are stale — run scripts/encrypt_templates.py"
         );
         assert_eq!(
             SUBAGENT_PROMPT_ENC,
-            &xor_encrypt(subagent_raw, PROMPT_SEEDS[2]),
+            &xor_encrypt(&subagent_raw, PROMPT_SEEDS[2]),
             "subagent_prompt.md encrypted bytes are stale — run scripts/encrypt_templates.py"
         );
     }
