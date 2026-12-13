@@ -142,7 +142,7 @@ impl CodeRuntime for MontyRuntime {
             .iter()
             .map(|tool| MontyObject::function(tool.python_name.clone(), None))
             .collect();
-        inputs.push(MontyObject::function(HELP_FUNCTION, None));
+        inputs.push(MontyObject::function(HELP_FUNCTION.to_string(), None));
         inputs.push(json_to_monty(&self.all_tools));
 
         let mut progress = match run.start(

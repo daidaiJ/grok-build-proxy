@@ -127,3 +127,7 @@ release-dist = [
     "stock",
     "xai-grok-pager/release-dist",
     ]
+# LOCAL (Code Mode M3): forwards to the shell's Monty-backed runtime. Needs the
+# 1.98 toolchain, so it stays off every shipped feature set until the toolchain
+# decision; build with `--features codemode-monty` on 1.98 to produce a binary.
+codemode-monty = ["xai-grok-shell/codemode-monty"]

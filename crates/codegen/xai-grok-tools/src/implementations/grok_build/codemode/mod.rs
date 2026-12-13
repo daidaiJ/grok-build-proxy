@@ -189,7 +189,7 @@ impl xai_tool_runtime::Tool for CodeModeTool {
         let cancel_notify = Arc::new(Notify::new());
         let _cancel_guard = CancelOnDrop {
             cancelled: cancelled.clone(),
-            cancel_notify: cancel_notify.clone(),
+            notify: cancel_notify.clone(),
         };
 
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel::<CodeModeRunAck>();

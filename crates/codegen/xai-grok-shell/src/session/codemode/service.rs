@@ -159,7 +159,7 @@ pub(super) async fn run_one_with_limits(
                                 ) => result,
                             }
                         };
-                        let stopped = matches!(outcome, Err(HostCallError::Cancelled));
+                        let stopped = matches!(&outcome, Err(HostCallError::Cancelled));
                         let reply_value = outcome.map(|nested| {
                             serde_json::json!({
                                 "text": nested.text,
