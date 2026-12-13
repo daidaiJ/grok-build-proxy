@@ -5470,3 +5470,49 @@ Steer 模式下改为回合内安全点插话，复用模型已缓存的上下�
 - `.handoff/auto-compaction/<session>.jsonl` 逐代追加，`.index.jsonl` 每代一行；
   `line_start`/`line_end` 可定位；块头在索引缺失时仍可用。
 - 压缩请求日志出现 `cached_prompt_tokens > 0`；命中率低于 50% 时再评估输入裁剪。
+
+## v1.0.92 — 待发（Code Mode M3：会话服务与嵌套门）
+
+### 动机
+
+M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。M3 把
+`codemode` 工具、会话服务、脚本目录和嵌套权限/hook/plan 门接进 shell，
+使 opt-in 会话可以用一条脚本完成多步读取/MCP 调用。默认 1.94 构建仍不
+编译 Monty；试运行需 1.98 + `--features codemode-monty` + `GROK_CODEMODE=1`。
+
+### 代码
+
+- `xai-grok-tools/.../grok_build/codemode/`：`CodeModeTool`（输入 `{code}`）、
+  `CodeModeHostHandle` 资源、取消守卫；深度/feature/空脚本检查。
+- `xai-grok-shell/session/codemode/`：`service`（专用 OS 线程跑 Monty，
+  channel 回 LocalSet，select 取消/30 s/50 调用）、`catalog`（只读内建 +
+  MCP；排除 codemode/workflow/task/search_tool/use_tool/plan/scheduler/
+  update_goal/feedback/monitor/media）、`nested`（复用 PreToolUse/plan/
+  permission/dispatch/PostToolUse；合成 tool_call_id，不写历史/不产 ACP 行）。
+- `tool_calls.rs` 拆分 `run_pre_tool_use_gate`（纯决策）与
+  `apply_pre_tool_use_gate`（直接路径副作用）；`hooks.rs` 抽出
+  `pre_tool_use_client_deny`。
+- `agent_rebuild.rs`：`GROK_CODEMODE` + 顶层会话时注入工具；
+  `spawn.rs`/`model_switch.rs`：注册并在重建后重注册 handle；
+  `pager-bin` 新增 `codemode-monty` feature 转发。
+- `ToolKind::CodeMode` 接入 taxonomy/capability/pager；`help()`/`ALL_TOOLS`
+  由每次运行的目录渲染。
+
+### CI / 验收
+
+- `codemode-monty-spike`：Linux 跑 crate + shell `codemode` 测试，Windows
+  check shell/pager-bin。首跑 `49068080696` 红（`spawn` 可见性 E0364/E0603），
+  `6c791141` 修复；重跑 `49069585383` 红（测试里 `str::as_str` E0658），
+  `8fe2e844` 修复；`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，
+  permission 走 hook ask，plan 门用合成目录）。1.98 `49073271508` 双绿，
+  默认 build `49073255286` 运行中。
+- 单测：catalog 选择/排除、help/ALL_TOOLS、嵌套读文件不写历史、hook deny、
+  hook ask（yolo 下仍弹一次并放行）、hook rewrite（脚本读到改写后的路径）、
+  permission reject（脚本可见且文件未改）、plan mode 拒绝（文件未改）、
+  预取消不悬挂。
+- 待活体：`GROK_CODEMODE=1` + 1.98 二进制下读文件/MCP、取消、MCP 调用。
+
+### 待办
+
+- toolchain 拍板（升 1.98 或 1.98 worker）；M4 配置/提示/观测；
+  ask/rewrite/reject 的集成测试补齐。

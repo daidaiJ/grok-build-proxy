@@ -596,3 +596,38 @@ ${%- endif %}
     细节与 `input_names` 绑定缺陷见 `monty-spike-2026-12-12.md`。
 - **待办**：M3 会话服务 + 嵌套门；用户可见试点前单独拍板 toolchain（1.94 主线 + 1.98
   worker，或升主线）。
+
+## 17. M3 执行状态（2026-12-13）
+
+- **M3a+M3b 代码完成（未发版，内部 opt-in）**：提交 `498d1c83`（服务/目录/嵌套门/
+  注册/注入）、`84b4e80c`（feature 编译修复）、`c2348150`（CI protoc）。
+- **工具与服务**：`CodeModeTool`（输入 `{code}`）注册进 grok_build registry；
+  `CodeModeHostHandle` 作为 tool resource；`session/codemode/service.rs` 用专用 OS
+  线程跑 Monty，经 unbounded channel 把 HostCall 送回会话 LocalSet。服务侧 select
+  同时处理取消通知与 30 s deadline，最多 50 次嵌套调用；输出按 32 KiB 截断。
+- **目录**：`catalog.rs` 从 `FinalizedToolset` 取只读内建（Read/Search/ListDir/
+  List/Lsp/MemorySearch/MemoryGet/WebSearch/WebFetch）与全部 MCP 工具；显式排除
+  codemode/workflow/task/search_tool/use_tool/plan/scheduler/update_goal/feedback/
+  monitor/media。`help()` 文本与 `ALL_TOOLS` 每次运行按目录渲染，后者作为输入值
+  传给 Monty。
+- **嵌套门**：`nested.rs` 复用 `run_pre_tool_use_gate`（config/client hooks 的
+  deny/ask/rewrite）、plan-mode gate、permission request（合成
+  `acp::ToolCallId` + PendingInteraction）、`dispatch_observed`、PostToolUse/
+  PostToolUseFailure。嵌套调用不调 `send_tool_call_start`，不写会话历史，不产生
+  普通 ACP tool row；拒绝/工具错误映射为脚本可见异常。
+- **接线**：`GROK_CODEMODE=1` 且顶层会话时 `agent_rebuild` 注入工具；`spawn.rs`
+  注册 handle 并启动服务；模型切换重建后重注册；`xai-grok-pager-bin` 新增
+  `codemode-monty` feature 转发，`cargo build -p xai-grok-pager-bin --features
+  codemode-monty`（1.98）即可产出带能力的二进制。`ToolKind::CodeMode` 已接入
+  taxonomy/capability/pager 文案。
+- **测试**：catalog 选择/排除、`help()`/`ALL_TOOLS`、嵌套读文件且历史不变、
+  PreToolUse deny、hook ask（yolo 下仍弹一次并放行）、hook rewrite（脚本读到
+  改写后的路径）、permission reject（脚本可见且文件未改）、plan mode 拒绝
+  （文件未改）、预取消；Monty help 与工具位置对齐。首跑 1.98
+  `49068080696` 因 `service::spawn` 可见性（E0364/E0603）红，`6c791141`
+  修复；重跑 `49069585383` 又因测试的 `str::as_str`（E0658）红，`8fe2e844`
+  修复；`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission
+  走 hook ask，plan 门用合成目录）。1.98 `49073271508` 双绿；默认 build
+  `49073255286` 运行中。
+- **待办**：toolchain 拍板；M4 `[codemode]` 配置、提示段与观测；活体 opt-in
+  验收（读文件/MCP、取消）。

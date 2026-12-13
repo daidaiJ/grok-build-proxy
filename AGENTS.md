@@ -22,10 +22,10 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
-### codemode-m3 — in-progress（M1/M2 已发，M3 待开工）
-- **当前状态：** M1 ABI/catalog、M2 Monty spike 随 v1.0.91 发版（feature `codemode-monty` 默认关闭）；M3a 服务骨架未开工。
-- **关键证据：** v1.0.91 tag `3d0ff7b9`、build `49055675132`；spike `49002128424`；plan §16。
-- **验收标准：** M3a 内部 opt-in 脚本可读文件/MCP、取消不悬挂、不写历史；M3b 嵌套门与直接调用一致。
+### codemode-m3 — in-progress（M3 代码已提交，待 CI/拍板）
+- **当前状态：** M1/M2 随 v1.0.91 发版；M3a+M3b 代码提交 `498d1c83`/`84b4e80c`/`c2348150`，1.98 首跑 `49068080696` 因 `spawn` 可见性红，`6c791141` 修复并补 hook ask/rewrite、permission reject、plan-mode 测试；`8fe2e844` 修测试里的 `str::as_str`（E0658），`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission 走 hook ask，plan 门用合成目录）；1.98 `49073271508` 双绿，默认 build `49073255286` 运行中。
+- **关键证据：** 1.98 手动 workflow（Linux crate+shell 测试、Windows shell/pager-bin check）；plan §17。
+- **验收标准：** opt-in 脚本可读文件/MCP、取消不悬挂、不写历史/不产 ACP row；hook/permission/plan 拒绝脚本可见且不执行。
 - **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)
 
 ### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
@@ -88,7 +88,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — M1 ABI/catalog 与 M2 Monty spike 已绿并随 v1.0.91 发版（feature `codemode-monty` 默认关闭；Linux +94 s/+14.03 MB、Windows +219 s/+10.88 MB，五场景通过）；下一步 M3 会话服务 + 嵌套门，试点前拍板 toolchain；`codemode-port/monty-spike-2026-12-12.md`、`implementation-plan-2026-12-12.md` §16。
+- codemode 落地 — M1/M2 随 v1.0.91 发版；M3 会话服务 + 嵌套门代码已提交（`498d1c83` 起，`6c791141` 修复可见性并补门测试），1.98 重跑 `49069585383`；下一步 toolchain 拍板 + 活体验收；`codemode-port/implementation-plan-2026-12-12.md` §17。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
