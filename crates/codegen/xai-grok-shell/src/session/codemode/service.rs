@@ -262,6 +262,7 @@ mod tests {
     use agent_client_protocol as acp;
     use std::sync::Arc;
     use xai_acp_lib::AcpAgentGatewaySender;
+    use xai_grok_codemode::{Catalog, CatalogTool};
     use xai_grok_tools::implementations::grok_build::ReadFileTool;
     use xai_grok_tools::registry::types::ToolConfig;
 
@@ -508,33 +509,40 @@ mod tests {
         local
             .run_until(async {
                 let (mut actor, gateway_tx, gateway_rx) =
-                    actor_with_gateway(read_and_edit_toolset()).await;
+                    actor_with_gateway(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
                 let prompts = spawn_permission_gateway(gateway_rx, "reject-once");
                 install_permission_manager(
                     &mut actor,
-                    /*yolo=*/ false,
+                    /*yolo=*/ true,
                     AcpAgentGatewaySender::new(gateway_tx),
+                );
+                install_pre_tool_use_hooks(
+                    &mut actor,
+                    vec![pre_tool_use_spec(
+                        "test/ask-read",
+                        None,
+                        r#"echo '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"Confirm this run"}}'"#,
+                    )],
                 );
                 let dir = std::env::temp_dir().join(format!("codemode-{}", uuid::Uuid::new_v4()));
                 std::fs::create_dir_all(&dir).expect("create temp dir");
                 let path = dir.join("blocked.txt");
-                std::fs::write(&path, "a").expect("write temp file");
+                std::fs::write(&path, "secret").expect("write temp file");
 
                 let code = format!(
-                    "return search_replace(file_path={}, old_string=\"a\", new_string=\"b\")",
+                    "return read_file(target_file={})['text']",
                     serde_json::to_string(&path.display().to_string()).expect("json path")
                 );
                 let text = completed_text(run_one(&actor, request(&code)).await);
-                let unchanged = std::fs::read_to_string(&path).expect("read temp file");
                 let _ = std::fs::remove_dir_all(&dir);
 
                 assert!(text.contains("code_mode: error"), "{text}");
                 assert!(text.contains("permission denied"), "{text}");
+                assert!(!text.contains("secret"), "a denied read must not return content: {text}");
                 assert!(
                     prompts.load(Ordering::SeqCst) >= 1,
                     "a prompt must be shown"
                 );
-                assert_eq!(unchanged, "a", "a rejected nested call must not run");
             })
             .await;
     }
@@ -551,15 +559,45 @@ mod tests {
                 let path = dir.join("outside-plan.txt");
                 std::fs::write(&path, "a").expect("write temp file");
 
-                let code = format!(
-                    "return search_replace(file_path={}, old_string=\"a\", new_string=\"b\")",
-                    serde_json::to_string(&path.display().to_string()).expect("json path")
-                );
-                let text = completed_text(run_one(&actor, request(&code)).await);
+                // Edit tools stay out of the real catalog; this synthetic entry
+                // exercises the nested plan gate itself.
+                let catalog = Catalog::new(vec![CatalogTool::new(
+                    "search_replace",
+                    "Edit a file.",
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "file_path": { "type": "string" },
+                            "old_string": { "type": "string" },
+                            "new_string": { "type": "string" }
+                        },
+                        "required": ["file_path", "old_string", "new_string"]
+                    }),
+                    true,
+                )])
+                .expect("catalog");
+                let outcome = nested::execute(
+                    &actor,
+                    &catalog,
+                    "call-plan",
+                    0,
+                    "search_replace",
+                    serde_json::json!({
+                        "file_path": path.display().to_string(),
+                        "old_string": "a",
+                        "new_string": "b"
+                    }),
+                )
+                .await;
                 let unchanged = std::fs::read_to_string(&path).expect("read temp file");
                 let _ = std::fs::remove_dir_all(&dir);
 
-                assert!(text.contains("plan mode is active"), "{text}");
+                match outcome {
+                    Err(HostCallError::Rejected { message }) => {
+                        assert!(message.contains("plan mode is active"), "{message}");
+                    }
+                    other => panic!("expected a plan-mode rejection, got {other:?}"),
+                }
                 assert_eq!(unchanged, "a", "a plan-gated nested call must not run");
             })
             .await;
