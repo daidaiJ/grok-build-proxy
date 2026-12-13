@@ -1459,10 +1459,7 @@ impl SessionActor {
         let summary_budget_tokens =
             xai_chat_state::compaction_utils::compaction_summary_token_budget(
                 context_window,
-                sampling_config
-                    .as_ref()
-                    .and_then(|config| config.max_completion_tokens)
-                    .map(u64::from),
+                sampling_config.max_completion_tokens.map(u64::from),
             );
         let (generate_session_compact, summary_capped) =
             xai_chat_state::compaction_utils::cap_compaction_summary(
