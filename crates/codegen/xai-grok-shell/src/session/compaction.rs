@@ -2339,6 +2339,12 @@ impl SessionActor {
                 "summary_budget_tokens": summary_budget_tokens,
                 "summary_raw_chars": summary_raw_chars,
                 "summary_capped": summary_capped,
+                "prompt_tokens": compact_output.usage.as_ref().map(|u| u.prompt_tokens),
+                "cached_prompt_tokens": compact_output.usage.as_ref().map(|u| u.cached_prompt_tokens),
+                "cache_creation_prompt_tokens": compact_output
+                    .usage
+                    .as_ref()
+                    .map(|u| u.cache_creation_prompt_tokens),
                 "handoff_path": handoff_path.as_ref().map(|path| path.display().to_string()),
                 "two_pass_used": two_pass_used,
                 "segments_queued": segments_queued,

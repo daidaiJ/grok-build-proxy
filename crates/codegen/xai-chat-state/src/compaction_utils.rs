@@ -869,7 +869,7 @@ pub fn compaction_summary_token_budget(context_window: u64, max_output_tokens: O
 ///
 /// Cleans the raw model output first (tags/scratchpad/control-token defusing),
 /// then, when the cleaned handoff exceeds `max_tokens` (estimated at
-/// [`xai_token_estimation::BYTES_PER_TOKEN`]), keeps the head (goal + current
+/// `xai_token_estimation::BYTES_PER_TOKEN`), keeps the head (goal + current
 /// state) and the tail (current work + next step) around an explicit elision
 /// marker. The full transcript is persisted separately, so the marker tells the
 /// successor where to recover omitted detail.
