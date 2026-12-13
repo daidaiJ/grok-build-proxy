@@ -23,7 +23,7 @@ use super::catalog::SessionCatalog;
 use super::nested;
 
 /// Registers the service loop on the session's local set.
-pub(super) fn spawn(weak: Weak<SessionActor>, mut rx: mpsc::UnboundedReceiver<CodeModeEnvelope>) {
+pub(crate) fn spawn(weak: Weak<SessionActor>, mut rx: mpsc::UnboundedReceiver<CodeModeEnvelope>) {
     tokio::task::spawn_local(async move {
         while let Some((request, ack)) = rx.recv().await {
             let response = match weak.upgrade() {
@@ -255,10 +255,47 @@ impl HostCallBridge for ChannelBridge {
 mod tests {
     use super::*;
     use crate::session::acp_session::support::{
-        create_test_actor, install_pre_tool_use_hooks, pre_tool_use_spec, test_agent_with_tools,
+        activate_plan_mode, create_test_actor, install_permission_manager,
+        install_pre_tool_use_hooks, pre_tool_use_spec, read_and_edit_toolset,
+        test_agent_with_tools,
     };
+    use agent_client_protocol as acp;
+    use std::sync::Arc;
+    use xai_acp_lib::AcpAgentGatewaySender;
     use xai_grok_tools::implementations::grok_build::ReadFileTool;
     use xai_grok_tools::registry::types::ToolConfig;
+
+    /// Answers every permission prompt with `answer` and counts them.
+    fn spawn_permission_gateway(
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<xai_acp_lib::AcpClientMessage>,
+        answer: &'static str,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = prompts.clone();
+        tokio::task::spawn_local(async move {
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    xai_acp_lib::AcpClientMessage::RequestPermission(args) => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let _ = args
+                            .response_tx
+                            .send(Ok(acp::RequestPermissionResponse::new(
+                                acp::RequestPermissionOutcome::Selected(
+                                    acp::SelectedPermissionOutcome::new(
+                                        acp::PermissionOptionId::new(answer.as_str()),
+                                    ),
+                                ),
+                            )));
+                    }
+                    xai_acp_lib::AcpClientMessage::SessionNotification(args) => {
+                        let _ = args.response_tx.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        prompts
+    }
 
     fn request(code: &str) -> CodeModeRunRequest {
         CodeModeRunRequest {
@@ -269,10 +306,16 @@ mod tests {
         }
     }
 
-    async fn actor_with(tools: Vec<ToolConfig>) -> SessionActor {
-        let (gateway_tx, _gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+    async fn actor_with_gateway(
+        tools: Vec<ToolConfig>,
+    ) -> (
+        SessionActor,
+        tokio::sync::mpsc::UnboundedSender<xai_acp_lib::AcpClientMessage>,
+        tokio::sync::mpsc::UnboundedReceiver<xai_acp_lib::AcpClientMessage>,
+    ) {
+        let (gateway_tx, gateway_rx) = tokio::sync::mpsc::unbounded_channel();
         let (persistence_tx, _persistence_rx) = tokio::sync::mpsc::unbounded_channel();
-        let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+        let actor = create_test_actor(0, 256_000, 85, gateway_tx.clone(), persistence_tx).await;
         *actor.agent.borrow_mut() = test_agent_with_tools(tools).await;
         actor
             .workspace_ops
@@ -284,6 +327,11 @@ mod tests {
                 None,
             )
             .expect("bind_local_session must succeed");
+        (actor, gateway_tx, gateway_rx)
+    }
+
+    async fn actor_with(tools: Vec<ToolConfig>) -> SessionActor {
+        let (actor, _gateway_tx, _gateway_rx) = actor_with_gateway(tools).await;
         actor
     }
 
@@ -373,6 +421,146 @@ mod tests {
                 req.cancelled.store(true, Ordering::SeqCst);
                 let text = completed_text(run_one(&actor, req).await);
                 assert!(text.contains("error (cancelled)"), "{text}");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hook_ask_forces_prompt_and_approved_call_runs() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (mut actor, gateway_tx, gateway_rx) =
+                    actor_with_gateway(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
+                let prompts = spawn_permission_gateway(gateway_rx, "allow-once");
+                install_permission_manager(&mut actor, true, AcpAgentGatewaySender::new(gateway_tx));
+                install_pre_tool_use_hooks(
+                    &mut actor,
+                    vec![pre_tool_use_spec(
+                        "test/ask-read",
+                        None,
+                        r#"echo '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"Confirm this run"}}'"#,
+                    )],
+                );
+                let dir = std::env::temp_dir().join(format!("codemode-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let path = dir.join("ask.txt");
+                std::fs::write(&path, "approved by the user").expect("write temp file");
+
+                let code = format!(
+                    "return read_file(target_file={})['text']",
+                    serde_json::to_string(&path.display().to_string()).expect("json path")
+                );
+                let text = completed_text(run_one(&actor, request(&code)).await);
+                let _ = std::fs::remove_dir_all(&dir);
+
+                assert!(text.contains("approved by the user"), "{text}");
+                assert_eq!(
+                    prompts.load(Ordering::SeqCst),
+                    1,
+                    "a hook ask must force exactly one prompt even under yolo"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hook_rewrite_replaces_the_nested_call_arguments() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let mut actor = actor_with(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
+                let dir = std::env::temp_dir().join(format!("codemode-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let actual = dir.join("actual.txt");
+                let missing = dir.join("missing.txt");
+                std::fs::write(&actual, "rewritten target").expect("write temp file");
+                let rewrite = serde_json::json!({
+                    "hookSpecificOutput": {
+                        "updatedInput": { "target_file": actual.display().to_string() }
+                    }
+                });
+                install_pre_tool_use_hooks(
+                    &mut actor,
+                    vec![pre_tool_use_spec(
+                        "test/rewrite-read",
+                        None,
+                        &format!("echo '{rewrite}'"),
+                    )],
+                );
+
+                let code = format!(
+                    "return read_file(target_file={})['text']",
+                    serde_json::to_string(&missing.display().to_string()).expect("json path")
+                );
+                let text = completed_text(run_one(&actor, request(&code)).await);
+                let _ = std::fs::remove_dir_all(&dir);
+
+                assert!(text.contains("rewritten target"), "{text}");
+                assert!(!text.contains("missing.txt"), "{text}");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn permission_reject_reaches_the_script_without_running_the_tool() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (mut actor, gateway_tx, gateway_rx) =
+                    actor_with_gateway(read_and_edit_toolset()).await;
+                let prompts = spawn_permission_gateway(gateway_rx, "reject-once");
+                install_permission_manager(
+                    &mut actor,
+                    /*yolo=*/ false,
+                    AcpAgentGatewaySender::new(gateway_tx),
+                );
+                let dir = std::env::temp_dir().join(format!("codemode-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let path = dir.join("blocked.txt");
+                std::fs::write(&path, "a").expect("write temp file");
+
+                let code = format!(
+                    "return search_replace(file_path={}, old_string=\"a\", new_string=\"b\")",
+                    serde_json::to_string(&path.display().to_string()).expect("json path")
+                );
+                let text = completed_text(run_one(&actor, request(&code)).await);
+                let unchanged = std::fs::read_to_string(&path).expect("read temp file");
+                let _ = std::fs::remove_dir_all(&dir);
+
+                assert!(text.contains("code_mode: error"), "{text}");
+                assert!(text.contains("permission denied"), "{text}");
+                assert!(
+                    prompts.load(Ordering::SeqCst) >= 1,
+                    "a prompt must be shown"
+                );
+                assert_eq!(unchanged, "a", "a rejected nested call must not run");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn plan_mode_rejects_nested_edits_outside_the_plan_file() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let actor = actor_with(read_and_edit_toolset()).await;
+                activate_plan_mode(&actor);
+                let dir = std::env::temp_dir().join(format!("codemode-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let path = dir.join("outside-plan.txt");
+                std::fs::write(&path, "a").expect("write temp file");
+
+                let code = format!(
+                    "return search_replace(file_path={}, old_string=\"a\", new_string=\"b\")",
+                    serde_json::to_string(&path.display().to_string()).expect("json path")
+                );
+                let text = completed_text(run_one(&actor, request(&code)).await);
+                let unchanged = std::fs::read_to_string(&path).expect("read temp file");
+                let _ = std::fs::remove_dir_all(&dir);
+
+                assert!(text.contains("plan mode is active"), "{text}");
+                assert_eq!(unchanged, "a", "a plan-gated nested call must not run");
             })
             .await;
     }
