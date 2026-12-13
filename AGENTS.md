@@ -26,6 +26,7 @@
 - **当前状态：** M1/M2 随 v1.0.91 发版；M3a+M3b 代码提交 `498d1c83`/`84b4e80c`/`c2348150`，1.98 首跑 `49068080696` 因 `spawn` 可见性红，`6c791141` 修复并补 hook ask/rewrite、permission reject、plan-mode 测试；`8fe2e844` 修测试里的 `str::as_str`（E0658），`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission 走 hook ask，plan 门用合成目录）；1.98 `49073271508` 与默认 build `49073255286` 双绿。
 - **关键证据：** 1.98 手动 workflow（Linux crate+shell 测试、Windows shell/pager-bin check）；plan §17。
 - **验收标准：** opt-in 脚本可读文件/MCP、取消不悬挂、不写历史/不产 ACP row；hook/permission/plan 拒绝脚本可见且不执行。
+- **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
 - **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)
 
 ### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
