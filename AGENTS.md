@@ -22,6 +22,12 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
+### codemode-m3 — in-progress（M1/M2 已发，M3 待开工）
+- **当前状态：** M1 ABI/catalog、M2 Monty spike 随 v1.0.91 发版（feature `codemode-monty` 默认关闭）；M3a 服务骨架未开工。
+- **关键证据：** v1.0.91 tag `3d0ff7b9`、build `49055675132`；spike `49002128424`；plan §16。
+- **验收标准：** M3a 内部 opt-in 脚本可读文件/MCP、取消不悬挂、不写历史；M3b 嵌套门与直接调用一致。
+- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)
+
 ### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
 - **状态：** 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽随 v1.0.91 发版并部署（binary `3e264af5…`）；输入裁剪按缓存净收益暂不做。详情：`docs-local/compaction-handoff-2026-12-13.md`。
 
