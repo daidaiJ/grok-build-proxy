@@ -5471,7 +5471,7 @@ Steer 模式下改为回合内安全点插话，复用模型已缓存的上下�
   `line_start`/`line_end` 可定位；块头在索引缺失时仍可用。
 - 压缩请求日志出现 `cached_prompt_tokens > 0`；命中率低于 50% 时再评估输入裁剪。
 
-## v1.0.92 — 待发（Code Mode M3：会话服务与嵌套门）
+## v1.0.92 — 已发（Code Mode M3：会话服务与嵌套门）
 
 ### 动机
 
@@ -5511,6 +5511,22 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   permission reject（脚本收到 `permission denied`，未返回文件内容）、
   plan mode 拒绝（合成目录条目，文件未改）、预取消不悬挂。
 - 待活体：`GROK_CODEMODE=1` + 1.98 二进制下读文件/MCP、取消、MCP 调用。
+
+### 发版（v1.0.92）
+
+- tag `v1.0.92` → `94c2fd58`；release run `49078329180` 成功。
+- Windows zip 64,419,123 B，sha256
+  `6a4c10e4960681f2dc6779fab37c353cf2b00d5afe54429c4256b3bde751618a`。
+- 解包 `grok2.exe` sha256
+  `09e315315cd1ce0e9a44a48e24a75565e1b2833787e2b45169f1398165a2b418`，
+  `--version` = `grok2 1.0.92 (94c2fd588d46)`。
+- 本机三处部署同 hash `09e31531…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`。运行中的 TUI 仍是
+  1.0.91（`grok2.exe.running-1.0.91-3e264af5`），重启 TUI 后生效 1.0.92。
+- 回滚（1.0.91，hash `3e264af5…`）：`grok2.exe.1.0.91-3e264af5.bak`、
+  `grok.exe.bak-1.0.91-3e264af5`、`agent.exe.bak-1.0.91-3e264af5`。
+- 标准 release 不含 `codemode-monty` feature；本地开启 codemode 需另行
+  构建 1.98 + `--features codemode-monty` 的 Windows 二进制。
 
 ### 待办
 
