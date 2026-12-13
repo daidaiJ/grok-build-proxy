@@ -5504,8 +5504,8 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   check shell/pager-bin。首跑 `49068080696` 红（`spawn` 可见性 E0364/E0603），
   `6c791141` 修复；重跑 `49069585383` 红（测试里 `str::as_str` E0658），
   `8fe2e844` 修复；`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，
-  permission 走 hook ask，plan 门用合成目录）。1.98 `49073271508` 双绿，
-  默认 build `49073255286` 运行中。
+  permission 走 hook ask，plan 门用合成目录）。1.98 `49073271508` 与
+  默认 build `49073255286` 双绿。
 - 单测：catalog 选择/排除、help/ALL_TOOLS、嵌套读文件不写历史、hook deny、
   hook ask（yolo 下仍弹一次并放行）、hook rewrite（脚本读到改写后的路径）、
   permission reject（脚本可见且文件未改）、plan mode 拒绝（文件未改）、
