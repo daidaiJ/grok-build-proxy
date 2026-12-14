@@ -86,17 +86,18 @@ fork 没有文件读缓存，qwen 那项 bookkeeping 不用带。验收：改写
 **风险**：模型不主动搜索 = 静默能力退化；子代理绕过桥拿全量；prompt 里的工具指引随声明集变化。
 **判断**：先做 1.1 量出内置工具 schema 占多少 idle cost，再决定；收益不足两位数百分比就不做。
 
-### 1.4 定时任务闸门 🟢 P2（小件，省的是真金）
+### 1.4 定时任务闸门 ✅ Tier A 已落地（Tier B 待排期）
 
 **qwen 的设计**（`docs/users/features/scheduled-tasks.md`）：`CronCreate` 可带 `gate` 命令，
 到点先跑；静默退出 0 就整轮跳过（不建 turn、不进对话、不调模型），有输出才把输出作为数据
 附着到 prompt。失败/超 60 秒报一次后静默计数。适合"平时安静、变化才动"的轮询。
 
-**fork 现状**：`scheduler_create` 只有 `interval` / `prompt` / `durable` / `fire_immediately`
-（`xai-grok-tools/src/implementations/grok_build/scheduler/create.rs`），到期无条件跑一轮。
-
-**移植**：加可选 `gate` 命令字段，到期先执行、无非空 stdout 则跳过并记账；权限复用 shell
-命令审批规则。轮询类任务（PR/CI/部署）从"每 N 分钟一次模型调用"降到接近 0。
+**fork 现状 / 实现**：`scheduler_create` 增加可选 `gate`（≤2048 字符，一次性任务拒绝）。
+到期由 `SchedulerActor` 在模型外执行：quiet 跳过、输出截 16 KiB 附在 prompt 后、失败
+首错报一次后静默计数；`gate_status` 随任务持久化并在 `scheduler_list` 展示。gate 的创建/
+修改复用 `scheduler_create` 审批并拒绝 subagent；Tier B 的固定权限版见
+`docs-local/scheduled-headless-runner.md` §4.1/§6.3。实现与测试在
+`xai-grok-tools/src/implementations/grok_build/scheduler/gate.rs`。
 
 ### 1.5 不移植：`/stats` 扩展
 

@@ -4,7 +4,9 @@
 > 取代 2026-12-12 的 Phase 2 草稿（同文件旧版），保留其安全边界与 AV 处理结论。
 >
 > 对标源码版本：DeepSeek harness `4b399c39a6`、zcode `a4b44451`、MiniMax Code
-> `30dd6f2`、Kimi Code `21406fb`。源码指针见附录 B。
+> `30dd6f2`、Kimi Code `21406fb`、qwen-code `84b5b53f`（1.0 preview，
+> `docs/users/features/scheduled-tasks.md`、`packages/core/src/services/cron-gate.ts`）。
+> 源码指针见附录 B。
 >
 > 已落地基线：Phase 1 的 `/loop`、墙钟日程（`19:00` / `weekdays 19:00`）、
 > session actor、单会话 50 条上限、interval 任务 7 天 TTL，随 v1.0.90/91 发版。
@@ -31,6 +33,10 @@
 9. **本机 50 条 host job、单会话 50 条 loop、prompt 8 KiB、最短间隔 60 秒。**
 10. **v1 不做外部 IM/webhook 投递、不做远程创建、不做 `kind: command`。**
     需要多脚本管线时用 skill + prompt，由 agent 在固定权限内执行。
+11. **Gate 与模型无关。** 到期先跑一条创建时确认过的 shell 命令；静默退出 0
+    就跳过整轮（不建 turn、不进对话、不调模型），有输出才作为数据附着到
+    prompt。失败/超时只报一次，之后静默计数直到恢复。Tier A 先落地，Tier B
+    的 `execution.gate` 复用同一语义。
 
 ## 1. 问题与边界
 
@@ -61,25 +67,27 @@
 
 - **Tier A 已落地**：`scheduler_create/list/delete`、`SchedulerActor`、
   `durable` 资源持久化、单会话 50 条、interval 7 天 TTL、每次 fire 走
-  loop subagent。本文只补两项行为：subagent 调用拒绝、prompt 8 KiB 上限。
-- **Tier B 未实现**：本文定义 job schema、CLI、run-due、headless exec、
-  session lease、timer 安装与验收。实现按 §10 分期，不随本轮代码提交。
+  loop subagent。本轮补三项行为：prompt 8 KiB 上限、`gate` 命令、
+  gate 的 subagent 拒绝（普通 `scheduler_*` 调用仍对 loop 子代理开放，
+  因为它需要更新/删除自己的任务）。Tier B 未实现：本文定义 job schema、
+  CLI、run-due、headless exec、session lease、timer 安装与验收，按 §10
+  分期实现。
 
-## 2. 四家对标
+## 2. 五家对标
 
 ### 2.1 对照表
 
-| 维度 | DeepSeek harness | zcode | MiniMax Code | Kimi Code | 本 fork 定稿 |
-|---|---|---|---|---|---|
-| 调度宿主 | Host Schedule service，内存加载 + SQLite | desktop main 进程，20s 轮询 | agent daemon 的 cron 模块 | agent-core 会话内 cron actor，1s tick | Tier A 进程内 actor；Tier B OS timer + `run-due` |
-| 表达式 | RFC 5545 + IANA 时区 | `scheduleRule` 权威，`cronExpr` 兼容 | 5 段 cron / once，IANA 时区 | 5 段 cron，本地时区 | `once` / `interval` / `calendar(cron+tz)` |
-| 投递目标 | 现有会话 / 首次新建复用 / 每次新建 | `targetTaskId` 绑当前会话，否则新建 task | root / sessionId / new + `keepSessions` | 当前会话 | 同 DeepSeek 三种 + `keep_sessions` |
-| 错过处理 | 重启补 one-shot；recurring 只补最近一次 | 5 分钟宽限外记 skipped，不补跑 | 未见统一补跑策略 | 合并为一次，带 `coalescedCount` | 每 job 可选 `latest`/`skip`，默认 `latest` |
-| 幂等 | 投递记录，不保证 exactly-once | `runId=automationId:scheduledAt` + 事务认领 | BusyQueue latest-wins | `cron.add/delete/cursor` + in-flight | `run_key` + SQLite 主键 + claim token + 心跳 |
-| 并发 | 同一会话 due 任务可合并一条消息 | claim 单飞 + 派发状态机 | 同 cron 忙时入队，已运行则 skip | agent loop 忙时不下发 | 全局 tick 锁 + 每 job 单飞 + 默认 1 并发 |
-| 上限/保留 | 记录 30 天/200 条 | 20 条 automation | `keepSessions` 默认 3 | 50 条/会话，prompt 8 KiB，7 天过期 | 50 host + 50 会话，prompt 8 KiB，90 天/1000 条 run |
-| 模型工具 | 4 个 schedule 工具，subagent 拒绝 | 会话内创建，管理页可编辑 | 配置面为主 | `CronCreate/List/Delete` | Tier A 沿用；Tier B 模型不可写 |
-| 权限边界 | Host 与模型同权，靠 subagent 拒绝收口 | 派发透传 `mode` | session/channel 配置 | 会话内，跟随会话权限 | headless 固定 profile + allow 规则，禁 yolo |
+| 维度 | DeepSeek harness | zcode | MiniMax Code | Kimi Code | qwen-code 1.0 | 本 fork 定稿 |
+|---|---|---|---|---|---|---|
+| 调度宿主 | Host Schedule service，内存加载 + SQLite | desktop main 进程，20s 轮询 | agent daemon 的 cron 模块 | agent-core 会话内 cron actor，1s tick | 会话内 CronScheduler；durable 任务文件 + daemon | Tier A 进程内 actor；Tier B OS timer + `run-due` |
+| 表达式 | RFC 5545 + IANA 时区 | `scheduleRule` 权威，`cronExpr` 兼容 | 5 段 cron / once，IANA 时区 | 5 段 cron，本地时区 | 5 段 cron（本地时区）；interval 归一成 cron | `once` / `interval` / `calendar(cron+tz)` |
+| 投递目标 | 现有会话 / 首次新建复用 / 每次新建 | `targetTaskId` 绑当前会话，否则新建 task | root / sessionId / new + `keepSessions` | 当前会话 | current / unbound / durable；channel 投递 | 同 DeepSeek 三种 + `keep_sessions` |
+| 错过处理 | 重启补 one-shot；recurring 只补最近一次 | 5 分钟宽限外记 skipped，不补跑 | 未见统一补跑策略 | 合并为一次，带 `coalescedCount` | 忙时等到 idle，只补一次；durable 重启恢复 | 每 job 可选 `latest`/`skip`，默认 `latest` |
+| 幂等 | 投递记录，不保证 exactly-once | `runId=automationId:scheduledAt` + 事务认领 | BusyQueue latest-wins | `cron.add/delete/cursor` + in-flight | task id + minute slot，无 exactly-once | `run_key` + SQLite 主键 + claim token + 心跳 |
+| 并发 | 同一会话 due 任务可合并一条消息 | claim 单飞 + 派发状态机 | 同 cron 忙时入队，已运行则 skip | agent loop 忙时不下发 | 每会话 1s tick；idle 才入队 | 全局 tick 锁 + 每 job 单飞 + 默认 1 并发 |
+| 上限/保留 | 记录 30 天/200 条 | 20 条 automation | `keepSessions` 默认 3 | 50 条/会话，prompt 8 KiB，7 天过期 | 50/会话；recurring 默认 7 天；gate 2 KiB | 50 host + 50 会话，prompt 8 KiB，90 天/1000 条 run |
+| 模型工具 | 4 个 schedule 工具，subagent 拒绝 | 会话内创建，管理页可编辑 | 配置面为主 | `CronCreate/List/Delete` | `CronCreate/List/Delete` + gate | Tier A 沿用；Tier B 模型不可写 |
+| 权限边界 | Host 与模型同权，靠 subagent 拒绝收口 | 派发透传 `mode` | session/channel 配置 | 会话内，跟随会话权限 | 会话内全工具；durable 经 daemon；gate 按 Monitor 规则确认 | headless 固定 profile + allow 规则，禁 yolo |
 
 ### 2.2 各家要点与本 fork 的取舍
 
@@ -122,9 +130,37 @@
 - 不采用：只支持本地时区。Tier B 的 job 必须显式带 IANA 时区，避免跨时区/
   夏令时漂移。
 
+**qwen-code 1.0（采用 gate 与运行期语义）**
+
+- 采用：
+  - 会话内 cron + durable 任务文件双层：`/loop` 默认只活在进程里，`durable`
+    才落盘并跨重启；Tier A 与它同构。
+  - 1 秒 tick、只在会话 idle 时入队；忙时到点的 fire 合并为一次，不逐次追。
+  - `CronCreate` 的 interval 糖衣（`5m`/`2h`/`1d`）、5 段 cron、单会话
+    50 条、recurring 7 天过期、一次性提醒 fire 后自删。
+  - **gate**：创建时存一条 shell 命令，到点先在模型外跑。stdout 为空且
+    退出 0 → 整轮跳过，不进对话、不建 turn；有输出 → 输出作为数据附着到
+    prompt（`<gate-output>`，`<` 转义为 `&lt;`，stdout 截 16 KiB）；失败、
+    超 60 秒、二进制输出 → 首错报一次，之后静默计数，恢复后清零。
+  - gate 状态随任务持久化：`lastOutcome`、`quietSinceDelivery`、
+    `lastDeliveredAt`、`consecutiveFailures`、`lastError`；`CronList` 直接
+    展示 streak。一次性任务不能带 gate（静默就把唯一一次机会吞掉）。
+  - gate 命令按 `Monitor` 命令确认一次，持久化任务重启后按“保存的 allow
+    规则 / 只读检查 / auto|yolo”决定能否无人值守运行。
+- 调整：
+  - 本 fork 的 Tier A gate 先复用 `scheduler_create` 的工具审批作为“创建时
+    确认”，不引入第二套 Monitor 规则匹配；因此禁止 subagent 创建或修改
+    gate，且 Tier A 的 gate 在会话进程内运行。
+  - Tier B 把 gate 放进 `execution.gate`，由 job 创建时固化的 profile 与
+    allow 规则裁决；不读交互审批豁免。
+  - 时区：Tier A 保持本地时区（与现有 `/loop` 一致）；Tier B 仍要求 IANA
+    时区。
+- 不采用：channel/IM 投递、Web Shell、无人值守的 `/loop`（no prompt）模式；
+  v1 仍只做本机会话。
+
 ### 2.3 收敛结论
 
-四家共同收敛到五件事：**显式的 next_run_at、run 级幂等键、单飞、错过合并、
+五家共同收敛到五件事：**显式的 next_run_at、run 级幂等键、单飞、错过合并、
 可查的运行记录**。分歧集中在三处：调度宿主（会话内 vs 常驻）、创建权限
 （模型 vs 用户）、错过策略（补 vs 跳）。本 fork 的选择是：
 
@@ -145,8 +181,12 @@
 - 终止：TUI 进程退出即停；interval 任务 7 天 TTL；单会话 50 条。
 - 日程：`5m` / `2h` / `1d` / `60s`、`19:00`、`weekdays 19:00`。
 - 模型面：`scheduler_create` 支持 `task_id` 原地更新、`fire_immediately`。
-- 新增约束：subagent 调用直接拒绝；prompt 上限 8 KiB；`durable` 不改变
-  “只在本地会话进程内执行”的语义。
+- `gate`：可选 shell 命令，创建/更新时校验（非空、≤2048 字符、不能只有
+  注释）。到期先在模型外执行：静默退出 0 → 记一次 quiet fire 并跳过本轮；
+  有输出 → 截 16 KiB 后作为数据附在 prompt 后；失败/超 60 秒 → 首错报一次，
+  之后静默计数。一次性任务与 gate 互斥；subagent 不能创建或修改 gate。
+- 新增约束：prompt 上限 8 KiB；`durable` 不改变“只在本地会话进程内执行”
+  的语义。
 
 ### 3.2 Tier B：host 计划
 
@@ -168,8 +208,9 @@
 3. 模型工具创建的任务，`durable` 最多恢复为会话内任务，不注册 OS timer。
 4. 任何“把 loop 升级成 host 计划”的操作都必须重新走 TTY 确认，不能由已有
    job 或模型调用隐式升级。
-5. subagent 对 `scheduler_*` 的调用返回明确错误；fork 出的会话不继承父会话
-   的 Tier A 任务（Kimi 的 fork 语义）。
+5. subagent 不能创建或修改 `gate`（gate 在模型外无人值守执行）；普通
+   `scheduler_*` 调用保留给 loop 子代理，用于更新/删除它自己的任务。
+   fork 出的会话不继承父会话的 Tier A 任务（Kimi 的 fork 语义）。
 
 ## 4. 领域模型
 
@@ -196,6 +237,7 @@
 | 字段 | 约束 |
 |---|---|
 | `kind` | 固定 `agent`；v1 不支持 `command` |
+| `gate` | 可选；≤2048 字符的 shell 命令。到点先在模型外执行，静默退出 0 则整轮跳过；有输出则作为数据附在 prompt 后。只能由本地交互用户创建，不允许 subagent 写入 |
 | `prompt` | 1–8192 bytes UTF-8 |
 | `skill` | 可选；skill 名 |
 | `skill_sha256` | 有 `skill` 时必填；运行前校验 |
@@ -456,9 +498,16 @@ grok2 schedule supervise --job <job-id> --run-key <run-key> --token <nonce>
    写 `pid`/`started_at`/`heartbeat_at`。
 3. 解析 skill（项目 → 用户 → bundled），校验 `skill_sha256`；不匹配则
    `failed: skill_changed` 并暂停 job。
-4. 用固定 profile + allow 规则构建 agent；不读用户交互配置中的审批豁免。
-5. 执行 prompt；每 30 秒写心跳；工具调用/结果照常进会话 transcript。
-6. 写终态：`succeeded` / `failed` / `timeout`；更新 `job_state` 的
+4. 若 job 有 `execution.gate`：按创建时固化的 profile/allow 规则在 job 的
+   cwd 下前台执行，超时 60 秒。stdout 去控制字符、`<` 转义后截 16 KiB。
+   - 空 stdout + 退出 0：run 记 `skipped: gate_quiet`，写 gate 状态后结束，
+     不构建 agent。
+   - 有输出：附在 prompt 后（`<gate-output>`，标注为命令数据）继续。
+   - 非零/超时：首错写 `failed: gate_failed` / `timeout: gate_timeout` 并
+     投递一次说明，后续静默计数；不推进 agent。
+5. 用固定 profile + allow 规则构建 agent；不读用户交互配置中的审批豁免。
+6. 执行 prompt；每 30 秒写心跳；工具调用/结果照常进会话 transcript。
+7. 写终态：`succeeded` / `failed` / `timeout`；更新 `job_state` 的
    `last_run_at`、`consecutive_failures`、`pause_reason`。
 
 `schedule exec` 拒绝以下情况：签名无效、job 已删除、run 不是 claimed、
@@ -490,6 +539,9 @@ token 不匹配、job 处于 paused/completed/failed、已有同 job 的 running
 | 现象 | `error_class` | 处理 |
 |---|---|---|
 | 非零退出码 | `agent_failed` | 退避重试 |
+| gate 非零退出 | `gate_failed` | 首错投递一次；后续静默计数，不计 agent 连续失败 |
+| gate 超 60 秒 | `gate_timeout` | 同 `gate_failed` |
+| gate 被 allow 规则拒绝 | `gate_blocked` | 首错投递一次；提示补规则或停用 gate |
 | 超过 run 超时 | `timeout` | 不自动重试；计入连续失败，3 次后暂停 |
 | runner 崩溃/心跳丢失 | `runner_lost` | 重试 |
 | `PermissionDenied` / Windows 5 | `access_denied` | 重试 1 次后暂停 |
@@ -507,7 +559,8 @@ token 不匹配、job 处于 paused/completed/failed、已有同 job 的 running
 `schedule add` 写 draft 后做两档检查：
 
 - **preflight（默认）**：exe 存在且 `--version` 5 秒内返回；cwd/skill/脚本路径
-  在允许范围；cron 能算出下一次；delivery 会话存在；profile/allow 规则可解析。
+  在允许范围；cron 能算出下一次；delivery 会话存在；profile/allow 规则可解析；
+  `execution.gate` 非空、≤2048 字符、shell 可解析，且 allow 规则覆盖它。
 - **trial run（可选 `--trial run`）**：用与正式 fire 相同的 spawn 路径和权限
   跑一次，流式回显输出，检查退出码与产物。适合日报这类可重跑的 job；有外部
   副作用的 job 用 preflight。
@@ -539,8 +592,10 @@ token 不匹配、job 处于 paused/completed/failed、已有同 job 的 running
    `0600` 密钥文件或 OS keychain。签名覆盖除 `signature` 外的 canonical JSON。
 3. **模型与 host 分离**：`scheduler_*` 没有 host 能力；`schedule add` 要求
    TTY；TUI 确认页显示完整 job 与 timer 命令。
-4. **不存命令**：job 只存 prompt/skill/cwd/模型/权限；runner 固定调用当前
-   `grok2`。prompt 里的 shell 走 agent 工具权限、审计和 allow 规则。
+4. **命令面最小化**：job 默认只存 prompt/skill/cwd/模型/权限；runner 固定调用
+   当前 `grok2`。唯一允许存储的 shell 命令是 `execution.gate`，必须在创建/
+   编辑确认页完整显示并经本地交互用户确认，模型、subagent 与远程端不能写入。
+   prompt 里的 shell 走 agent 工具权限、审计和 allow 规则。
 5. **cwd trust**：只允许 trust store 中的本地路径；拒绝 UNC、网络盘、`..`、
    symlink 逃逸、系统目录。
 6. **权限固定**：headless 禁 `--yolo`；`permission_profile` 与 `allow_rules`
@@ -588,6 +643,7 @@ job 文件不存密钥，但 prompt 可能包含业务信息。备份/云同步
 grok2 schedule add --name "工作日日报" --weekdays 19:00 \
   --prompt-file D:\tmp\daily-report.txt --skill daily-report \
   --cwd D:\CODE\ai\daily-report --model relay/deepseek-flash \
+  --gate-file D:\tmp\check-report.txt \
   --permission-profile workspace-write \
   --allow "Bash(python scripts/index_logs.py:*)" \
   --allow "Write(reports/**)" \
@@ -626,8 +682,10 @@ grok2 schedule rekey
 
 ### 8.3 `/schedule` 页面
 
-- 列表：name、状态、下次触发、最近结果、连续失败数。
-- 详情：规则、delivery、cwd/skill/model、allow 规则、未来 3 次、records。
+- 列表：name、状态、下次触发、最近结果、连续失败数、gate 的 quiet/failure
+  计数。
+- 详情：规则、delivery、cwd/skill/model、allow 规则、gate 命令、未来 3 次、
+  records。
 - 操作：pause/resume/run-now/remove；创建与编辑走 CLI 同一套校验和确认页。
 - 记录：默认最新 20 条，可加载更多；显示 scheduled_at、状态、耗时、退出码、
   error_class、会话跳转。
@@ -670,8 +728,8 @@ grok2 schedule rekey
 | 阶段 | 范围 | 验收 |
 |---|---|---|
 | S0（已完成） | Tier A `/loop`、墙钟日程、durable、50 条、7 天 TTL | v1.0.90/91 已发 |
-| S1 | job schema、签名/ACL、`schedule add/list/show/edit/remove`、preflight | 手改 job 验签失败；非 TTY 拒建 |
-| S2 | run 台账、`run-due`、`schedule supervise/exec`、Windows timer、失败分类/退避 | TUI 关闭后到点产出；同 run_key 只执行一次 |
+| S1 | job schema、签名/ACL、`schedule add/list/show/edit/remove`、preflight、gate 校验/确认 | 手改 job 验签失败；非 TTY 拒建；subagent/模型无法写入 gate |
+| S2 | run 台账、`run-due`、`schedule supervise/exec`、Windows timer、gate 执行与状态、失败分类/退避 | TUI 关闭后到点产出；同 run_key 只执行一次；quiet gate 不建 turn |
 | S3 | 三种 delivery、session lease/inbox、active hours、run-now、records | TUI 开着进当前会话；关着 headless；忙时 latest-wins |
 | S4 | `/schedule` 页面、通知、Linux/macOS timer、rekey、清理 | 与 CLI 行为一致；三平台 timer 冒烟 |
 
@@ -695,6 +753,11 @@ Tier A 的衔接点，优先级高于 S4 的 UI。
 - [ ] 手改 job 的 prompt/cwd/schedule → 验签失败，`run-due` 拒绝执行。
 - [ ] 其他本机用户读取 `~/.grok/schedules` 被 ACL 拒绝。
 - [ ] job 指定任意 exe / UNC cwd / `..` 逃逸 → 创建被拒。
+- [ ] gate 为空/只有注释/超过 2048 字符 → 创建被拒；subagent 创建或修改
+      gate 返回明确错误；一次性任务不能带 gate。
+- [ ] gate 静默退出 0 → 不建 turn、不进对话，cadence 仍推进；有输出 → 输出
+      以 `<gate-output>` 数据块附在 prompt 后，`<` 已转义。
+- [ ] gate 失败/超 60 秒 → 首错报一次，后续静默计数；恢复后计数清零。
 
 **调度与幂等**
 
@@ -730,8 +793,8 @@ Tier A 的衔接点，优先级高于 S4 的 UI。
 
 | 现有件 | 定稿后的角色 | 需要的小修 |
 |---|---|---|
-| `scheduler_create/list/delete` | Tier A 模型面 | 加 subagent 拒绝；prompt 8 KiB |
-| `SchedulerActor` | Tier A 执行与恢复 | 不改调度语义；补 run 级 fired/skipped/missed 观测 |
+| `scheduler_create/list/delete` | Tier A 模型面 | 已加 gate 字段、8 KiB prompt 上限、gate 的 subagent 拒绝 |
+| `SchedulerActor` | Tier A 执行与恢复 | 已加到期 gate 执行、gate 状态记账与 quiet skip |
 | `SchedulerCreateInput.durable` | 会话 resume 恢复 | 文档明确不注册 OS timer |
 | `MAX_SCHEDULED_TASKS=50` | Tier A 上限 | 与 host 50 条独立计数 |
 | `RECURRING_TASK_TTL_DAYS=7` | interval 任务 TTL | wall-clock 不设 TTL |
@@ -740,6 +803,8 @@ Tier A 的衔接点，优先级高于 S4 的 UI。
 
 新增模块（S1–S3）：
 
+- `xai-grok-tools` 的 `scheduler/gate.rs`（Tier A 已实现：校验、执行、状态
+  记账、prompt 包装）；
 - `xai-grok-shell` 的 `schedule` 子命令与 CLI 参数解析；
 - `schedule` 领域 crate/模块：job schema、签名、cron 计算、run 台账；
 - `run-due`/`supervise`/`exec`/`install-timer` 子命令；
@@ -807,3 +872,8 @@ Tier A 的衔接点，优先级高于 S4 的 UI。
 - Kimi Code `21406fb`
   - `packages/agent-core-v2/src/features/cron/cronService.ts`
   - `packages/agent-core-v2/src/features/cron/tools/cron-create/cron-create.ts`
+- qwen-code `84b5b53f`
+  - `docs/users/features/scheduled-tasks.md`
+  - `packages/core/src/services/cronScheduler.ts`
+  - `packages/core/src/services/cron-gate.ts`
+  - `packages/core/src/tools/cron-create.ts`
