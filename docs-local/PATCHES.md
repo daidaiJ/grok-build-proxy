@@ -214,6 +214,33 @@ extra_headers = { "x-opencode-session" = "${session_id}" }
     `disabled_models` 才移出目录、内置 plumbing 模型（web_search/image_description/
     子代理/次要模型）按设计隐藏
 
+## 定时任务 gate（Tier A，2026-12-14）
+
+> 来源：qwen-code 1.0 `docs/users/features/scheduled-tasks.md` 与
+> `packages/core/src/services/cron-gate.ts`。设计已并入
+> `scheduled-headless-runner.md` §2（五家对标）/§3.1/§4.1/§6.3/§11。
+
+- `xai-grok-tools/.../scheduler/gate.rs`（新增）：`gate_command_error`（非空、
+  ≤2048 字符、无 NUL、非纯注释）、`run_gate`（会话 shell/cwd/env、60 秒超时、
+  stdout 16 KiB、二进制/非零失败）、`apply_gate_result`（quiet/delivered/failed
+  streak）、`gated_fire_prompt` / `gate_failure_notice`（`<gate-output>`、
+  `<` 转义、stderr tail）。
+- `scheduler/types.rs`：`ScheduledTask.gate` / `gate_status`（全部 serde
+  default）、`GateOutcome`/`GateStatus`；`MAX_TASK_PROMPT_BYTES = 8192`；
+  `SchedulerCommand::Update/Patch` 增加 `gate: Option<String>`（`Some("")` 清空）。
+- `scheduler/create.rs`：`scheduler_create` 增加 `gate`；8 KiB prompt 上限；
+  非空 gate 才校验；subagent（`SubagentDepthCounter > 0`）拒绝创建/修改 gate。
+- `scheduler/actor.rs`：到期先跑 gate；quiet 记状态并跳过本轮，Deliver 把输出
+  附在 prompt 后，失败首错投递一次、后续静默计数；`announce_current_task` 复用
+  skipped 路径；gate 在 actor 的 fire 路径内同步执行。
+- `scheduler/list.rs`：`scheduler_list` 返回 gate 与 gateStatus，gate 截 200 字节。
+- 测试：gate 校验/状态机/转义/真实 shell quiet-output-failure、create/update/
+  clear、subagent 拒绝、8 KiB prompt、actor gate 输出 spawn 与 quiet skip。
+- CI：`49306271507` 红（schema 仍含 "recurring"、测试期望多转义 `>`）；
+  `3faaf37e` 修复后 `49309153314` linux/windows 双绿。
+- 未做：Tier B `execution.gate` 执行与权限面（设计已定稿），Tier A gate 的
+  Monitor 级命令审批（当前复用 `scheduler_create` 审批）。
+
 ## 发布
 
 - `.github/workflows/release.yml`：推 `v*` tag 触发，构建 `xai-grok-pager`（grok CLI）
