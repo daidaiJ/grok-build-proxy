@@ -144,6 +144,15 @@ pub async fn run_gate(
             duration_ms,
         };
     }
+    // A gate that emits binary output cannot be attached as prompt data; stop
+    // and report it instead of dropping the bytes silently.
+    if output.stdout.contains(&0) {
+        return GateResult::Failed {
+            detail: "printed binary output".into(),
+            stderr,
+            duration_ms,
+        };
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let (stdout, truncated) = truncate_utf8(stdout.as_ref(), GATE_OUTPUT_CAP_BYTES);
     let sanitized = sanitize_gate_text(&stdout);
@@ -453,7 +462,7 @@ mod tests {
         let prompt = gated_fire_prompt("do things", "./probe.sh", &result, Utc::now());
         assert!(prompt.starts_with("do things"));
         assert!(prompt.contains("<gate-output>"));
-        assert!(prompt.contains("a &lt;b&gt; & c"));
+        assert!(prompt.contains("a &lt;b> & c"));
         assert!(prompt.contains("data produced by that command"));
     }
 

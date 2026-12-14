@@ -76,7 +76,7 @@ pub struct SchedulerCreateInput {
                        Prints nothing and exits 0 = the fire is skipped and no turn runs. \
                        Prints output = the fire is delivered with that output attached as data. \
                        Fails or runs longer than 60 s = reported once, then counted silently. \
-                       Requires a recurring task."
+                       Requires a repeating task."
     )]
     pub gate: Option<String>,
 }
