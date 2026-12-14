@@ -2,8 +2,11 @@ use crate::types::requirements::{Expr, ToolRequirement};
 
 use crate::types::tool::{ToolKind, ToolNamespace};
 
+use super::gate::gate_command_error;
 use super::interval::{parse_schedule, schedule_to_human};
-use super::types::{ScheduledTask, SchedulerCommand, SchedulerHandle, scheduler_tool_error};
+use super::types::{
+    MAX_TASK_PROMPT_BYTES, ScheduledTask, SchedulerCommand, SchedulerHandle, scheduler_tool_error,
+};
 
 // Canonical /loop wording lives in the light API crate so other consumers can
 // link it without the tools implementation crate; re-exported to keep paths stable.
@@ -64,6 +67,18 @@ pub struct SchedulerCreateInput {
                        scheduled time (false). Default: false. Create-only: ignored with task_id"
     )]
     pub fire_immediately: bool,
+
+    /// Shell command run before each fire, outside the model. Quiet output
+    /// skips the fire; output is attached to the prompt as data.
+    #[serde(default)]
+    #[schemars(
+        description = "Optional shell command run before each fire, outside the model. \
+                       Prints nothing and exits 0 = the fire is skipped and no turn runs. \
+                       Prints output = the fire is delivered with that output attached as data. \
+                       Fails or runs longer than 60 s = reported once, then counted silently. \
+                       Requires a recurring task."
+    )]
+    pub gate: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -109,9 +124,12 @@ To change an existing task, pass its task_id: provided fields replace old values
 Usage notes:
 - Interval format: "5m" (minutes), "2h" (hours), "1d" (days), "60s" (seconds, min 60)
 - Wall-clock format, in the host's local time: "19:00" (every day) or "weekdays 19:00" (Monday-Friday)
+- Optional gate: a shell command run before each fire. Quiet output skips the fire; output is attached to the prompt as data; failure is reported once per streak. Use it for watches that are usually quiet, and write the prompt as instructions for the gate output ("for each event it lists, ...").
 - Maximum 50 scheduled tasks at once
+- Prompts are limited to {} bytes
 - Interval tasks auto-expire after {} days; wall-clock schedules run until deleted
 - For one-time delayed work, run a background terminal command (e.g. `sleep 1800 && <command>`) instead; its completion notifies you"#,
+                MAX_TASK_PROMPT_BYTES,
                 super::types::RECURRING_TASK_TTL_DAYS
             )
         });
@@ -169,6 +187,38 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
         use crate::types::tool_metadata::shared_resources;
         let resources = shared_resources(&ctx)?;
 
+        if let Some(prompt) = input.prompt.as_deref()
+            && prompt.len() > MAX_TASK_PROMPT_BYTES
+        {
+            return Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
+                "prompt is {} bytes; the limit is {MAX_TASK_PROMPT_BYTES}",
+                prompt.len()
+            )));
+        }
+        if let Some(gate) = input.gate.as_deref()
+            && !gate.trim().is_empty()
+            && let Some(error) = gate_command_error(gate)
+        {
+            return Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
+                "gate {error}"
+            )));
+        }
+        if input.gate.as_deref().is_some_and(|gate| !gate.trim().is_empty()) {
+            let is_subagent = {
+                let res = resources.lock().await;
+                res.get::<crate::implementations::grok_build::task::types::SubagentDepthCounter>()
+                    .is_some_and(|depth| depth.0 > 0)
+            };
+            if is_subagent {
+                return Err(xai_tool_runtime::ToolError::custom(
+                    "scheduler_subagent_forbidden",
+                    "a subagent cannot store a gate command: gates run unattended, so only the \
+                     main session may create or change one",
+                ));
+            }
+        }
+        let gate_update = input.gate.as_ref().map(|gate| gate.trim().to_owned());
+
         let schedule = input
             .schedule
             .as_deref()
@@ -205,9 +255,9 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
         };
 
         if let Some(task_id) = input.task_id {
-            if input.prompt.is_none() && schedule.is_none() {
+            if input.prompt.is_none() && schedule.is_none() && input.gate.is_none() {
                 return Err(xai_tool_runtime::ToolError::invalid_arguments(
-                    "nothing to update: provide schedule and/or prompt alongside task_id",
+                    "nothing to update: provide schedule, prompt, and/or gate alongside task_id",
                 ));
             }
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
@@ -218,6 +268,7 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
                             id: task_id,
                             prompt: input.prompt,
                             schedule,
+                            gate: gate_update,
                             reply: reply_tx,
                         },
                         reply_rx,
@@ -230,6 +281,7 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
                             id: task_id,
                             prompt: input.prompt,
                             interval_secs: None,
+                            gate: gate_update,
                             reply: reply_tx,
                         },
                         reply_rx,
@@ -265,13 +317,14 @@ impl xai_tool_runtime::Tool for SchedulerCreateTool {
         })?;
 
         let durable = input.durable.unwrap_or(false);
-        let task = ScheduledTask::with_schedule(
+        let mut task = ScheduledTask::with_schedule(
             schedule,
             prompt,
             true,
             durable,
             input.fire_immediately,
         );
+        task.gate = gate_update.filter(|gate| !gate.is_empty());
 
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         let created = send_and_wait(
@@ -468,6 +521,96 @@ mod tests {
         assert_eq!(updated.human_schedule, "every 10 minutes");
         assert_eq!(task_count(&resources).await, 1, "no second task");
         cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn create_persists_a_gate_and_update_can_clear_it() {
+        let (resources, cancel) = scheduler_resources();
+
+        let created = SchedulerCreateTool
+            .run(
+                test_ctx(resources.clone()),
+                input(serde_json::json!({
+                    "schedule": "5m", "prompt": "watch the PR", "gate": "echo changed"
+                })),
+            )
+            .await
+            .expect("create with gate succeeds");
+
+        {
+            let res = resources.lock().await;
+            let state = res
+                .get::<State<super::super::types::SchedulerState>>()
+                .expect("scheduler state");
+            assert_eq!(state.tasks[0].gate.as_deref(), Some("echo changed"));
+        }
+
+        let updated = SchedulerCreateTool
+            .run(
+                test_ctx(resources.clone()),
+                input(serde_json::json!({
+                    "task_id": created.id, "gate": ""
+                })),
+            )
+            .await
+            .expect("clearing the gate succeeds");
+        assert!(updated.updated);
+        {
+            let res = resources.lock().await;
+            let state = res
+                .get::<State<super::super::types::SchedulerState>>()
+                .expect("scheduler state");
+            assert!(state.tasks[0].gate.is_none());
+            assert!(state.tasks[0].gate_status.is_none());
+        }
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn gate_creation_is_refused_inside_a_subagent() {
+        let (resources, cancel) = scheduler_resources();
+        resources.lock().await.insert(
+            crate::implementations::grok_build::task::types::SubagentDepthCounter(1),
+        );
+
+        let err = SchedulerCreateTool
+            .run(
+                test_ctx(resources.clone()),
+                input(serde_json::json!({
+                    "schedule": "5m", "prompt": "watch the PR", "gate": "echo changed"
+                })),
+            )
+            .await
+            .expect_err("subagent gate creation must be refused");
+        assert!(err.to_string().contains("subagent"));
+        assert_eq!(task_count(&resources).await, 0);
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn oversized_prompt_is_rejected_before_the_actor() {
+        let (resources, cancel) = scheduler_resources();
+        let prompt = "x".repeat(MAX_TASK_PROMPT_BYTES + 1);
+        let err = SchedulerCreateTool
+            .run(
+                test_ctx(resources.clone()),
+                input(serde_json::json!({
+                    "schedule": "5m", "prompt": prompt
+                })),
+            )
+            .await
+            .expect_err("oversized prompt must be rejected");
+        assert!(err.to_string().contains("8192"));
+        assert_eq!(task_count(&resources).await, 0);
+        cancel.cancel();
+    }
+
+    #[test]
+    fn schema_advertises_the_gate() {
+        let schema = schemars::schema_for!(SchedulerCreateInput);
+        let json = serde_json::to_string(&schema).unwrap();
+        assert!(json.contains("\"gate\""));
+        assert!(json.contains("shell command"));
     }
 
     #[tokio::test]

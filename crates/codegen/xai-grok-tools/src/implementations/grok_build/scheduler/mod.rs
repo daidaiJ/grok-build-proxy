@@ -1,6 +1,7 @@
 pub mod actor;
 pub mod create;
 pub mod delete;
+pub mod gate;
 pub mod interval;
 pub mod list;
 pub(crate) mod occurrence_journal;

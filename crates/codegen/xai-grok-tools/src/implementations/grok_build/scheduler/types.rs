@@ -202,6 +202,38 @@ pub fn scheduler_tool_error(error: SchedulerError) -> xai_tool_runtime::ToolErro
 
 /// How a recurring task decides when to fire next.
 ///
+/// Outcome of one gate run. Only `delivered` reaches the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GateOutcome {
+    Quiet,
+    Delivered,
+    Failed,
+}
+
+/// Running summary of a task's gate, persisted with the task so
+/// `scheduler_list` can report "quiet xN, last delivered ..." without a run log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateStatus {
+    /// When the most recent gate finished.
+    pub last_at: DateTime<Utc>,
+    pub last_outcome: GateOutcome,
+    /// Quiet fires since the last delivery; reset when the gate delivers.
+    #[serde(default)]
+    pub quiet_since_delivery: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivered_at: Option<DateTime<Utc>>,
+    /// Failed fires since the last quiet or delivered one. A notice is delivered
+    /// when the streak starts; the rest are counted here silently.
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// How a recurring task decides when to fire next.
+///
 /// `Interval` keeps the original "every N seconds" behavior. `Daily` and `Weekdays` are
 /// wall-clock schedules in the host's local time; they survive DST changes because the next
 /// occurrence is recomputed from the local calendar rather than by adding fixed seconds.
@@ -247,11 +279,20 @@ pub struct ScheduledTask {
     /// regular schedule says. Cleared when the fire is recorded.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fire_immediately_pending: bool,
+    /// Shell command run before each fire. Quiet stdout skips the fire; output is attached to the
+    /// prompt as data. See `scheduler::gate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_status: Option<GateStatus>,
 }
 
 pub const LOOP_FRESH_CHAIN_EVERY: u32 = 10;
 
 pub const LOOP_COMPLETION_OUTPUT_CAP: usize = 4_000;
+
+/// Prompt cap shared by `scheduler_create` creates and in-place updates.
+pub const MAX_TASK_PROMPT_BYTES: usize = 8 * 1024;
 
 /// How long an interval-based recurring task lives before auto-expiry. Single source of truth
 /// for the TTL: task construction stamps `expires_at = now + days(this)`, and user-facing copy
@@ -370,6 +411,8 @@ impl ScheduledTask {
             iterations_since_fresh: 0,
             chain_reset_pending: false,
             fire_immediately_pending: fire_immediately,
+            gate: None,
+            gate_status: None,
         }
     }
 
@@ -460,6 +503,8 @@ pub enum SchedulerCommand {
         id: String,
         prompt: Option<String>,
         interval_secs: Option<u64>,
+        /// `Some("")` clears the gate; `None` leaves it unchanged.
+        gate: Option<String>,
         reply: oneshot::Sender<Result<ScheduledTask, SchedulerError>>,
     },
     /// Replace the schedule and/or prompt in one transition. The tool uses this for
@@ -468,6 +513,8 @@ pub enum SchedulerCommand {
         id: String,
         prompt: Option<String>,
         schedule: TaskSchedule,
+        /// `Some("")` clears the gate; `None` leaves it unchanged.
+        gate: Option<String>,
         reply: oneshot::Sender<Result<ScheduledTask, SchedulerError>>,
     },
     Delete {

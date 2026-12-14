@@ -18,10 +18,13 @@ use crate::notification::{
 use crate::reminders::{
     ScheduledWakeupTools, child_poll, format_loop_iteration_prompt_with_tools, schedule_tool_names,
 };
-use crate::types::resources::{NativeToolClientNames, SharedResources, State};
+use crate::types::resources::{
+    Cwd, NativeToolClientNames, SessionEnv, SharedResources, State,
+};
 use crate::types::template_renderer::TemplateRenderer;
 use crate::types::tool::ToolKind;
 
+use super::gate::{self, GateAction};
 use super::interval::schedule_to_human;
 use super::types::{
     LOOP_COMPLETION_OUTPUT_CAP, LOOP_FRESH_CHAIN_EVERY, ScheduledTask, SchedulerClock,
@@ -313,6 +316,7 @@ impl SchedulerActor {
         let is_expired = task.recurring && task.is_expired(now);
         let should_remove = !task.recurring;
         let prompt = task.prompt.clone();
+        let gate = task.gate.clone();
         let human_schedule = schedule_to_human(task.effective_schedule());
         let is_durable = task.durable;
         let last_subagent_id = task.last_subagent_id.clone();
@@ -452,6 +456,8 @@ impl SchedulerActor {
         let next_fire_at = task.recurring.then(|| task.next_fire_at().to_rfc3339());
         let events = res.get::<SubagentEventSender>().cloned();
         let session = res.get::<SessionIdResource>().map(|s| s.0.clone());
+        let gate_cwd = res.get::<Cwd>().map(|cwd| cwd.0.clone());
+        let gate_env = res.get::<SessionEnv>().map(|env| env.0.clone());
         let spawn_deps = events.zip(session);
 
         drop(res);
@@ -461,6 +467,57 @@ impl SchedulerActor {
             schedule = %human_schedule,
             "Firing scheduled task"
         );
+
+        let mut prompt = prompt;
+        if let Some(gate_command) = gate.as_deref() {
+            let result = gate::run_gate(
+                gate_command,
+                gate_cwd.as_deref(),
+                gate_env.as_deref(),
+            )
+            .await;
+            let settled_at = Utc::now();
+            let action = {
+                let mut res = self.resources.lock().await;
+                let state = res.get_or_default::<State<SchedulerState>>();
+                match state.tasks.iter_mut().find(|task| task.id == task_id) {
+                    Some(task) => {
+                        gate::apply_gate_result(&mut task.gate_status, &result, settled_at)
+                    }
+                    None => {
+                        tracing::info!(
+                            task_id = %task_id,
+                            "Loop task deleted while its gate ran; dropping this fire"
+                        );
+                        return;
+                    }
+                }
+            };
+            tracing::info!(
+                task_id = %task_id,
+                outcome = ?action,
+                duration_ms = result.duration_ms(),
+                "Scheduler gate settled"
+            );
+            match action {
+                GateAction::Quiet | GateAction::CountFailure => {
+                    self.announce_current_task(&task_id).await;
+                    return;
+                }
+                GateAction::Deliver => {
+                    prompt =
+                        gate::gated_fire_prompt(&prompt, gate_command, &result, settled_at);
+                }
+                GateAction::ReportFailure => {
+                    prompt = gate::gate_failure_notice(
+                        &task_id,
+                        &human_schedule,
+                        gate_command,
+                        &result,
+                    );
+                }
+            }
+        }
 
         let removed_task_id = should_remove.then(|| task_id.clone());
 
@@ -488,17 +545,7 @@ impl SchedulerActor {
         };
 
         if matches!(&outcome, LoopFireOutcome::Skipped) {
-            let version = self.clock.snapshot();
-            let payload = {
-                let res = self.resources.lock().await;
-                res.get::<State<SchedulerState>>()
-                    .and_then(|state| state.tasks.iter().find(|task| task.id == task_id))
-                    .map(|task| task_created_payload(task, version))
-            };
-            if let Some(payload) = payload {
-                self.notification_handle
-                    .send_scheduled_task_created(payload);
-            }
+            self.announce_current_task(&task_id).await;
             return;
         }
 
@@ -548,6 +595,22 @@ impl SchedulerActor {
                     ScheduledTaskRemovedReason::Completed,
                     removal.version,
                 ));
+        }
+    }
+
+    /// Re-announce a task after a fire that did not start a turn, so the pager
+    /// shows the advanced next-fire time.
+    async fn announce_current_task(&self, task_id: &str) {
+        let version = self.clock.snapshot();
+        let payload = {
+            let res = self.resources.lock().await;
+            res.get::<State<SchedulerState>>()
+                .and_then(|state| state.tasks.iter().find(|task| task.id == task_id))
+                .map(|task| task_created_payload(task, version))
+        };
+        if let Some(payload) = payload {
+            self.notification_handle
+                .send_scheduled_task_created(payload);
         }
     }
 
@@ -889,6 +952,7 @@ impl SchedulerActor {
         id: String,
         prompt: Option<String>,
         schedule: Option<TaskSchedule>,
+        gate: Option<String>,
         reply: tokio::sync::oneshot::Sender<Result<ScheduledTask, SchedulerError>>,
     ) {
         if let Some(pending) = &self.pending_removal {
@@ -930,6 +994,16 @@ impl SchedulerActor {
                 task.last_fired_at = Some(Utc::now());
             }
         }
+        if let Some(gate) = gate {
+            let gate = gate.trim();
+            let gate = (!gate.is_empty()).then(|| gate.to_owned());
+            if task.gate != gate {
+                task.gate = gate;
+                // A new command starts its own streak; never inherit the old
+                // command's quiet/failure counts.
+                task.gate_status = None;
+            }
+        }
         let updated = task.clone();
         drop(res);
 
@@ -966,18 +1040,20 @@ impl SchedulerActor {
                 id,
                 prompt,
                 interval_secs,
+                gate,
                 reply,
             } => {
                 let schedule = interval_secs.map(|seconds| TaskSchedule::Interval { seconds });
-                self.apply_update(id, prompt, schedule, reply).await;
+                self.apply_update(id, prompt, schedule, gate, reply).await;
             }
             SchedulerCommand::Patch {
                 id,
                 prompt,
                 schedule,
+                gate,
                 reply,
             } => {
-                self.apply_update(id, prompt, Some(schedule), reply).await;
+                self.apply_update(id, prompt, Some(schedule), gate, reply).await;
             }
             SchedulerCommand::Delete { id, reply } => {
                 if self
@@ -1480,6 +1556,7 @@ mod tests {
                 id: task_id,
                 prompt: Some("updated".into()),
                 interval_secs: None,
+                gate: None,
                 reply,
             })
             .await;
@@ -1830,6 +1907,7 @@ mod tests {
                 id: task_id.clone(),
                 prompt: None,
                 interval_secs: Some(600),
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -1847,6 +1925,7 @@ mod tests {
                 id: task_id.clone(),
                 prompt: Some("check rollback".into()),
                 interval_secs: None,
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -1888,6 +1967,7 @@ mod tests {
                 id: task_id,
                 prompt: None,
                 interval_secs: Some(60),
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -1922,6 +2002,7 @@ mod tests {
                 id: "nonexistent".into(),
                 prompt: Some("new prompt".into()),
                 interval_secs: Some(300),
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -1965,6 +2046,7 @@ mod tests {
                 id: task_id.clone(),
                 prompt: Some("check rollback".into()),
                 interval_secs: None,
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -2240,6 +2322,85 @@ mod tests {
         cancel.cancel();
     }
 
+    async fn create_due_gated_task(
+        handle: &SchedulerHandle,
+        prompt: &str,
+        gate: &str,
+    ) -> String {
+        let mut task = ScheduledTask::new(1, prompt.into(), true, false);
+        task.created_at = chrono::Utc::now() - chrono::Duration::seconds(10);
+        task.gate = Some(gate.into());
+        let task_id = task.id.clone();
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        handle
+            .0
+            .send(SchedulerCommand::Create {
+                task,
+                reply: reply_tx,
+            })
+            .unwrap();
+        reply_rx.await.unwrap().unwrap();
+        task_id
+    }
+
+    #[tokio::test]
+    async fn gated_fire_attaches_gate_output_to_the_prompt() {
+        let (handle, cancel, _notif_rx, mut subagent_rx) =
+            make_test_actor_with_subagents();
+        create_due_gated_task(&handle, "handle the events", "echo gate-alive").await;
+
+        let request = next_subagent_spawn(&mut subagent_rx).await;
+        assert!(request.prompt.contains("handle the events"));
+        assert!(request.prompt.contains("gate-alive"));
+        assert!(request.prompt.contains("<gate-output>"));
+
+        let (list_tx, list_rx) = tokio::sync::oneshot::channel();
+        handle
+            .0
+            .send(SchedulerCommand::List { reply: list_tx })
+            .unwrap();
+        let listed = list_rx.await.unwrap();
+        let status = first_task(&listed.tasks)
+            .gate_status
+            .as_ref()
+            .expect("gate status recorded");
+        assert_eq!(
+            status.last_outcome,
+            super::super::types::GateOutcome::Delivered
+        );
+        assert_eq!(status.quiet_since_delivery, 0);
+
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn quiet_gate_skips_the_turn_and_records_the_fire() {
+        let (handle, cancel, _notif_rx, mut subagent_rx) =
+            make_test_actor_with_subagents();
+        create_due_gated_task(&handle, "handle the events", "true").await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), subagent_rx.recv())
+                .await
+                .is_err(),
+            "a quiet gate must not spawn a subagent"
+        );
+
+        let (list_tx, list_rx) = tokio::sync::oneshot::channel();
+        handle
+            .0
+            .send(SchedulerCommand::List { reply: list_tx })
+            .unwrap();
+        let listed = list_rx.await.unwrap();
+        let task = first_task(&listed.tasks);
+        assert!(task.last_fired_at.is_some());
+        let status = task.gate_status.as_ref().expect("gate status recorded");
+        assert_eq!(status.last_outcome, super::super::types::GateOutcome::Quiet);
+        assert_eq!(status.quiet_since_delivery, 1);
+
+        cancel.cancel();
+    }
+
     #[tokio::test]
     async fn in_flight_iteration_skips_fire_then_resumes_chain() {
         let (handle, cancel, mut notif_rx, mut subagent_rx, resources) =
@@ -2394,6 +2555,7 @@ mod tests {
                 id: task_id.clone(),
                 prompt: None,
                 interval_secs: Some(3600),
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -2408,6 +2570,7 @@ mod tests {
                 id: task_id,
                 prompt: Some("watch deploys instead".into()),
                 interval_secs: None,
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -2437,6 +2600,7 @@ mod tests {
                 id: task_id,
                 prompt: Some("watch deploys instead".into()),
                 interval_secs: None,
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -2573,6 +2737,7 @@ mod tests {
                 id: task_id.clone(),
                 prompt: Some("watch deploys instead".into()),
                 interval_secs: None,
+                gate: None,
                 reply: up_tx,
             })
             .unwrap();
@@ -2933,6 +3098,7 @@ mod tests {
                 id: "replacement".into(),
                 prompt: Some("updated".into()),
                 interval_secs: None,
+                gate: None,
                 reply,
             })
             .await;

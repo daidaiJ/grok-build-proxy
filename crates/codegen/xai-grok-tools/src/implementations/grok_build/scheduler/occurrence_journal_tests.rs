@@ -24,6 +24,8 @@ fn task(id: &str, recurring: bool, durable: bool) -> ScheduledTask {
         iterations_since_fresh: 0,
         chain_reset_pending: false,
         fire_immediately_pending: false,
+        gate: None,
+        gate_status: None,
     }
 }
 

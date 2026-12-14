@@ -3,7 +3,7 @@ use crate::types::requirements::{Expr, ToolRequirement};
 use crate::types::tool::{ToolKind, ToolNamespace};
 
 use super::interval::schedule_to_human;
-use super::types::{SchedulerCommand, SchedulerHandle};
+use super::types::{GateStatus, SchedulerCommand, SchedulerHandle};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct SchedulerListInput {}
@@ -17,6 +17,11 @@ pub struct ScheduledTaskSummary {
     pub next_fire_at: String,
     pub created_at: String,
     pub recurring: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<String>,
+    #[schemars(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_status: Option<GateStatus>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -39,7 +44,8 @@ impl crate::types::tool_metadata::ToolMetadata for SchedulerListTool {
     }
 
     fn description_template(&self) -> &str {
-        "List all active scheduled tasks with their IDs, prompts, schedules, and next fire times."
+        "List all active scheduled tasks with their IDs, prompts, schedules, next fire times, and \
+         gate command plus its recent outcomes when one is set."
     }
 
     fn requires_expr(&self) -> Expr<ToolRequirement> {
@@ -131,6 +137,10 @@ impl xai_tool_runtime::Tool for SchedulerListTool {
                     next_fire_at: next_fire,
                     created_at: created,
                     recurring: t.recurring,
+                    gate: t
+                        .gate
+                        .map(|gate| crate::util::truncate_str(&gate, 200).to_owned()),
+                    gate_status: t.gate_status,
                 }
             })
             .collect();
