@@ -22,9 +22,9 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
-### codemode-m3 — active（feature 二进制已部署，待 MCP/取消活体验收）
-- **当前状态：** M1/M2 随 v1.0.91 发版；M3a+M3b 代码提交 `498d1c83`/`84b4e80c`/`c2348150`，1.98 首跑 `49068080696` 因 `spawn` 可见性红，`6c791141` 修复并补 hook ask/rewrite、permission reject、plan-mode 测试；`8fe2e844` 修测试里的 `str::as_str`（E0658），`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission 走 hook ask，plan 门用合成目录）；1.98 `49073271508` 与默认 build `49073255286` 双绿。v1.0.92 release `49078329180` 成功，标准包不含 `codemode-monty`；`9fe90c96` 增加 Windows feature artifact，run `49081875989` 双绿，二进制 `5999ecc0…` 已部署三处、`GROK_CODEMODE=1` 已写入；headless 冒烟 `help()` 与嵌套 `read_file` 通过。
-- **关键证据：** feature 构建 `49081875989`、artifact `grok2-codemode-windows`；smoke 证据摘录在 PATCHES v1.0.92 节；plan §17。
+### codemode-m3 — active（feature 二进制 1.0.93 已部署，待 MCP/取消活体验收）
+- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 配置随 v1.0.93（默认关，优先于 `GROK_CODEMODE`）。v1.0.93 release `49436165730` 成功，`49426378207` 重出 Windows feature artifact（`4df899d1…`）已部署三处；headless 冒烟 `help()` 与嵌套 `read_file` 通过。
+- **关键证据：** feature 构建 `49426378207`（历史 `49081875989`）、artifact `grok2-codemode-windows`；smoke 证据摘录在 PATCHES v1.0.92/93 节；plan §17。
 - **验收标准：** opt-in 脚本可读文件/MCP、取消不悬挂、不写历史/不产 ACP row；hook/permission/plan 拒绝脚本可见且不执行。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
 - **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)
@@ -89,7 +89,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92 发版；Windows feature 二进制已构建、部署三处并完成 `help()`/嵌套 `read_file` 冒烟；余 MCP/取消/hook-plan-permission 活体验收与 toolchain 拍板；`codemode-port/implementation-plan-2026-12-12.md` §17。
+- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93；Windows feature 二进制 `4df899d1…` 已部署三处并完成 `help()`/嵌套 `read_file` 冒烟；余 MCP/取消/hook-plan-permission 活体验收与 toolchain 拍板；`codemode-port/implementation-plan-2026-12-12.md` §17。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
@@ -104,7 +104,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/stats` 的 `g` 分组与断崖汇总行；`/compress-fast` 在 append 模型上的失效标记。
 - LSP 四项（诊断/懒启动/rename/面板）、`[api_dump]` 落盘、09-29 同步抽查、`/usage` 套餐块。
 - `/compact <instructions>`（v1.0.75 已部署）。
-- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.91 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器设计已定稿（`scheduled-headless-runner.md`），实现待排期。
+- 压缩完成行修复（issue `2026-12-14-compaction-post-handoff-94k`）随 v1.0.93 发版：deferred 完成行改用 shell `tokens_after`；待重启后活体复核。
+- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.93 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器设计已定稿（`scheduled-headless-runner.md`），实现待排期。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -118,8 +119,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 `grok2 1.0.92 (9fe90c96f9e3)` feature 构建，三处部署同 hash `5999ecc0…`；用户级 `GROK_CODEMODE=1` 已设，新进程生效。运行中的 TUI 仍旧二进制（`grok2.exe.running-1.0.92-09e31531`），重启后加载 Code Mode。回滚标准 v1.0.92：`grok2.exe.1.0.92-09e31531.bak`、`grok.exe.bak-1.0.92-09e31531`、`agent.exe.bak-1.0.92-09e31531`（hash `09e31531…`）。
-- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十八期。最近：v1.0.92 Code Mode M3（标准包不含 feature；Windows feature 构建 `5999ecc0…` 已部署）、v1.0.91 压缩交接卡/全量历史索引、v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话。
+- 本机 `grok2 1.0.93 (eb3cdf58c206)` feature 构建，三处部署同 hash `4df899d1…`；用户级 `GROK_CODEMODE=1` 已设，`[codemode] enabled` 配置优先。运行中的 TUI 仍旧二进制（`grok2.exe.running-1.0.92-5999ecc0`），重启后生效。回滚 feature v1.0.92：`grok2.exe.1.0.92-5999ecc0.bak`、`grok.exe.bak-1.0.92-5999ecc0`、`agent.exe.bak-1.0.92-5999ecc0`（hash `5999ecc0…`）；标准 v1.0.92 备份 `…09e31531` 仍在。
+- 发版详情与 sha256：`docs-local/PATCHES.md` 七十三~八十九期。最近：v1.0.93 压缩完成行修复 + `[codemode] enabled` 配置（标准包不含 feature；Windows feature 构建 `4df899d1…` 已部署）、v1.0.92 Code Mode M3、v1.0.91 压缩交接卡/全量历史索引、v1.0.90 /loop 墙钟日程与 argv0 identity、v1.0.89 H1 队列插话。
 
 ## 文档地图（docs-local）
 

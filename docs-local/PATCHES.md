@@ -5581,7 +5581,7 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 活体：嵌套 MCP、脚本取消、hook/plan/permission 拒绝；toolchain 拍板
   （升 1.98 或 1.98 worker）；M4 配置/提示/观测。
 
-## v1.0.93 — 待发（压缩完成行修复 + `[codemode]` 配置开关）
+## v1.0.93 — 已发（压缩完成行修复 + `[codemode]` 配置开关）
 
 ### 动机
 
@@ -5613,3 +5613,34 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   的 pager 过滤测试加入 `apply_compaction_completed` / `deferred_compaction`；
   `codemode-monty-spike.yml` 版本戳更新为 1.0.93。
 - issue：`docs-local/issues/2026-12-14-compaction-post-handoff-94k.md` 标 fixed。
+
+### 发版（v1.0.93）
+
+- 提交 `eb3cdf58`；main build run `49426358616` 双绿（linux 00:09–00:49Z，
+  windows 00:09–00:17Z）；1.98 feature 构建 run `49426378207` 双绿
+  （linux 00:09–00:39Z，windows 00:09–01:25Z），artifact
+  `grok2-codemode-windows`。
+- tag `v1.0.93` → `eb3cdf58c206d996deb99eee4982280e5c7956c8`；release run
+  `49436165730` 双绿（01:12–01:26Z）。
+- Windows release zip 64,449,931 B，sha256
+  `20f1c1951ac9d1ec5cf650b95edd756e6ebda4e6044b3e4f338fad199fb19fa7`。
+- 解包标准 `grok2.exe` sha256
+  `f9e17f095bb76877da6c71af418098e6552a555b71016c29e9793d3169a315c7`，
+  `--version` = `grok2 1.0.93 (eb3cdf58c206)`。
+- feature artifact `grok2-codemode.exe` sha256
+  `4df899d19f22a42ffabe61aecdac29b6064784003847e398fe9d8ab4c325588e`，
+  `--version` = `grok2-codemode 1.0.93 (eb3cdf58c206)`；含
+  `codemode_runtime_unavailable`（标准包不含）。
+- 本机三处部署 feature 版同 hash `4df899d1…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`；`--version` 均为
+  `1.0.93 (eb3cdf58c206)`。运行中的 TUI（PID 16744）仍映射旧
+  `grok2.exe.running-1.0.92-5999ecc0`，重启后生效 v1.0.93。
+- 回滚 feature v1.0.92（hash `5999ecc0…`）：`grok2.exe.1.0.92-5999ecc0.bak`、
+  `grok.exe.bak-1.0.92-5999ecc0`、`agent.exe.bak-1.0.92-5999ecc0`；标准 v1.0.92
+  备份（hash `09e31531…`）仍保留。
+- CI 证据：main build linux `Test touched crates` 通过 `codemode_enabled_*` /
+  `config_codemode_enabled_*` 三项，pager additions 通过
+  `apply_compaction_completed_*` 与
+  `deferred_compaction_uses_shell_tokens_after_across_later_context_updates`。
+- 验收：新进程可用 `[codemode] enabled = true` 启用（配置优先于
+  `GROK_CODEMODE`）；后续压缩完成行待重启后的首次自动压缩活体复核。
