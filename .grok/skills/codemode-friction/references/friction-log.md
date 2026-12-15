@@ -6,7 +6,7 @@
 
 | ID | Title | Category | Severity | Status |
 |---|---|---|---|---|
-| CMF-001 | 编辑类内建工具不在 codemode 目录，错误只说 unknown tool | discovery | wasted-attempts | open |
+| CMF-001 | 编辑类内建工具不在 codemode 目录，错误只说 unknown tool | discovery | wasted-attempts | fixed |
 
 ## Entries
 
@@ -23,4 +23,4 @@
 - Expected: `help()` 或错误文案明确说明编辑类工具不可用，并提示改用直接工具；`unknown tool` 最好附可用的相近工具。
 - Minimal repro: 任意会话里 `return search_replace(file_path="/tmp/x", old_string="a", new_string="b")`
 - Suggested fix: 在 `help()`/工具描述中列出被排除的类别（edit/workflow/task）；`HostCallError::UnknownTool` 的文案附带“edit tools are not exposed; use the direct tool”。
-- Status: open
+- Status: fixed in v1.0.95 (commit 93e969f9)：catalog 已纳入 write/edit/delete/move/terminal/LSP/web/MCP；未知名字给出相近工具建议，只能直接调用的工具明确提示 "direct tool ... call it directly instead"。

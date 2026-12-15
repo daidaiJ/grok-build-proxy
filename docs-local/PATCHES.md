@@ -5735,3 +5735,85 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   `grok.exe.bak-1.0.93-4df899d1`、`agent.exe.bak-1.0.93-4df899d1`。
 - 运行中的 TUI（PID 14488）仍映射旧 1.0.93 二进制，重启后加载 `7270532d…`；
   用户级 `GROK_CODEMODE=1` 仍在。
+
+## v1.0.95 — 2026-12-15（Code Mode P0/P1/P2：全工具面、曝光策略、cell/async）
+
+### 变更
+
+- 提交 `c9da42d1`（feat）+ `e55f3014`（编译修复）+ `93e969f9`（async 顺序修复），
+  21 个代码文件，+3918/-457。
+- **P0 工具面/契约**：catalog 纳入 read/write/edit/delete/move/search/terminal/
+  LSP/web/memory/MCP（`is_scriptable_tool`）；重写 `codemode` 工具描述并在
+  sampler 侧注入 pinned 优先、受 `prompt_max_bytes` 限制的静态签名目录；
+  未知名字给相近工具名与 direct-only 提示；成功单调用不再渲染 trace，
+  trace 最多 20 行；结果结构/渲染加入 `images`/`warnings` 输出；新增
+  `shell.codemode.started/completed/failed/nested_call` 结构化日志。
+- **P1 曝光与发现**：`[codemode]` 新增 `default_exposure`、`[[codemode.rules]]`
+  （wire glob / `namespace:<ns>` / `kind:<kind>`，后匹配覆盖先匹配）、`pinned`、
+  `models`/`exclude_models`（glob 门控）、`code_mode_only` 及限制项；
+  sampler 按策略过滤直接工具定义、按模型隐藏 `codemode`；脚本侧 `search()`、
+  `help(topic)`、`ALL_TOOLS`；嵌套调用发合成 ACP tool-call 进度更新
+  （id `codemode:<parent>:<seq>`，meta `{codemode:true,parent_call_id}`），
+  不写模型对话历史。
+- **P2 脚本能力**：`asyncio.gather` 异步批量调用（session 侧按 `max_parallel`
+  分块并发；host batch 按脚本求值顺序提交，`ResolveFutures` 结果按 call_id
+  回填）；会话级 `store/load`（默认 200 项 / 1 MiB）；持久 cell（每 cell 专用
+  OS 线程 + `MontyRepl`）与 `yield_control()`/`action="wait"`/`action="terminate"`；
+  `codemode` 输入兼容裸字符串与 `{"raw": ...}`；`text()`/`image()`/`exit()`
+  辅助函数。
+- 配置默认值：`max_parallel=4`（clamp 1–16）、`max_tool_calls=50`、
+  `timeout_ms=30000`、`max_output_bytes=32768`、`max_code_bytes=65536`、
+  `max_store_bytes=1048576`、`max_store_entries=200`、`prompt_max_bytes=4096`；
+  `default_exposure=direct`、`code_mode_only=false`。
+- 文档：重写 `.grok/skills/codemode-usage/SKILL.md`；friction log `CMF-001`
+  标 fixed；`docs-local/codemode-port/adoption-2026-12-15.md` §6 记录状态与缺口。
+- 行为变化：嵌套调用现在会向 ACP 发送合成 tool-call 进度通知，与 M3 时期
+  “不产 ACP row”不同；模型对话历史仍不新增记录。
+
+### CI / release / 部署
+
+- main build：`49577008676`（`c9da42d1`）Windows 绿 / Linux 红（`service.rs:598`
+  zip 嵌套解构 E0308）；`49581637545`（`e55f3014`）Windows 绿 / Linux 红
+  （`async_scripts_batch_pending_calls` 期望 `[a,b]` 实得 `[b,a]`，Monty pending
+  id 顺序非脚本求值顺序）；`93e969f9` 按 seq 排序后 run `49587046109` 双绿
+  （linux 16:16:40–16:47:17Z，windows 16:16:40–16:24:52Z）。
+- CI 测试证据：Linux `xai-grok-codemode` 57 passed（含 Monty feature 测试）、
+  Windows 47 passed（无 feature）；`Test touched crates` 全绿（新增
+  `async_scripts_batch_pending_calls`、`nested_edit_tool_is_available_to_scripts`、
+  `persistent_cell_and_store_survive_across_calls`、
+  `one_shot_store_persists_across_scripts`、`script_errors_suggest_close_tool_names`、
+  `codemode_runtime_config_parses_exposure_rules_and_limits` 均通过）；
+  `Test pager additions` 249 passed。
+- tag `v1.0.95` → `93e969f937b7f63201a6a480b8b86813fe3638d4`；release run
+  `49594166233` 双绿（windows 16:49:03–17:03:07Z，linux 16:49:03–17:03:47Z），
+  4 资产。
+- 资产：Windows zip 67,341,213 B，sha256
+  `4679fac1b0f2b7960dd5dc59cf58e7ef73a571d532aea43c34eac8a9829a75f7`；
+  Linux tar.gz 85,864,743 B，sha256
+  `561c3b7b4fbb9ce5d61d863db6b7861f276127878d0d2f2a5bcfa210c65d73d0`；
+  两个 `.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `3a4e48f6f8afdda140bcaa10ee7d46acddcb7ed87f601cb988f89b8975828e8c`，
+  `--version` = `grok2 1.0.95 (93e969f937b7)`，含
+  `codemode_runtime_unavailable`（标准 release 默认带 `codemode-monty`）。
+- 本机（panda）三处部署标准 v1.0.95 同 hash `3a4e48f6…`：
+  `D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、
+  `agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.95 (93e969f937b7)`；
+  用户级 `GROK_CODEMODE=1` 仍在。
+- 回滚备份（旧 v1.0.94 feature，hash `7270532d…`）：
+  `grok2.exe.1.0.94-7270532d.bak`、`grok2.exe.running-1.0.94-7270532d`、
+  `grok.exe.bak-1.0.94-7270532d`、`agent.exe.bak-1.0.94-7270532d`；旧标准
+  v1.0.94 备份 `f3c09a4a…` 仍保留。运行中的 TUI（PID 804）仍映射
+  `grok2.exe.running-1.0.94-7270532d`，重启后加载 v1.0.95。
+
+### 已知缺口 / 待活体验收
+
+- worker 子进程隔离未实现：仍为专用 OS 线程 + Monty `ResourceLimits`/墙钟/取消。
+- 账本/A-B 指标未落 `model_usage_ledger`，仅有 `shell.codemode.*` 结构化日志。
+- `image()` 把 data URI 追加到结果文本，未转独立多模态 content block。
+- freeform 输入在工具层支持裸字符串/`{"raw":...}`，wire schema 仍为 object，
+  实际裸字符串取决于宿主包装。
+- async 判定为源码启发式（去字符串/注释后找 `await`/`asyncio.`/`create_task`）；
+  同步与异步混用且不 await 的脚本需显式 await。
+- 合成 ACP 进度行的客户端呈现、`[codemode]` 曝光/model gating/cells/store/MCP/
+  取消路径均待活体验收。

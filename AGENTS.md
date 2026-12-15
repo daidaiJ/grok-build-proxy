@@ -22,12 +22,12 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
-### codemode-m3 — active（v1.0.94 feature 已部署，待 MCP/取消活体验收）
-- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 配置随 v1.0.93（默认关，优先于 `GROK_CODEMODE`）。`097ff083` 起工作区工具链 1.98.0、pager-bin 默认/发行 feature 集均含 `codemode-monty`，后续 release 默认带 Code Mode；本机现部署 feature v1.0.94 `7270532d…`（标准 v1.0.94 `f3c09a4a…` 备份保留）；headless 冒烟 `help()` 与嵌套 `read_file` 通过。
-- **关键证据：** feature artifact 构建 `49494535149`（fork，`7270532d…`）、历史 `49426378207`/`49081875989`、artifact `grok2-codemode-windows`；main build `49496206605`、release-warm `49496206779` 双绿；smoke 证据摘录在 PATCHES v1.0.92/93/94 节；plan §17。
-- **验收标准：** opt-in 脚本可读文件/MCP、取消不悬挂、不写历史/不产 ACP row；hook/permission/plan 拒绝脚本可见且不执行。
+### codemode-m3 — active（P0/P1/P2 随 v1.0.95 已发并部署，待活体验收）
+- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2（全工具面+静态签名目录、`[codemode]` 曝光/模型门控、unknown-tool 提示与精简结果、`shell.codemode.*` 日志、asyncio 并发、store/load、持久 cell+yield/wait/terminate、freeform、text/image/exit）随 v1.0.95 发版并部署三处（标准 release 已含 `codemode-monty`）；用户级 `GROK_CODEMODE=1` 仍在。
+- **关键证据：** main build `49587046109` 双绿（Linux codemode 57 passed / Windows 47 passed）、release run `49594166233` 双绿 4 资产；zip sha256 `4679fac1…`、exe sha256 `3a4e48f6…`；PATCHES v1.0.95 节。
+- **验收标准：** 脚本可读/写/编辑/终端/MCP、取消不悬挂；hook/permission/plan 拒绝可见；合成 ACP 进度行、exposure/model gating、cells/store、同步/异步互操作待活体验收。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
-- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)
+- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)、`docs-local/codemode-port/adoption-2026-12-15.md` §6（未完成：worker 子进程、ledger、image 多模态、freeform wire、async 启发式）。
 
 ### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
 - **状态：** 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽随 v1.0.91 发版并部署（binary `3e264af5…`）；输入裁剪按缓存净收益暂不做。详情：`docs-local/compaction-handoff-2026-12-13.md`。
@@ -89,7 +89,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93；`097ff083` 起默认构建即含 `codemode-monty`（工具链 1.98.0，无需再单独 dispatch feature workflow）；v1.0.94 feature 二进制 `7270532d…` 已部署三处；余 MCP/取消/hook-plan-permission 活体验收、成本账本补 codemode 次数/嵌套调用计数；`codemode-port/implementation-plan-2026-12-12.md` §17。
+- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）；运行中 TUI 重启后生效 v1.0.95；余活体验收、worker 子进程隔离、成本账本 codemode 字段；`codemode-port/adoption-2026-12-15.md` §6。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
@@ -107,6 +107,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - 压缩完成行修复（issue `2026-12-14-compaction-post-handoff-94k`）随 v1.0.93 发版、v1.0.94 已部署：deferred 完成行改用 shell `tokens_after`；待重启后活体复核。
 - 定时任务 immediate fire 修复 — v1.0.94 已部署：重启后新建带 `fire_immediately` 的任务验一次触发且 pending 清零（当前无任务）。
 - `/loop` 墙钟日程 — v1.0.90 已发、v1.0.94 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器设计已定稿（`scheduled-headless-runner.md`），实现待排期。
+- codemode v1.0.95：重启 TUI 后验脚本读写/终端/MCP、`[codemode]` exposure/models、cells/store、asyncio、`shell.codemode.*` 日志与合成 ACP 进度行。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -120,8 +121,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机（panda）feature `1.0.94 (aea86732ae06)` 构建，三处部署同 hash `7270532d…`：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`，含 `codemode_runtime_unavailable`；argv0 输出 `grok2`/`grok`/`agent 1.0.94 (aea86732ae06)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 14488）仍映射旧 1.0.93 feature 二进制，重启后加载 feature 版并继承 env（未继承时需 `[codemode] enabled = true` 或重开终端）。本机回滚 v1.0.93 feature（hash `4df899d1…`）：`grok2.exe.1.0.93-4df899d1.bak`、`grok2.exe.running-1.0.93-4df899d1`、`grok.exe.bak-1.0.93-4df899d1`、`agent.exe.bak-1.0.93-4df899d1`；另一台工作机部署相同 `7270532d…`，标准 v1.0.94 `f3c09a4a…` 备份保留。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「默认构建纳入 Code Mode」节）。最近：默认构建纳入 Code Mode（1.98 工具链 + pager default feature）、v1.0.94 定时任务 immediate fire 修复 + list 只读/gate 字符上限、v1.0.93 压缩完成行修复 + `[codemode] enabled` 配置、v1.0.92 Code Mode M3、v1.0.91 压缩交接卡/全量历史索引。
+- 本机（panda）标准 v1.0.95 `3a4e48f6…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.95 (93e969f937b7)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 804）仍映射 `grok2.exe.running-1.0.94-7270532d`，重启后加载 v1.0.95。回滚 v1.0.94 feature（hash `7270532d…`）：`grok2.exe.1.0.94-7270532d.bak`、`grok2.exe.running-1.0.94-7270532d`、`grok.exe.bak-1.0.94-7270532d`、`agent.exe.bak-1.0.94-7270532d`；标准 v1.0.94 `f3c09a4a…` 备份仍保留。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.95」节）。最近：v1.0.95 Code Mode P0/P1/P2、默认构建纳入 Code Mode（1.98 工具链 + pager default feature）、v1.0.94 定时任务 immediate fire 修复 + list 只读/gate 字符上限、v1.0.93 压缩完成行修复 + `[codemode] enabled` 配置、v1.0.92 Code Mode M3。
 
 ## 文档地图（docs-local）
 
