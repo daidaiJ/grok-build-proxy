@@ -47,3 +47,7 @@ TUI 层移植候选已另立专题并复核定稿：
 [../../opencode-port/README.md](../../opencode-port/README.md)（四件标「移植优选」
 + 1 件可选；通知音频/toast 与键位配置层经 fork 现状反查后用户拍板不立项）。
 本篇 1.x 机制面判定（上方 §最值得借鉴的设计）继续有效。
+
+多端补记（2026-12-15）：opencode 的 client/server + SSE 订阅、会话独立于客户端进程存活，
+在 HAPI Web Shell/移动端目标下改作 HAPI 层架构参照（不迁入 fork TUI）；逐项对照见
+[`opencode-port/README.md` §5](../../opencode-port/README.md)。

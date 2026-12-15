@@ -5,6 +5,9 @@
 > 与 `v0.26.1`–`v0.27.3`；文档在 `docs/users/features/`。
 > 范围：插件 / 体验 / token 经济性三块；不重复 `notes/qwen-code.md`（09-14 基线）与
 > `ADOPTION.md` 已评估项。对 fork 的每一条都给了源码现状锚点。
+> 多端补记（2026-12-15）：Web Shell / 移动端进入下一步目标后，本文 §3 中“无对应载体”的
+> Web 项改挂多端阶段重评；多端状态机参考见
+> [`hapi-multi-device-addendum.md`](../../agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md)。
 
 ## 0. 1.0 这次到底多了什么
 
@@ -14,7 +17,7 @@
 
 ## 1. token 经济性
 
-### 1.1 `/context detail` + idle cost ⭐ P0（建议先做）
+### 1.1 `/context detail` + idle cost ✅ 已落地（2026-11-13，`b84bb71c`）
 
 **qwen 的设计**（`docs/users/features/context-cost.md`、`packages/cli/src/ui/commands/contextCommand.ts`）：
 
@@ -44,7 +47,11 @@ workflow listing、startup context）逐项估算；pager 加 `detail` 视图与
 
 **注意**：估算口径要显式标注（qwen 用 `~` 前缀），避免与 API 计数对账时被当成误差。
 
-### 1.2 microcompaction + `/compress-fast` 🟡 P1（ADOPTION §2.2 已有，本轮补规格）
+**落地实况**：`ContextInfo` 已增加 `usage_categories` 与 `tool_usage`，pager 支持
+`/context detail` 并输出 `Idle cost (system + tools): … tokens` 行；提交 `b84bb71c`
+（`feat(local): itemize context cost and add /context detail (#14)`），含估算单测。
+
+### 1.2 microcompaction + `/compress-fast` ✅ 已落地（`/compress-fast` PATCHES 七十二期；冷窗口 microcompaction PATCHES 八十二期 / v1.0.86）
 
 **qwen 的实现**：
 
@@ -57,9 +64,14 @@ workflow listing、startup context）逐项估算；pager 加 `detail` 视图与
   `promptTokens` 为基线、按估算差值调整，而不是整体替换。
 - 压缩后必须做语义记账：撤销文件读缓存、标记记忆体被逐出（`disarmFileReadCacheAfterEviction`）。
 
-**fork 现状**：只有 LLM 压缩（`xai-grok-agent/src/compaction.rs`：85% 阈值、`compact_model`、
-two-pass 预摘要）与输出层压缩（`[tool_output_compression]`）。history 侧没有任何规则清理，
-长会话只能等 85% 触发一次昂贵的摘要。
+**fork 现状（评估时）**：只有 LLM 压缩（`xai-grok-agent/src/compaction.rs`：85% 阈值、
+`compact_model`、two-pass 预摘要）与输出层压缩（`[tool_output_compression]`）。history 侧
+没有规则清理，长会话只能等 85% 触发一次昂贵的摘要。
+
+**落地实况**：`/compress-fast` 已随 PATCHES 七十二期落地（零模型调用清旧工具结果）；
+普通空闲走冷窗口 microcompaction（PATCHES 八十二期，`[compaction] idle_microcompact`
+默认开，`shell.idle_microcompact.fired/skipped` 可观测）。本条保留阈值、NOOP 与缓存
+失效约束作为口径记录。
 
 **移植**：策略函数放 `xai-grok-compaction`，改写走 context edit journal（`xai-workflow/src/engine.rs`
 的 `replace_visible` / `hide_visible` 已是同语义落点）；`/compress-fast` 作手动入口，
@@ -86,7 +98,7 @@ fork 没有文件读缓存，qwen 那项 bookkeeping 不用带。验收：改写
 **风险**：模型不主动搜索 = 静默能力退化；子代理绕过桥拿全量；prompt 里的工具指引随声明集变化。
 **判断**：先做 1.1 量出内置工具 schema 占多少 idle cost，再决定；收益不足两位数百分比就不做。
 
-### 1.4 定时任务闸门 ✅ Tier A 已落地（Tier B 待排期）
+### 1.4 定时任务闸门 ✅ Tier A 已落地（CI `49309153314`；Tier B 待排期）
 
 **qwen 的设计**（`docs/users/features/scheduled-tasks.md`）：`CronCreate` 可带 `gate` 命令，
 到点先跑；静默退出 0 就整轮跳过（不建 turn、不进对话、不调模型），有输出才把输出作为数据
@@ -135,16 +147,24 @@ fork 的 Claude 系 allowlist 兼容（`claude_tool_kind`）已覆盖同一诉�
 |---|---|---|
 | tool-use summaries | 每批工具完成后用 fast model 生成 30 字标签，fire-and-forget 藏在下一轮流式后面 | 挂起：fork 没有 fast model 路由（只有 `compact_model`），每批一次调用是净支出。等便宜模型路由（subagent-model-group）落地后再评估 |
 | followup suggestions | 每轮结束用 LLM 猜下一句，占位在输入框 | 不做：默认开启=每轮多一次调用，TUI 输入习惯与 Web Shell 不同 |
-| 交互卡片 / Web Shell 指标条 / Qwen Live | 参数化重算卡片、composer 下指标 | 不适用：无对应载体 |
-| 待审批可见性 + 失焦响铃 | 待审批进 live panel，终端失焦响铃/桌面通知 | fork 已有 `approval_required` 通知（`xai-grok-pager/src/notifications/`），差的是 live panel 展示，属打磨项 |
+| 交互卡片 / Web Shell 指标条 / Qwen Live | 参数化重算卡片、composer 下指标 | TUI 无对应载体；2026-12-15 起 Web Shell / 移动端为目标，挂多端阶段重评 |
+| 待审批可见性 + 失焦响铃 | 待审批进 live panel，终端失焦响铃/桌面通知 | fork 已有 `approval_required` 通知（`xai-grok-pager/src/notifications/`），差的是 live panel 展示，属打磨项；多端审批卡另见 addendum B2 |
+
+**多端口径（2026-12-15）**：上表“无对应载体”只在 TUI 语境成立。下一步 HAPI Web Shell /
+移动端目标（`D:\pro\agent-teams-docs\hapi-grok-build-web-shell-task-gui-architecture.md`）
+提供 Web 载体后，交互卡片、composer 指标与 Qwen Live 式状态面需要按目标文档 §6 重评；
+tool-use summaries / followup suggestions 的“每轮多一次 LLM 调用”成本判断不变。
+qwen 的 `session-writer-lease.ts`（见 `notes/qwen-code.md` B4）可作为多端单写者/会话写租约
+参考，多端协议状态机参考
+[`hapi-multi-device-addendum.md`](../../agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md)。
 
 ## 4. 结论
 
 | # | 项 | 现状 | 成本 | 判断 |
 |---|---|---|---|---|
-| 1.1 | `/context detail` + idle cost | 五类汇总，无逐项 | 小（纯观测） | **做**（P0） |
-| 1.2 | microcompaction + `/compress-fast` | 只有 LLM 压缩 | 中（策略+journal） | **做**（并入既有 P1） |
-| 1.4 | 定时任务闸门 | 到期无条件跑 | 小 | **做**（P2） |
+| 1.1 | `/context detail` + idle cost | ✅ 已落地（`b84bb71c`） | 小（纯观测） | **已做**（P0） |
+| 1.2 | microcompaction + `/compress-fast` | ✅ 已落地（PATCHES 七十二 / 八十二期） | 中（策略+journal） | **已做**（并入既有 P1） |
+| 1.4 | 定时任务闸门 | ✅ Tier A 已落地；Tier B 待排期 | 小 | **已做 Tier A**（P2） |
 | 1.3 | 内置工具 deferred | 桥只覆盖 MCP | 中 | 待 1.1 数据 |
 | 2.1 | Mods 运行时 | 已有 hook 收紧原则 | 大 | 不引入，只记两条经验 |
 | 3 | tool summaries / followup | 无 | — | 挂起/不做 |
@@ -156,3 +176,6 @@ fork 的 Claude 系 allowlist 兼容（`claude_tool_kind`）已覆盖同一诉�
    撤销记账三处容易踩空的细节。
 3. 定时任务闸门：独立小件，改 `scheduler_create` 一处 + 执行前判断。
 4. `tools.eager`：拿到 1 的数据后再拍，避免为结构性改动赌一个没量过的收益。
+
+> 当前余项：`tools.eager`（等 1.1 idle cost 数据拍板）、Web Shell 项（挂多端目标重评）、
+> Tier B 调度器 gate（等 `scheduled-headless-runner.md` 实施）。1.1/1.2 与 Tier A 已交付。

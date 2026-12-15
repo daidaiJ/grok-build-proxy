@@ -7,6 +7,8 @@
 > `packages/tui/src` 逐文件读码 + 2.0.x CHANGELOG 逐条过筛。
 > fork 基线：main（2026-10-17，v1.0.61 后）；fork 侧事实全部本机 grep/读码反查
 > （含上轮口头推荐误报 6 项的系统性撤销，台账见 §3），人天估算 = C。
+> 多端补记（2026-12-15）：Web Shell / 移动端进入下一步目标后，TUI 服务化与
+> 远程配对改作 HAPI 层架构参照（不迁入 fork TUI）；逐候选状态与对照见 §5。
 > 口径：opencode 社区口碑下降仅作机制参照（agent-cli-tracking/ADOPTION.md
 > 2026-10-11 口径），本文只取 **TUI 呈现层**；全部候选为模型无关纯客户端特性
 > （国模适配性 ★）。1.x 机制面判定（压缩/缓存断点/超长输出落盘/revert）已在
@@ -32,7 +34,8 @@ SolidJS + OpenTUI（Zig TUI 框架），与本仓 ratatui 架构不同——因�
 5. **会话内 tabs rail（可选）**——dashboard 已覆盖大半，挂触发信号再拍板。
 
 **排除项**（拍板记录见 §2）：通知音频 + 原生 OS toast、键位配置层（用户拍板
-2026-10-17 不立项）；TUI 服务化、TUI 插件插槽整套（架构/生态错配）。
+2026-10-17 不立项）；TUI 服务化、TUI 插件插槽整套（fork TUI 不立项；其中服务化/远程
+配对在多端目标下转为 HAPI 层参照，见 §5）。
 
 ## 1. 移植优选候选
 
@@ -122,7 +125,7 @@ SolidJS + OpenTUI（Zig TUI 框架），与本仓 ratatui 架构不同——因�
 |---|---|
 | 通知音频 + 原生 OS toast | 用户拍板 2026-10-17 不立项。fork 通知层事件面/条件/协议/focus 门控已齐（见 §3），缺的只是声音与系统 toast；Windows Terminal 自身 bell 处理可兜底，价值边际小 |
 | 键位配置层（用户可配 keybinds + leader 键） | 用户拍板 2026-10-17 不立项。palette/动作注册表已有，配置层等真实诉求 |
-| TUI 服务化（后台服务客户端 + 重连 + 远程配对） | 架构错配：fork 是 embedded 单进程；journal + resume 已是降级等价物 |
+| TUI 服务化（后台服务客户端 + 重连 + 远程配对） | fork TUI 仍保持 embedded 单进程（journal + resume 已覆盖降级）；2026-12-15 多端目标下，该模式改作 **HAPI hub/runner 层** 的架构参照，不迁入 fork TUI（见 §5） |
 | TUI 插件插槽整套（discovery/watch 热重载 + `Slot` 渲染位） | fork 插件生态在 agent 层（hooks/marketplace）；"panel slot" 思想已被 `views/dock` 体现 |
 | 动画细节层（title-shimmer/tab-pulse/fade-in 等） | OpenTUI 投入红利，ratatui 下非必需；`appearance/config.rs` `AnimationConfig`（wave_rows）已有动画面 |
 
@@ -158,6 +161,30 @@ SolidJS + OpenTUI（Zig TUI 框架），与本仓 ratatui 架构不同——因�
 按惯例对照 fork-feature-inventory（本文已回填其 §4）；完工后按 roadmap §6
 交接协议登记。
 
+**状态回查（2026-12-15）**：TUI 候选 #1–#5 未见发版/落地记录，仍为候选；候选 #1
+（diff 呈现面）与目标文档 Phase 2 的 Web diff 审查同一数据面，Web 侧可先复用
+`xai-hunk-tracker` / `xai-grok-pager-diff`，不依赖 TUI 呈现面落地。
+
+## 5. 多端 / Web Shell 目标对照（2026-12-15）
+
+下一步目标（`D:\pro\agent-teams-docs\hapi-grok-build-web-shell-task-gui-architecture.md`）
+需要“一个后端 + 多端客户端 + 游标重连 + 远程配对”。opencode 已有同类形态
+（`notes/opencode.md`：HTTP API + SSE 事件总线、TUI 通过 SDK 订阅；v2 起 TUI 只是
+`opencode service` 的客户端，会话独立于 TUI 进程存活），可直接借鉴的部分：
+
+| opencode 机制 | 目标架构对应点 | 落在本仓哪层 |
+|---|---|---|
+| server 暴露 HTTP/SSE，客户端订阅事件并批处理（16ms 窗口） | 目标文档 §4/§5：hub 投影层 + 客户端订阅事件流；目标文档 §10.3 强调慢客户端与流控 | **HAPI hub / Web 客户端**；fork 保持 ACP 后端 |
+| 会话独立于客户端进程存活 | §6.1 本地 TUI ↔ Web 远程切换同一原生会话；§6.2 断线恢复 | HAPI runner + ACP `session/load`；fork 用既有会话持久化 |
+| SSE 断流后 abort/重新订阅 | §6.2 带游标补事件、失败显式展示、不自动重放不确定操作 | HAPI 客户端 + 服务端事件游标；状态机细节见 [`hapi-multi-device-addendum.md`](../agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md) |
+| 多会话工作台（tabs / worktree / diff 面板） | §6.1 桌面 IDE 式任务工作台、§6.4 diff 审查 | Web 分栏布局可参考 opencode 呈现面；TUI 候选仍按 §1 顺位 |
+| 多条目 prompt stash / 会话 tabs | §6.2 移动端或桌面端的草稿/多会话切换 | 优先级低于 HAPI 兼容与任务投影；仍先做 TUI 候选 |
+
+**边界**：opencode 的 client/server 拆分不改变 fork 的 embedded TUI 定位；fork 通过 ACP
+向后接入 HAPI，把多端协议、认证与持久化放在 HAPI 侧。本文 §1 的五个 TUI 候选照旧，
+不因多端目标升格；其呈现面结论可供 Web IDE 阶段复用。以上为基于 2026-10-17 调研
+快照的对照，本轮未重新读 opencode 源码。
+
 ## 来源
 
 - opencode：本地克隆 `D:\CODE\ai\opencode`（dev `22e771f`，v2.0.32）；
@@ -165,4 +192,6 @@ SolidJS + OpenTUI（Zig TUI 框架），与本仓 ratatui 架构不同——因�
 - fork 侧锚点：本文 §1/§3 所列 grep/读码复核（2026-10-17，基线 main v1.0.61 后）。
 - 关联文档：`agent-cli-tracking/notes/opencode.md`（1.x 机制面）、
   `agent-cli-tracking/ADOPTION.md`（口碑口径）、`fork-feature-inventory.md` §4、
-  `port-roadmap.md`（施工顺位权威）。
+  `port-roadmap.md`（施工顺位权威）、
+  `agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md`（多端状态机对照）、
+  `D:\pro\agent-teams-docs\hapi-grok-build-web-shell-task-gui-architecture.md`（目标架构）。

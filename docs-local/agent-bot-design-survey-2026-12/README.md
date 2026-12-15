@@ -676,6 +676,14 @@ consolidation / dream）、`xai-message-delivery-core`、`xai-interjection-core`
 
 ## 来源索引
 
+**同仓相关项目设计文档（2026-12-15 已补多端/Web Shell 对照）**
+
+- qwen-code 1.0 增补：[`agent-cli-tracking/notes/qwen-code-1.0-2026-11.md`](../agent-cli-tracking/notes/qwen-code-1.0-2026-11.md)
+- DeepSeek Harness 上下文工程：[`dsh-port/context-engineering-design.md`](../dsh-port/context-engineering-design.md)
+- opencode v2 TUI：[`opencode-port/README.md`](../opencode-port/README.md)
+- 多端设计对照：[`hapi-multi-device-addendum.md`](hapi-multi-device-addendum.md)
+
+
 **一手源码 / 文档（快照内路径）**
 
 - Grok Bot reconstructed（`https://github.com/b-nnett/grok-bot-0.18-reconstructed`，`a9f633e09d49`）：

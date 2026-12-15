@@ -6,6 +6,8 @@
 > 分析日期: 2026-09-19 · 范围: TUI 层与 agent 通用优化（vscode/desktop/web/channels 等未覆盖）
 > 引入评估见 [../ADOPTION.md](../ADOPTION.md)
 > 2026-11 增补（1.0 Preview / 0.26–0.27）：[qwen-code-1.0-2026-11.md](qwen-code-1.0-2026-11.md)
+> 多端目标补记（2026-12-15）：Web Shell/移动端进入下一步后，qwen 的 Web 载体项改挂重评；
+> 多端状态机对照见 [`hapi-multi-device-addendum.md`](../../agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md)。
 
 ## ① 架构总览
 

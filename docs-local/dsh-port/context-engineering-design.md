@@ -1,8 +1,10 @@
 # dsh 上下文工程移植 — 设计原型（缓存友好的系统提示/工具/reasoning 通道）
 
-> **状态：设计原型，未拍板未开工。** 隶属 [`README.md`](README.md)（dsh 适配移植
-> 预研）P1。dsh 基线 `v0.2.1-rc.2`；fork 基线 `e7edf08`。可信度分级与矩阵见
-> README；本文只做设计。行级锚点标注"待补"者为未精读，落地前先精读补齐。
+> **状态：P1 in-history + append 模式裁剪已落地（PATCHES 五十九期，随 v1.0.69 发版，
+> 2026-10-24）；tool addition-only 与 reasoning 回传未开工。** 所属专题
+> `docs-local/dsh-port/`（本目录仅本文入库，原"README"未随库；本文只做设计）。
+> dsh 基线 `v0.2.1-rc.2`；评估时 fork 基线 `e7edf08`。行级锚点标注"待补"者为
+> 未精读，落地前先精读补齐。
 
 ## 0. 问题陈述
 
@@ -181,6 +183,14 @@ DeepSeek 私有契约，按 §5 漂移风险处理。
 | P2 | 工具 addition-only 块 + 条件 beta header | 随 `feat/local-deferred-tool-exposure` T2 | +1–2 人天 |
 | P3 | reasoning 回传 | `feat/local-dsh-reasoning-passback` | ≤1 人天 |
 
+**落地实况（2026-12-15 回填）**：
+- P1 已落地并随 v1.0.69 发版（PATCHES 五十九期）：`system_prompt_update` 能力位、
+  双字段 wire 态（`head` 冻结 + `last_snapshot` 追加）、Messages backend 代码级拒绝。
+  同期落地 `prune_mode = "append"` 追加式裁剪（来自 cache-strategy-port，非本表 P2）。
+- 存量遗留：limit-probe A/B 活体（触发点后首轮 `cached_tokens/prompt_tokens`）未做；
+  compaction 后 in-history 基点未显式重置（派生逻辑自洽）。
+- P2 tool addition-only、P3 reasoning 回传仍待排期/probe。
+
 ## 5. 风险与未验证
 
 - **端点语义**（最大风险）：in-history / beta header / reasoning 回传三条的
@@ -197,14 +207,31 @@ DeepSeek 私有契约，按 §5 漂移风险处理。
 
 | # | 决策 | 建议 |
 |---|---|---|
-| D-a | §3.3 确定性方案：派生式 vs journal 直记 | 派生式（改动面小，先跑通） |
+| D-a | §3.3 确定性方案：派生式 vs journal 直记 | 派生式（改动面小，先跑通）——**已按派生式落地** |
 | D-b | 能力位是否进 ACP configOptions / /auth 面板回填 | 先纯 config；有真实需求再进面板 |
-| D-c | P3 reasoning 回传做不做 | 待 §3.2 同批 probe 结果 |
-| D-d | 施工顺位 | 进 port-roadmap §6 与现有候选一起拍板 |
+| D-c | P3 reasoning 回传做不做 | 待 §3.2 同批 probe 结果（尚未做） |
+| D-d | 施工顺位 | 进 port-roadmap §6 与现有候选一起拍板（P1 已随 v1.0.69 发版） |
+
+## 多端 / Web Shell 补记（2026-12-15）
+
+下一步目标（`D:\pro\agent-teams-docs\hapi-grok-build-web-shell-task-gui-architecture.md`）
+把 Web Shell 与移动端任务工作台列为主线。与该目标相关、但不属于本文上下文工程范围的部分：
+
+- **DSH Desktop 的公开形态**（目标文档 §2.2，公开资料，未在本仓重新源码核实）：基于
+  Cordis 的插件框架、插件管理页（安装/启停/卸载 + 权限与风险提示）、内置定时自动化
+  调度、桌面安装包内置运行时。对应目标文档 Phase 3 的插件宿主/管理页、调度器 UI 与
+  可选桌面壳；DSH 插件内核的源码级整理见
+  [`docs-local/plugin-harness-survey-2026-11/README.md`](../plugin-harness-survey-2026-11/README.md) §3。
+- **flavor 可扩展性**：HAPI 已通过 `hapi dsh` 把 DSH 作为 ACP agent 接入；fork 的
+  `grok UI` 扩展协议应保持 flavor 无关的协商与降级，不把 UI 假设写死在单一 agent 上。
+- **多端状态机**（审批 epoch/CAS、发送幂等、游标重放、设备配对、终端单写者）参考
+  [`hapi-multi-device-addendum.md`](../agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md)；
+  与本文的 dsh 缓存工程条目相互独立。
 
 ## 来源
 
-见 [`README.md`](README.md) 来源节；本文增量引用：
-`docs-local/workflow-pi-port/canonical-context-edit.md`（journal 直记先例）、
-`docs-local/subagent-model-group-todo.md`（能力位装配先例）、
-`docs-local/model-picker-catalog-details-todo.md`（零回合重建簿记先例）。
+- dsh 基线 `v0.2.1-rc.2` 文档/源码（评估时读码）；probe 结果与落地记录见本文 §3.2、
+  `docs-local/PATCHES.md` 五十九期、`docs-local/port-roadmap.md`（2026-10-24 条目）。
+- 本文增量引用：`docs-local/workflow-pi-port/canonical-context-edit.md`（journal 直记先例）、
+  `docs-local/subagent-model-group-todo.md`（能力位装配先例）、
+  `docs-local/model-picker-catalog-details-todo.md`（零回合重建簿记先例）。
