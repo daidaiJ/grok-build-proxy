@@ -581,6 +581,9 @@ consolidation / dream）、`xai-message-delivery-core`、`xai-interjection-core`
 
 ## B7. 多客户端 / 远程协议（后置）
 
+> 多端设计对照：`D:\pro\agent-teams-docs\hapi-grok-build-web-shell-task-gui-architecture.md`
+> （2026-12-15）的逐项 gap 与验收补项见 [hapi-multi-device-addendum.md](hapi-multi-device-addendum.md)。
+
 ### 来源里值得抄的机制
 
 **Codync `architecture/overview.md` / `usage-limits.md`**
