@@ -154,13 +154,52 @@ pub struct NetworkConfig {
     pub insecure_tls_hosts: Option<Vec<String>>,
 }
 
-/// LOCAL: `[codemode]` — Code Mode (scripted nested tool calls) opt-in.
+/// LOCAL: `[codemode]` — Code Mode (scripted nested tool calls) opt-in and
+/// exposure/limit settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CodemodeConfig {
     /// Enable Code Mode in top-level sessions. Defaults to off; `[codemode]` overrides `GROK_CODEMODE`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Default exposure for tools matched by no rule: direct / scriptable / code_mode_only / hidden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_exposure: Option<
+        xai_grok_tools::implementations::grok_build::codemode::CodemodeExposure,
+    >,
+    /// Ordered exposure rules (`[[codemode.rules]]` with `pattern` and `exposure`); last match wins.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<xai_grok_tools::implementations::grok_build::codemode::CodemodeExposureRule>,
+    /// Tools listed first in the static catalog prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Vec<String>>,
+    /// Model allow-list globs for Code Mode; empty allows all models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    /// Model deny-list globs, applied after `models`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_models: Option<Vec<String>>,
+    /// Hide every scriptable tool's direct definition while keeping it callable from scripts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_mode_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_parallel: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tool_calls: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_code_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_heap_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_store_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_store_entries: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_max_bytes: Option<usize>,
 }
 
 /// Precedence: explicit `[codemode] enabled` > `GROK_CODEMODE` > off.
@@ -2124,6 +2163,32 @@ impl Config {
     /// Whether Code Mode is enabled for top-level sessions.
     pub fn codemode_enabled(&self) -> bool {
         resolve_codemode_enabled(self.codemode.enabled, env_bool("GROK_CODEMODE"))
+    }
+    /// Resolve the `[codemode]` section into the runtime config installed on the
+    /// session toolset (catalog exposure, limits, model gating, prompt budget).
+    pub fn codemode_runtime_config(
+        &self,
+    ) -> xai_grok_tools::implementations::grok_build::codemode::CodemodeRuntimeConfig {
+        use xai_grok_tools::implementations::grok_build::codemode::CodemodeRuntimeConfig;
+        let defaults = CodemodeRuntimeConfig::default();
+        let c = &self.codemode;
+        CodemodeRuntimeConfig {
+            default_exposure: c.default_exposure.unwrap_or(defaults.default_exposure),
+            rules: c.rules.clone(),
+            pinned: c.pinned.clone().unwrap_or(defaults.pinned),
+            models: c.models.clone().unwrap_or(defaults.models),
+            exclude_models: c.exclude_models.clone().unwrap_or(defaults.exclude_models),
+            code_mode_only: c.code_mode_only.unwrap_or(defaults.code_mode_only),
+            max_parallel: c.max_parallel.unwrap_or(defaults.max_parallel),
+            max_tool_calls: c.max_tool_calls.unwrap_or(defaults.max_tool_calls),
+            timeout_ms: c.timeout_ms.unwrap_or(defaults.timeout_ms),
+            max_output_bytes: c.max_output_bytes.unwrap_or(defaults.max_output_bytes),
+            max_code_bytes: c.max_code_bytes.unwrap_or(defaults.max_code_bytes),
+            max_heap_bytes: c.max_heap_bytes.or(defaults.max_heap_bytes),
+            max_store_bytes: c.max_store_bytes.unwrap_or(defaults.max_store_bytes),
+            max_store_entries: c.max_store_entries.unwrap_or(defaults.max_store_entries),
+            prompt_max_bytes: c.prompt_max_bytes.unwrap_or(defaults.prompt_max_bytes),
+        }
     }
     pub(crate) fn is_session_recap_enabled(&self) -> bool {
         self.is_feature_enabled(Feature::SessionRecap)

@@ -43,11 +43,84 @@ pub(super) async fn execute(
     args: Value,
 ) -> Result<NestedResult, HostCallError> {
     if catalog.tool_by_wire(wire_name).is_none() {
+        let known_tool = session
+            .agent
+            .borrow()
+            .tool_bridge()
+            .tool_kind(wire_name)
+            .is_some();
+        if known_tool {
+            return Err(HostCallError::rejected(format!(
+                "`{wire_name}` is a direct tool and is not callable from codemode; call it directly instead"
+            )));
+        }
         return Err(HostCallError::UnknownTool {
             name: wire_name.to_string(),
         });
     }
 
+    let tool_call_id = acp::ToolCallId::new(Arc::from(
+        format!("codemode:{parent_call_id}:{seq}").as_str(),
+    ));
+    let meta = serde_json::json!({
+        "codemode": true,
+        "parent_call_id": parent_call_id,
+    });
+    session
+        .send_update(
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new(tool_call_id.clone(), format!("{wire_name} (Code Mode)"))
+                    .kind(acp::ToolKind::Other)
+                    .status(acp::ToolCallStatus::InProgress)
+                    .raw_input(Some(args.clone()))
+                    .meta(meta.as_object().cloned()),
+            ),
+            None,
+        )
+        .await;
+
+    let outcome = execute_inner(session, parent_call_id, seq, wire_name, args).await;
+
+    let (status, preview) = match &outcome {
+        Ok(result) => (acp::ToolCallStatus::Completed, preview_text(&result.text)),
+        Err(HostCallError::Cancelled) => (
+            acp::ToolCallStatus::Failed,
+            "cancelled".to_string(),
+        ),
+        Err(error) => (acp::ToolCallStatus::Failed, preview_text(&error.to_string())),
+    };
+    session
+        .send_update(
+            acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                tool_call_id,
+                acp::ToolCallUpdateFields::new()
+                    .status(Some(status))
+                    .content(Some(vec![acp::ToolCallContent::from(
+                        acp::ContentBlock::Text(acp::TextContent::new(preview)),
+                    )])),
+            )),
+            None,
+        )
+        .await;
+
+    outcome
+}
+
+fn preview_text(text: &str) -> String {
+    let mut out: String = text.chars().take(500).collect();
+    if text.chars().count() > 500 {
+        out.push_str("...");
+    }
+    out
+}
+
+async fn execute_inner(
+    session: &SessionActor,
+    parent_call_id: &str,
+    seq: u32,
+    wire_name: &str,
+    args: Value,
+) -> Result<NestedResult, HostCallError> {
     let call_id = format!("{parent_call_id}:{seq}");
     let tool_call_id = acp::ToolCallId::new(Arc::from(
         format!("codemode:{parent_call_id}:{seq}").as_str(),
@@ -167,21 +240,9 @@ pub(super) async fn execute(
         .agent
         .borrow()
         .tool_bridge()
-        .tool_kind(wire_name)
-        .is_some_and(|kind| {
-            matches!(
-                kind,
-                xai_grok_tools::types::tool::ToolKind::Read
-                    | xai_grok_tools::types::tool::ToolKind::Search
-                    | xai_grok_tools::types::tool::ToolKind::Lsp
-                    | xai_grok_tools::types::tool::ToolKind::ListDir
-                    | xai_grok_tools::types::tool::ToolKind::List
-                    | xai_grok_tools::types::tool::ToolKind::MemorySearch
-                    | xai_grok_tools::types::tool::ToolKind::MemoryGet
-                    | xai_grok_tools::types::tool::ToolKind::WebSearch
-                    | xai_grok_tools::types::tool::ToolKind::WebFetch
-            )
-        });
+        .toolset()
+        .tool_identity(wire_name)
+        .is_some_and(|identity| identity.read_only);
     let (tool_id, tool_version) = {
         let toolset = session.agent.borrow().tool_bridge().toolset();
         crate::session::telemetry::tool_identity(&toolset, wire_name)

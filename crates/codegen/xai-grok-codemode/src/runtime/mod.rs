@@ -5,6 +5,9 @@ pub mod mock;
 #[cfg(feature = "codemode-monty")]
 pub mod monty;
 
+#[cfg(feature = "codemode-monty")]
+pub mod repl;
+
 use std::time::Instant;
 
 use crate::result::truncate_utf8;
@@ -23,6 +26,35 @@ pub trait HostCallBridge {
     ) -> Result<serde_json::Value, HostCallError>;
 
     fn emit(&mut self, text: &str);
+
+    /// Execute several nested calls for an async script. The default keeps the
+    /// synchronous semantics; the session service overrides this to run calls
+    /// concurrently up to the request's `max_parallel`.
+    fn call_batch(
+        &mut self,
+        calls: Vec<(String, serde_json::Value)>,
+    ) -> Vec<Result<serde_json::Value, HostCallError>> {
+        calls
+            .into_iter()
+            .map(|(name, args)| self.call(&name, args))
+            .collect()
+    }
+
+    /// Persistent session store read (`load(key)`).
+    fn store_get(&mut self, _key: &str) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Persistent session store write (`store(key, value)`).
+    fn store_set(
+        &mut self,
+        _key: &str,
+        _value: serde_json::Value,
+    ) -> Result<(), HostCallError> {
+        Err(HostCallError::rejected(
+            "the persistent Code Mode store is not available in this runtime",
+        ))
+    }
 
     /// Polled by the interpreter where it can yield. A cancelled run should
     /// stop calling tools and return a cancelled result.

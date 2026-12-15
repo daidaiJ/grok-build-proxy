@@ -16,16 +16,23 @@ pub mod types;
 
 pub use catalog::{Catalog, CatalogError, CatalogTool};
 pub use declarations::{
-    RENDERER_VERSION, render_help, render_python_all_tools, render_python_stubs,
+    RENDERER_VERSION, render_catalog_prompt, render_help, render_python_all_tools,
+    render_python_stubs,
 };
-pub use names::{ALL_TOOLS_CONSTANT, HELP_FUNCTION, RESERVED_NAMES, python_identifier};
+pub use names::{
+    ALL_TOOLS_CONSTANT, HELP_FUNCTION, RESERVED_NAMES, format_unknown_name_message, is_helper,
+    python_identifier, suggest_names,
+};
 pub use result::{render_result_text, truncate_utf8};
 pub use runtime::mock::{MockCall, MockRuntime, MockScenario, RecordedCall, RecordingBridge};
 #[cfg(feature = "codemode-monty")]
 pub use runtime::monty::{MontyRuntime, MontyTool};
+#[cfg(feature = "codemode-monty")]
+pub use runtime::repl::{ReplOutcome, ReplSession};
 pub use runtime::{CodeRuntime, HostCallBridge, run_request};
 pub use types::{
     CallStatus, CodeError, CodeErrorKind, CodeLanguage, CodeLimits, CodeRequest, CodeRequestError,
-    CodeResult, DEFAULT_MAX_CODE_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_RECURSION,
-    DEFAULT_MAX_TOOL_CALLS, DEFAULT_TIMEOUT_MS, HostCallError, ToolCallTrace,
+    CodeResult, DEFAULT_MAX_CODE_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_PARALLEL,
+    DEFAULT_MAX_RECURSION, DEFAULT_MAX_TOOL_CALLS, DEFAULT_TIMEOUT_MS, HostCallError,
+    MAX_RESULT_IMAGES, ToolCallTrace,
 };

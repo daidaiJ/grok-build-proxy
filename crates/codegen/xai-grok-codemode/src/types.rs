@@ -7,6 +7,12 @@ pub const DEFAULT_MAX_TOOL_CALLS: u32 = 50;
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
 pub const DEFAULT_MAX_CODE_BYTES: usize = 64 * 1024;
 pub const DEFAULT_MAX_RECURSION: u32 = 200;
+pub const DEFAULT_MAX_PARALLEL: u32 = 4;
+pub const MAX_RESULT_IMAGES: usize = 5;
+
+fn default_max_parallel() -> u32 {
+    DEFAULT_MAX_PARALLEL
+}
 
 /// Script language a runtime adapter accepts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +44,9 @@ pub struct CodeLimits {
     pub max_recursion: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_heap_bytes: Option<usize>,
+    /// Maximum concurrent nested tool calls for async scripts.
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: u32,
 }
 
 impl Default for CodeLimits {
@@ -49,6 +58,7 @@ impl Default for CodeLimits {
             max_code_bytes: DEFAULT_MAX_CODE_BYTES,
             max_recursion: DEFAULT_MAX_RECURSION,
             max_heap_bytes: None,
+            max_parallel: DEFAULT_MAX_PARALLEL,
         }
     }
 }
@@ -207,6 +217,12 @@ pub struct CodeResult {
     pub error: Option<CodeError>,
     #[serde(default)]
     pub duration_ms: u64,
+    /// Data-URI images emitted by the `image()` helper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    /// Non-fatal diagnostics (truncation, cell suspension, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Failure surfaced by a [`crate::runtime::HostCallBridge`] to the script.
@@ -254,6 +270,7 @@ mod tests {
         assert_eq!(limits.max_code_bytes, 64 * 1024);
         assert_eq!(limits.max_recursion, 200);
         assert_eq!(limits.max_heap_bytes, None);
+        assert_eq!(limits.max_parallel, DEFAULT_MAX_PARALLEL);
     }
 
     #[test]

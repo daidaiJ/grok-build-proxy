@@ -5005,6 +5005,7 @@ async fn build_lsp_backend_from_registry(
                 .session_registry
                 .live_orphan_heal_lock(&session_info.id);
             let codemode_enabled = self.cfg.borrow().codemode_enabled();
+            let codemode_config = self.cfg.borrow().codemode_runtime_config();
             let _spawn_on_thread_timer = crate::instrumentation_timer!("session.spawn_on_thread");
             spawn_session_on_thread(
                     session_info.clone(),
@@ -5140,6 +5141,7 @@ async fn build_lsp_backend_from_registry(
                     None,
                     spawn_trace,
                     codemode_enabled,
+                    codemode_config,
                 )
                 .await?
         };

@@ -1,61 +1,70 @@
 //! Builds the script-visible tool catalog from the session's live toolset.
 //!
-//! Included tools are read-only built-ins (read/search/list/LSP/memory/web) and
-//! every MCP tool, mirroring the M3 scope. Mutating, orchestration, and
-//! recursion tools (Code Mode itself, workflow, task, scheduler, plan, media,
-//! feedback, goal, monitor) stay out of the catalog.
+//! Scriptable tools are read/write/edit/search/terminal/LSP/MCP tools; the
+//! exposure policy from `[codemode]` decides which stay direct, which are
+//! catalog-only, and which are hidden. Orchestration, planning, media, and
+//! recursive tools stay out of the catalog.
+
+use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
-use xai_grok_codemode::{Catalog, CatalogTool, render_help};
-use xai_grok_tools::implementations::grok_build::codemode::CODEMODE_TOOL_NAME;
+use xai_grok_codemode::{Catalog, CatalogTool, render_catalog_prompt, render_help};
+use xai_grok_tools::implementations::grok_build::codemode::{
+    CODEMODE_TOOL_NAME, CodemodeExposure, CodemodeRuntimeConfig, is_scriptable_tool,
+};
 use xai_grok_tools::normalization::ToolIdentity;
 use xai_grok_tools::registry::types::FinalizedToolset;
-use xai_grok_tools::types::tool::ToolKind;
+use xai_grok_tools::types::tool::ToolNamespace;
 
 use crate::session::mcp_servers::parse_mcp_tool_name;
 
-/// Built-in kinds a script may call. Kept narrow on purpose: every entry is a
-/// read operation, so nested calls never need write approval for built-ins.
-const SCRIPTABLE_KINDS: &[ToolKind] = &[
-    ToolKind::Read,
-    ToolKind::Search,
-    ToolKind::ListDir,
-    ToolKind::List,
-    ToolKind::Lsp,
-    ToolKind::MemorySearch,
-    ToolKind::MemoryGet,
-    ToolKind::WebSearch,
-    ToolKind::WebFetch,
-];
-
 /// The catalog plus rendered helpers for one run.
 #[derive(Debug, Clone)]
-pub(super) struct SessionCatalog {
-    pub(super) catalog: Catalog,
-    pub(super) help_text: String,
-    pub(super) all_tools: Value,
+pub(crate) struct SessionCatalog {
+    pub(crate) catalog: Catalog,
+    pub(crate) help_text: String,
+    pub(crate) all_tools: Value,
+    /// Stable signature snippet appended to the `codemode` tool description.
+    pub(crate) prompt: String,
+    /// Tools that exist as direct tools but are not scriptable.
+    pub(crate) direct_only: Vec<String>,
 }
 
 impl SessionCatalog {
-    pub(super) fn build(toolset: &FinalizedToolset) -> Result<Self, String> {
+    pub(crate) fn build(
+        toolset: &FinalizedToolset,
+        config: &CodemodeRuntimeConfig,
+    ) -> Result<Self, String> {
         let mut tools = Vec::new();
+        let mut direct_only: Vec<String> = Vec::new();
         for definition in toolset.tool_definitions() {
             let wire_name = definition.function.name;
             let identity = toolset.tool_identity(&wire_name);
-            if !is_scriptable(&wire_name, identity.as_ref()) {
-                continue;
+            let is_mcp = is_mcp_tool(&wire_name, identity.as_ref());
+            let scriptable = is_scriptable_tool(&wire_name, identity.as_ref(), is_mcp);
+            let exposure =
+                config.effective_exposure(&wire_name, identity.as_ref(), is_mcp, scriptable);
+            let in_catalog = scriptable && exposure != CodemodeExposure::Hidden;
+            if in_catalog {
+                let input_schema = definition.function.parameters;
+                if !input_schema.is_object() {
+                    continue;
+                }
+                tools.push(CatalogTool::new(
+                    wire_name,
+                    definition.function.description.unwrap_or_default(),
+                    input_schema,
+                    identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.read_only),
+                ));
+            } else if config.direct_exposure(&wire_name, identity.as_ref(), is_mcp, scriptable)
+                == CodemodeExposure::Direct
+            {
+                direct_only.push(wire_name);
             }
-            let input_schema = definition.function.parameters;
-            if !input_schema.is_object() {
-                continue;
-            }
-            tools.push(CatalogTool::new(
-                wire_name,
-                definition.function.description.unwrap_or_default(),
-                input_schema,
-                identity.is_some_and(|identity| identity.read_only),
-            ));
         }
+        direct_only.sort();
 
         let catalog = Catalog::new(tools).map_err(|error| error.to_string())?;
         let help_text = render_help(&catalog);
@@ -72,28 +81,36 @@ impl SessionCatalog {
                 })
                 .collect(),
         );
+        let prompt = render_catalog_prompt(&catalog, &config.pinned, config.prompt_max_bytes);
         Ok(Self {
             catalog,
             help_text,
             all_tools,
+            prompt,
+            direct_only,
         })
+    }
+
+    /// Names in the catalog as a set, for direct-only filtering helpers.
+    pub(super) fn catalog_wire_names(&self) -> BTreeSet<String> {
+        self.catalog
+            .tools()
+            .iter()
+            .map(|tool| tool.wire_name.clone())
+            .collect()
     }
 }
 
-/// Whether a wire name is exposed to scripts.
-///
-/// MCP tools are admitted by their qualified `server__tool` name; built-ins
-/// need a read-only kind from [`SCRIPTABLE_KINDS`].
+/// Whether a wire name is an MCP tool, via its qualified name or metadata.
+pub(crate) fn is_mcp_tool(wire_name: &str, identity: Option<&ToolIdentity>) -> bool {
+    parse_mcp_tool_name(wire_name).is_some()
+        || identity.is_some_and(|identity| identity.namespace == ToolNamespace::MCP)
+}
+
+/// Whether a wire name is exposed to scripts (MCP or scriptable built-in).
 pub(super) fn is_scriptable(wire_name: &str, identity: Option<&ToolIdentity>) -> bool {
-    if wire_name == CODEMODE_TOOL_NAME {
-        return false;
-    }
-    if parse_mcp_tool_name(wire_name).is_some() {
-        return true;
-    }
-    identity.is_some_and(|identity| {
-        identity.read_only && SCRIPTABLE_KINDS.contains(&identity.tool_kind)
-    })
+    let is_mcp = is_mcp_tool(wire_name, identity);
+    is_scriptable_tool(wire_name, identity, is_mcp)
 }
 
 fn short_description(description: &str) -> String {
@@ -109,17 +126,18 @@ fn short_description(description: &str) -> String {
 mod tests {
     use super::*;
 
-    fn identity(kind: ToolKind, read_only: bool) -> ToolIdentity {
+    fn identity(kind: xai_grok_tools::types::tool::ToolKind, read_only: bool) -> ToolIdentity {
         ToolIdentity {
             tool_kind: kind,
-            namespace: xai_grok_tools::types::tool::ToolNamespace::GrokBuild,
+            namespace: ToolNamespace::GrokBuild,
             presentation_name: kind.presentation_name(),
             read_only,
         }
     }
 
     #[test]
-    fn read_only_builtins_are_scriptable() {
+    fn scriptable_builtins_cover_read_write_edit_execute_and_mcp() {
+        use xai_grok_tools::types::tool::ToolKind;
         for kind in [
             ToolKind::Read,
             ToolKind::Search,
@@ -130,20 +148,25 @@ mod tests {
             ToolKind::MemorySearch,
             ToolKind::WebFetch,
             ToolKind::WebSearch,
+            ToolKind::Edit,
+            ToolKind::Write,
+            ToolKind::Delete,
+            ToolKind::Move,
+            ToolKind::Execute,
         ] {
             assert!(
-                is_scriptable("tool", Some(&identity(kind, true))),
+                is_scriptable("tool", Some(&identity(kind, false))),
                 "{kind:?} should be scriptable"
             );
         }
+        assert!(is_scriptable("github__get_issue", None));
+        assert!(!is_scriptable(CODEMODE_TOOL_NAME, None));
     }
 
     #[test]
-    fn mutating_and_orchestration_tools_are_excluded() {
+    fn orchestration_and_media_tools_stay_direct_only() {
+        use xai_grok_tools::types::tool::ToolKind;
         for kind in [
-            ToolKind::Edit,
-            ToolKind::Write,
-            ToolKind::Execute,
             ToolKind::Task,
             ToolKind::Workflow,
             ToolKind::UseTool,
@@ -163,32 +186,6 @@ mod tests {
                 "{kind:?} should be excluded"
             );
         }
-    }
-
-    #[test]
-    fn read_only_flag_is_required_for_builtins() {
-        assert!(!is_scriptable(
-            "read_file",
-            Some(&identity(ToolKind::Read, false))
-        ));
-    }
-
-    #[test]
-    fn mcp_tools_are_admitted_by_qualified_name() {
-        assert!(is_scriptable("github__get_issue", None));
-        assert!(is_scriptable(
-            "github__create_issue",
-            Some(&identity(ToolKind::Other, false))
-        ));
-    }
-
-    #[test]
-    fn codemode_never_admits_itself() {
-        assert!(!is_scriptable(CODEMODE_TOOL_NAME, None));
-        assert!(!is_scriptable(
-            CODEMODE_TOOL_NAME,
-            Some(&identity(ToolKind::Read, true))
-        ));
     }
 
     #[test]

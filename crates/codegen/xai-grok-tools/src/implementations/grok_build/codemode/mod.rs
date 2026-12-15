@@ -8,8 +8,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::Notify;
 
+use crate::normalization::ToolIdentity;
 use crate::types::output::{TextOutput, ToolOutput as ToolsToolOutput};
 use crate::types::requirements::{Expr, ToolRequirement};
 use crate::types::tool::{ToolKind, ToolNamespace};
@@ -17,19 +20,377 @@ use crate::types::tool_io::ToolInput;
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+// Defaults mirror `xai_grok_codemode::types` without adding a crate dependency
+// to the tools crate (which is checked in configurations without the runtime).
+const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_MAX_TOOL_CALLS: u32 = 50;
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+const DEFAULT_MAX_CODE_BYTES: usize = 64 * 1024;
+const DEFAULT_MAX_PARALLEL: u32 = 4;
+const DEFAULT_MAX_STORE_BYTES: usize = 1024 * 1024;
+const DEFAULT_MAX_STORE_ENTRIES: usize = 200;
+const DEFAULT_PROMPT_MAX_BYTES: usize = 4096;
+
+/// How a tool is exposed to the model's direct tool list and to scripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CodemodeExposure {
+    /// Visible as a direct tool and callable from scripts (default).
+    #[default]
+    Direct,
+    /// Hidden from the direct tool list, callable from scripts.
+    Scriptable,
+    /// Hidden from the direct tool list and callable only from scripts.
+    CodeModeOnly,
+    /// Hidden from both the direct tool list and the script catalog.
+    Hidden,
+}
+
+/// One exposure override matched against a wire name, `namespace:<name>`, or
+/// `kind:<tool_kind>`. Later matching rules win.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodemodeExposureRule {
+    pub pattern: String,
+    pub exposure: CodemodeExposure,
+}
+
+/// Session-scoped Code Mode configuration, installed as a toolset resource so
+/// the service and the sampler-side tool filtering see the same policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodemodeRuntimeConfig {
+    /// Exposure for tools matched by no rule.
+    pub default_exposure: CodemodeExposure,
+    /// Ordered glob rules; the last matching rule wins.
+    pub rules: Vec<CodemodeExposureRule>,
+    /// Tools to list first in the static catalog prompt.
+    pub pinned: Vec<String>,
+    /// Model allow-list globs; empty allows every model.
+    pub models: Vec<String>,
+    /// Model deny-list globs, applied after the allow-list.
+    pub exclude_models: Vec<String>,
+    /// Hide every scriptable tool's direct entry while keeping it callable
+    /// from scripts.
+    pub code_mode_only: bool,
+    pub max_parallel: u32,
+    pub max_tool_calls: u32,
+    pub timeout_ms: u64,
+    pub max_output_bytes: usize,
+    pub max_code_bytes: usize,
+    pub max_heap_bytes: Option<usize>,
+    pub max_store_bytes: usize,
+    pub max_store_entries: usize,
+    /// Byte budget for the catalog snippet appended to the tool description.
+    pub prompt_max_bytes: usize,
+}
+
+impl Default for CodemodeRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            default_exposure: CodemodeExposure::Direct,
+            rules: Vec::new(),
+            pinned: vec![
+                "read_file".to_string(),
+                "search_replace".to_string(),
+                "run_terminal_cmd".to_string(),
+                "grep".to_string(),
+                "list_dir".to_string(),
+            ],
+            models: Vec::new(),
+            exclude_models: Vec::new(),
+            code_mode_only: false,
+            max_parallel: DEFAULT_MAX_PARALLEL,
+            max_tool_calls: DEFAULT_MAX_TOOL_CALLS,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_code_bytes: DEFAULT_MAX_CODE_BYTES,
+            max_heap_bytes: None,
+            max_store_bytes: DEFAULT_MAX_STORE_BYTES,
+            max_store_entries: DEFAULT_MAX_STORE_ENTRIES,
+            prompt_max_bytes: DEFAULT_PROMPT_MAX_BYTES,
+        }
+    }
+}
+
+impl CodemodeRuntimeConfig {
+    /// Whether `model_id` may see/use `codemode`. Empty allow-list allows all;
+    /// an explicit allow-list rejects an unknown model id.
+    pub fn model_allowed(&self, model_id: &str) -> bool {
+        let model = model_id.trim();
+        if model.is_empty() {
+            return self.models.is_empty();
+        }
+        if self
+            .exclude_models
+            .iter()
+            .any(|pattern| glob_match(pattern, model))
+        {
+            return false;
+        }
+        if self.models.is_empty() {
+            return true;
+        }
+        self.models.iter().any(|pattern| glob_match(pattern, model))
+    }
+
+    /// Resolve a tool's exposure. `scriptable` is the catalog eligibility from
+    /// [`is_scriptable_tool`]; non-scriptable tools can only stay direct or be
+    /// hidden (CodeModeOnly is their effective Hidden).
+    pub fn effective_exposure(
+        &self,
+        wire_name: &str,
+        identity: Option<&ToolIdentity>,
+        is_mcp: bool,
+        scriptable: bool,
+    ) -> CodemodeExposure {
+        let mut exposure = self.default_exposure;
+        for rule in &self.rules {
+            if rule_matches(&rule.pattern, wire_name, identity, is_mcp) {
+                exposure = rule.exposure;
+            }
+        }
+        if !scriptable && exposure == CodemodeExposure::CodeModeOnly {
+            return CodemodeExposure::Hidden;
+        }
+        exposure
+    }
+
+    /// Effective exposure after applying `code_mode_only` (direct entries of
+    /// scriptable tools are hidden).
+    pub fn direct_exposure(
+        &self,
+        wire_name: &str,
+        identity: Option<&ToolIdentity>,
+        is_mcp: bool,
+        scriptable: bool,
+    ) -> CodemodeExposure {
+        let exposure = self.effective_exposure(wire_name, identity, is_mcp, scriptable);
+        if scriptable && self.code_mode_only && exposure == CodemodeExposure::Direct {
+            return CodemodeExposure::Scriptable;
+        }
+        exposure
+    }
+
+    pub fn config_limits(&self) -> CodeModeConfigLimits {
+        CodeModeConfigLimits {
+            max_parallel: self.max_parallel.clamp(1, 16),
+            max_tool_calls: self.max_tool_calls.max(1),
+            timeout_ms: self.timeout_ms.max(1),
+            max_output_bytes: self.max_output_bytes.max(256),
+            max_code_bytes: self.max_code_bytes.max(256),
+            max_heap_bytes: self.max_heap_bytes,
+            max_store_bytes: self.max_store_bytes,
+            max_store_entries: self.max_store_entries.max(1),
+        }
+    }
+}
+
+/// Clamped runtime limits derived from [`CodemodeRuntimeConfig`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeModeConfigLimits {
+    pub max_parallel: u32,
+    pub max_tool_calls: u32,
+    pub timeout_ms: u64,
+    pub max_output_bytes: usize,
+    pub max_code_bytes: usize,
+    pub max_heap_bytes: Option<usize>,
+    pub max_store_bytes: usize,
+    pub max_store_entries: usize,
+}
+
+/// Built-in kinds a script may call. Orchestration, planning, media, and
+/// recursive tools stay direct-only.
+const SCRIPTABLE_KINDS: &[ToolKind] = &[
+    ToolKind::Read,
+    ToolKind::Edit,
+    ToolKind::Delete,
+    ToolKind::Write,
+    ToolKind::Move,
+    ToolKind::Search,
+    ToolKind::Lsp,
+    ToolKind::Execute,
+    ToolKind::ListDir,
+    ToolKind::List,
+    ToolKind::MemorySearch,
+    ToolKind::MemoryGet,
+    ToolKind::WebSearch,
+    ToolKind::WebFetch,
+];
+
+/// Whether a wire name is exposed to scripts. MCP tools are admitted by their
+/// qualified name; built-ins need a kind from [`SCRIPTABLE_KINDS`].
+pub fn is_scriptable_tool(
+    wire_name: &str,
+    identity: Option<&ToolIdentity>,
+    is_mcp: bool,
+) -> bool {
+    if wire_name == CODEMODE_TOOL_NAME {
+        return false;
+    }
+    if is_mcp {
+        return true;
+    }
+    identity.is_some_and(|identity| SCRIPTABLE_KINDS.contains(&identity.tool_kind))
+}
+
+fn namespace_key(identity: Option<&ToolIdentity>, is_mcp: bool) -> String {
+    if is_mcp {
+        return "mcp".to_string();
+    }
+    match identity.map(|identity| identity.namespace) {
+        Some(ToolNamespace::GrokBuild) => "grok_build".to_string(),
+        Some(ToolNamespace::GrokBuildConcise) => "grok_build_concise".to_string(),
+        Some(ToolNamespace::GrokBuildHashline) => "grok_build_hashline".to_string(),
+        Some(ToolNamespace::Codex) => "codex".to_string(),
+        Some(ToolNamespace::OpenCode) => "opencode".to_string(),
+        Some(ToolNamespace::MCP) => "mcp".to_string(),
+        None => String::new(),
+    }
+}
+
+fn rule_matches(
+    pattern: &str,
+    wire_name: &str,
+    identity: Option<&ToolIdentity>,
+    is_mcp: bool,
+) -> bool {
+    if let Some(rest) = pattern.strip_prefix("namespace:") {
+        let key = namespace_key(identity, is_mcp);
+        return !key.is_empty() && glob_match(rest, &key);
+    }
+    if let Some(rest) = pattern.strip_prefix("kind:") {
+        return identity
+            .map(|identity| glob_match(rest, identity.tool_kind.as_key()))
+            .unwrap_or(false);
+    }
+    glob_match(pattern, wire_name)
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let Ok(glob) = globset::GlobBuilder::new(&pattern.to_ascii_lowercase())
+        .case_insensitive(true)
+        .build()
+    else {
+        return false;
+    };
+    glob.compile_matcher().is_match(text)
+}
+
+/// Which operation a `codemode` call performs on the persistent cell state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeModeAction {
+    /// Execute `code` (one-shot, or inside `cell` when given).
+    Run,
+    /// Resume a cell suspended by `yield_control()`.
+    Wait,
+    /// Terminate a cell and discard its state.
+    Terminate,
+}
+
+impl CodeModeAction {
+    pub fn parse(input: Option<&str>) -> Result<Self, String> {
+        match input.map(|raw| raw.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("run") | Some("spawn") | Some("feed") => Ok(Self::Run),
+            Some("wait") | Some("resume") => Ok(Self::Wait),
+            Some("terminate") | Some("kill") => Ok(Self::Terminate),
+            Some(other) => Err(format!(
+                "unknown action `{other}`; expected `run`, `wait`, or `terminate`"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Wait => "wait",
+            Self::Terminate => "terminate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema, Default)]
 pub struct CodeModeToolInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Python (Monty subset) script. Call tools by their catalog names, use `help()` to list signatures and `ALL_TOOLS` for wire names, and `return` a JSON-serializable value. `print()` output is captured. Nested tool calls pass through the same permission, plan-mode, and hook checks as direct calls."
+        description = "Python (Monty subset) script. Call tools by their catalog names (the signatures are listed below), use `help(topic)`/`search(query)` for details and `ALL_TOOLS` for wire names, and `return` a JSON-serializable value. `print()` output is captured. Nested tool calls pass through the same permission, plan-mode, and hook checks as direct calls. A bare script string is also accepted as the whole input."
     )]
-    pub code: String,
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional persistent cell id. Omit for a one-shot script. With `cell`, variables and imports persist across calls; `yield_control(value)` suspends the cell until `action=\"wait\"`."
+    )]
+    pub cell: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cell action: `run` (default: create/feed the cell and run `code`), `wait` (resume after `yield_control`), or `terminate` (delete the cell)."
+    )]
+    pub action: Option<String>,
+}
+
+impl CodeModeToolInput {
+    /// Accepts `{"code": ...}`, a bare JSON string, and the `{"raw": "..."}`
+    /// wrapper the host applies to non-JSON arguments.
+    fn from_value(value: Value) -> Result<Self, String> {
+        match value {
+            Value::String(code) => Ok(Self {
+                code: Some(code),
+                cell: None,
+                action: None,
+            }),
+            Value::Object(mut map) => {
+                let code = take_string(&mut map, "code")?;
+                let cell = take_string(&mut map, "cell")?;
+                let action = take_string(&mut map, "action")?;
+                let raw = take_string(&mut map, "raw")?;
+                let code = code.or(raw);
+                Ok(Self { code, cell, action })
+            }
+            other => Err(format!(
+                "expected a JSON object or a script string, got {}",
+                json_kind(&other)
+            )),
+        }
+    }
+}
+
+fn take_string(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match map.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(other) => Err(format!(
+            "`{key}` must be a string, got {}",
+            json_kind(&other)
+        )),
+    }
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+impl<'de> Deserialize<'de> for CodeModeToolInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_value(value).map_err(serde::de::Error::custom)
+    }
 }
 
 impl From<CodeModeToolInput> for ToolInput {
     fn from(input: CodeModeToolInput) -> Self {
-        ToolInput::Dynamic(
-            serde_json::to_value(input).unwrap_or(serde_json::Value::Object(Default::default())),
-        )
+        ToolInput::Dynamic(serde_json::to_value(input).unwrap_or(Value::Object(Default::default())))
     }
 }
 
@@ -37,6 +398,9 @@ impl From<CodeModeToolInput> for ToolInput {
 #[derive(Debug)]
 pub struct CodeModeRunRequest {
     pub code: String,
+    /// Persistent cell id; `None` runs a one-shot script.
+    pub cell: Option<String>,
+    pub action: CodeModeAction,
     /// Outer `codemode` tool call id; synthetic nested ids derive from it.
     pub parent_call_id: String,
     /// Set when the outer tool future is dropped (turn cancel / abort).
@@ -47,14 +411,10 @@ pub struct CodeModeRunRequest {
 
 #[derive(Debug)]
 pub enum CodeModeRunAck {
-    /// Model-facing text: status, error, value, prints, and a short trace.
-    Completed {
-        text: String,
-    },
-    Rejected {
-        code: &'static str,
-        detail: String,
-    },
+    /// Model-facing text: status, error, value, prints, warnings, and a short
+    /// trace when useful.
+    Completed { text: String },
+    Rejected { code: &'static str, detail: String },
 }
 
 pub type CodeModeEnvelope = (
@@ -88,6 +448,25 @@ impl Drop for CancelOnDrop {
 #[derive(Debug, Default)]
 pub struct CodeModeTool;
 
+fn validate_cell_name(cell: &str) -> Result<(), xai_tool_runtime::ToolError> {
+    if cell.is_empty() || cell.len() > 64 {
+        return Err(xai_tool_runtime::ToolError::custom(
+            "codemode_invalid_input",
+            "`cell` must be 1 to 64 characters",
+        ));
+    }
+    if !cell
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return Err(xai_tool_runtime::ToolError::custom(
+            "codemode_invalid_input",
+            "`cell` may contain only letters, digits, `_`, and `-`",
+        ));
+    }
+    Ok(())
+}
+
 impl crate::types::tool_metadata::ToolMetadata for CodeModeTool {
     fn kind(&self) -> ToolKind {
         ToolKind::CodeMode
@@ -98,18 +477,34 @@ impl crate::types::tool_metadata::ToolMetadata for CodeModeTool {
     }
 
     fn description_template(&self) -> &str {
-        r#"Run a Python (Monty subset) script that calls this session's read-only and MCP tools as functions. Use one script for multi-step reads, searches, and MCP calls; only the script's return value, print output, and a short call trace return to the conversation.
+        r#"Run a Python (Monty subset) script that calls this session's read/write/edit/search/terminal/MCP tools as functions. Use it when a task needs **2+ tool calls**, batch reads/searches, MCP pagination, or code-side filtering/aggregation before returning a small result to the conversation. For a single read, edit, or shell command, call the direct tool instead.
 
-Call `help()` for a one-line signature per tool; `ALL_TOOLS` lists wire names and descriptions. A tool function returns a dict with "text" (the model-facing output) and "output" (the structured tool result). Nested calls go through the same permission, plan-mode, and hook gates as direct calls; a denied or failing call raises a Python exception you can catch.
+The tool signatures available in this session are listed below (pinned tools first; the full list can be fetched at runtime with `help(topic)` or `search("keyword")`, and `ALL_TOOLS` lists wire names). Call tools with the same names and parameters as the direct tools; each returns `{"text": "...", "output": ...}`. Nested calls pass through the same permission, plan-mode, and hook gates as direct calls. Write/edit/terminal tools are available inside scripts too; orchestration tools (task/workflow/plan/ask/monitor/scheduler) stay direct-only and an unknown name error tells you to call them directly.
 
-Limits: 30 s wall clock, 50 tool calls, 32 KiB returned output. Scripts may `return` a JSON-serializable value and `print()` text. Example:
+Helpers (no tool-call cost):
+- `help(topic?)`, `search(query)`, `ALL_TOOLS`
+- `text(value)` append to output and return the string
+- `image(data_uri)` attach a base64 image (up to 5)
+- `exit(value)` end the script early with a result
+- `store(key, value)` / `load(key)` persistent session store across scripts/cells
+- `yield_control(value)` inside a `cell` suspends it; resume later with `action="wait"`
 
+Cells: pass `cell="<id>"` to keep variables/imports across calls; `action="wait"` resumes after `yield_control`; `action="terminate"` deletes the cell. Omit `cell` for a one-shot script. Async scripts may use `asyncio.gather(...)` to run up to the configured concurrency limit.
+
+Limits: 30 s wall clock, 50 tool calls, 32 KiB returned text (configurable). Errors raised by denied/failing tools are Python exceptions you can catch and fall back on.
+
+Example (batch read + filter):
 ```python
-print(help())
-manifest = read_file(target_file="Cargo.toml")
-hits = grep(pattern="codemode", path="crates")
-return {"manifest": manifest["text"][:4000], "hits": hits["text"]}
-```"#
+paths = ["Cargo.toml", "README.md"]
+return {p: read_file(target_file=p, limit=60)["text"][:1200] for p in paths}
+```
+Example (persistent cell):
+```python
+files = [path for path in list_dir(target_directory="src")["text"].splitlines()]
+text(f"remembered {len(files)} entries")
+return len(files)
+```
+`"#
     }
 
     fn requires_expr(&self) -> Expr<ToolRequirement> {
@@ -138,7 +533,7 @@ impl xai_tool_runtime::Tool for CodeModeTool {
     fn capabilities(&self) -> xai_tool_protocol::ToolCapabilities {
         xai_tool_protocol::ToolCapabilities {
             is_read_only: false,
-            tool_scope: Some(xai_tool_protocol::ToolScope::Read),
+            tool_scope: Some(xai_tool_protocol::ToolScope::Write),
             ..Default::default()
         }
     }
@@ -151,11 +546,35 @@ impl xai_tool_runtime::Tool for CodeModeTool {
     ) -> Result<ToolsToolOutput, xai_tool_runtime::ToolError> {
         use crate::types::tool_metadata::shared_resources;
 
-        if input.code.trim().is_empty() {
-            return Err(xai_tool_runtime::ToolError::custom(
-                "codemode_invalid_input",
-                "`code` must not be empty",
-            ));
+        let action = CodeModeAction::parse(input.action.as_deref()).map_err(|message| {
+            xai_tool_runtime::ToolError::custom("codemode_invalid_input", message)
+        })?;
+        let cell = input
+            .cell
+            .map(|cell| cell.trim().to_string())
+            .filter(|cell| !cell.is_empty());
+        let code = input.code.unwrap_or_default();
+        match action {
+            CodeModeAction::Wait | CodeModeAction::Terminate => {
+                let Some(cell) = cell.as_deref() else {
+                    return Err(xai_tool_runtime::ToolError::custom(
+                        "codemode_invalid_input",
+                        "`cell` is required for action `wait` or `terminate`",
+                    ));
+                };
+                validate_cell_name(cell)?;
+            }
+            CodeModeAction::Run => {
+                if code.trim().is_empty() {
+                    return Err(xai_tool_runtime::ToolError::custom(
+                        "codemode_invalid_input",
+                        "`code` must not be empty",
+                    ));
+                }
+                if let Some(cell) = cell.as_deref() {
+                    validate_cell_name(cell)?;
+                }
+            }
         }
 
         let resources = shared_resources(&ctx)?;
@@ -196,7 +615,9 @@ impl xai_tool_runtime::Tool for CodeModeTool {
         sender
             .send((
                 CodeModeRunRequest {
-                    code: input.code,
+                    code,
+                    cell,
+                    action,
                     parent_call_id,
                     cancelled,
                     cancel_notify,
@@ -229,6 +650,7 @@ impl xai_tool_runtime::Tool for CodeModeTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn id_is_the_wire_name() {
@@ -241,12 +663,157 @@ mod tests {
     #[test]
     fn input_round_trips_through_dynamic_tool_input() {
         let input = CodeModeToolInput {
-            code: "return 1".to_string(),
+            code: Some("return 1".to_string()),
+            cell: None,
+            action: None,
         };
         let tool_input: ToolInput = input.clone().into();
         let ToolInput::Dynamic(value) = tool_input else {
             panic!("codemode input must stay a dynamic tool input");
         };
         assert_eq!(value.get("code").and_then(|v| v.as_str()), Some("return 1"));
+    }
+
+    #[test]
+    fn input_accepts_freeform_strings_and_raw_wrappers() {
+        let bare: CodeModeToolInput = serde_json::from_value(json!("return 42")).expect("bare");
+        assert_eq!(bare.code.as_deref(), Some("return 42"));
+
+        let wrapped: CodeModeToolInput =
+            serde_json::from_value(json!({"raw": "return 7"})).expect("raw");
+        assert_eq!(wrapped.code.as_deref(), Some("return 7"));
+
+        let object: CodeModeToolInput = serde_json::from_value(json!({
+            "code": "return 1",
+            "cell": "c1",
+            "action": "wait"
+        }))
+        .expect("object");
+        assert_eq!(object.cell.as_deref(), Some("c1"));
+        assert_eq!(object.action.as_deref(), Some("wait"));
+
+        assert!(serde_json::from_value::<CodeModeToolInput>(json!({"cell": 3})).is_err());
+    }
+
+    #[test]
+    fn actions_parse_aliases_and_reject_unknown() {
+        assert_eq!(CodeModeAction::parse(None), Ok(CodeModeAction::Run));
+        assert_eq!(CodeModeAction::parse(Some("spawn")), Ok(CodeModeAction::Run));
+        assert_eq!(CodeModeAction::parse(Some("wait")), Ok(CodeModeAction::Wait));
+        assert_eq!(
+            CodeModeAction::parse(Some("terminate")),
+            Ok(CodeModeAction::Terminate)
+        );
+        assert!(CodeModeAction::parse(Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn config_rules_match_wire_namespace_and_kind() {
+        let mut config = CodemodeRuntimeConfig::default();
+        assert_eq!(
+            config.effective_exposure("mcp__github__search", None, true, true),
+            CodemodeExposure::Direct
+        );
+        config.rules.push(CodemodeExposureRule {
+            pattern: "mcp__*".to_string(),
+            exposure: CodemodeExposure::Hidden,
+        });
+        assert_eq!(
+            config.effective_exposure("mcp__github__search", None, true, true),
+            CodemodeExposure::Hidden
+        );
+        config.rules.push(CodemodeExposureRule {
+            pattern: "namespace:mcp".to_string(),
+            exposure: CodemodeExposure::CodeModeOnly,
+        });
+        assert_eq!(
+            config.effective_exposure("mcp__github__search", None, true, true),
+            CodemodeExposure::CodeModeOnly
+        );
+    }
+
+    #[test]
+    fn code_mode_only_hides_direct_entries_of_scriptable_tools() {
+        let mut config = CodemodeRuntimeConfig::default();
+        config.code_mode_only = true;
+        assert_eq!(
+            config.direct_exposure("read_file", None, false, true),
+            CodemodeExposure::Scriptable
+        );
+        assert_eq!(
+            config.direct_exposure("task", None, false, false),
+            CodemodeExposure::Direct
+        );
+    }
+
+    #[test]
+    fn model_allow_and_exclude_globs_gate_models() {
+        let mut config = CodemodeRuntimeConfig::default();
+        assert!(config.model_allowed(""));
+        config.models = vec!["grok-*".to_string()];
+        assert!(config.model_allowed("grok-4"));
+        assert!(!config.model_allowed("claude-4"));
+        assert!(!config.model_allowed(""));
+        config.exclude_models = vec!["*preview*".to_string()];
+        assert!(!config.model_allowed("grok-preview"));
+    }
+
+    #[test]
+    fn scriptable_tool_scope_covers_read_write_execute_but_not_orchestration() {
+        for kind in [
+            ToolKind::Read,
+            ToolKind::Edit,
+            ToolKind::Delete,
+            ToolKind::Write,
+            ToolKind::Move,
+            ToolKind::Search,
+            ToolKind::Lsp,
+            ToolKind::Execute,
+            ToolKind::ListDir,
+            ToolKind::List,
+            ToolKind::MemorySearch,
+            ToolKind::MemoryGet,
+            ToolKind::WebSearch,
+            ToolKind::WebFetch,
+        ] {
+            let identity = ToolIdentity {
+                tool_kind: kind,
+                namespace: ToolNamespace::GrokBuild,
+                presentation_name: kind.presentation_name(),
+                read_only: false,
+            };
+            assert!(
+                is_scriptable_tool("tool", Some(&identity), false),
+                "{kind:?} should be scriptable"
+            );
+        }
+        for kind in [
+            ToolKind::Task,
+            ToolKind::Workflow,
+            ToolKind::UseTool,
+            ToolKind::SearchTool,
+            ToolKind::EnterPlan,
+            ToolKind::ExitPlan,
+            ToolKind::AskUser,
+            ToolKind::Monitor,
+            ToolKind::GoalUpdate,
+            ToolKind::Feedback,
+            ToolKind::ImageGen,
+            ToolKind::CodeMode,
+            ToolKind::Other,
+        ] {
+            let identity = ToolIdentity {
+                tool_kind: kind,
+                namespace: ToolNamespace::GrokBuild,
+                presentation_name: kind.presentation_name(),
+                read_only: false,
+            };
+            assert!(
+                !is_scriptable_tool("tool", Some(&identity), false),
+                "{kind:?} should stay direct-only"
+            );
+        }
+        assert!(is_scriptable_tool("github__search", None, true));
+        assert!(!is_scriptable_tool(CODEMODE_TOOL_NAME, None, false));
     }
 }

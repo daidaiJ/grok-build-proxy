@@ -1256,6 +1256,43 @@ fn codemode_enabled_parses_from_toml_without_unrecognized_warning() {
     );
 }
 #[test]
+fn codemode_runtime_config_parses_exposure_rules_and_limits() {
+    let toml_str = r#"
+        [codemode]
+        enabled = true
+        default_exposure = "direct"
+        code_mode_only = false
+        pinned = ["read_file"]
+        models = ["grok-*"]
+        exclude_models = ["*preview*"]
+        timeout_ms = 15000
+        max_parallel = 3
+
+        [[codemode.rules]]
+        pattern = "mcp__*"
+        exposure = "scriptable"
+
+        [[codemode.rules]]
+        pattern = "namespace:mcp"
+        exposure = "code_mode_only"
+    "#;
+    let raw: toml::Value = toml::from_str(toml_str).unwrap();
+    let config = Config::new_from_toml_cfg(&raw).expect("config should parse");
+    let unused = unused_keys_from_toml(toml_str);
+    assert!(
+        unused.is_empty(),
+        "codemode settings must not warn as unrecognized: {unused:?}"
+    );
+    let runtime = config.codemode_runtime_config();
+    assert_eq!(runtime.rules.len(), 2);
+    assert_eq!(runtime.pinned, vec!["read_file".to_string()]);
+    assert_eq!(runtime.models, vec!["grok-*".to_string()]);
+    assert_eq!(runtime.timeout_ms, 15000);
+    assert_eq!(runtime.max_parallel, 3);
+    assert!(!runtime.model_allowed("claude-4"));
+    assert!(runtime.model_allowed("grok-4"));
+}
+#[test]
 fn codemode_enabled_precedence_config_over_env_over_off() {
     assert!(!resolve_codemode_enabled(None, None));
     assert!(resolve_codemode_enabled(None, Some(true)));

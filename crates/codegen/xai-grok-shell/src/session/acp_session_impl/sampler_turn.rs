@@ -528,6 +528,66 @@ impl SessionActor {
             .store((!effective.is_empty()).then(|| std::sync::Arc::new(effective)));
     }
 
+    /// Apply `[codemode]` exposure rules, model gating, and the static catalog
+    /// prompt to the tool definitions sent to the model. Runs only when the
+    /// `codemode` tool is present in `defs`.
+    #[cfg(feature = "codemode-monty")]
+    async fn apply_codemode_exposure(&self, defs: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+        use xai_grok_tools::implementations::grok_build::codemode::{
+            CODEMODE_TOOL_NAME, CodemodeExposure, CodemodeRuntimeConfig, is_scriptable_tool,
+        };
+        if !defs
+            .iter()
+            .any(|def| def.function.name == CODEMODE_TOOL_NAME)
+        {
+            return defs;
+        }
+        let toolset = self.agent.borrow().tool_bridge().toolset();
+        let config = toolset
+            .get_resource_cloned::<CodemodeRuntimeConfig>()
+            .await
+            .unwrap_or_default();
+        let model_id = self.current_model_id().await;
+        if !config.model_allowed(&model_id) {
+            return defs
+                .into_iter()
+                .filter(|def| def.function.name != CODEMODE_TOOL_NAME)
+                .collect();
+        }
+        let prompt = match crate::session::acp_session::codemode::catalog::SessionCatalog::build(
+            &toolset,
+            &config,
+        ) {
+            Ok(catalog) => catalog.prompt,
+            Err(error) => {
+                tracing::warn!(error = %error, "code mode catalog prompt unavailable");
+                String::new()
+            }
+        };
+        defs.into_iter()
+            .filter_map(|mut def| {
+                if def.function.name == CODEMODE_TOOL_NAME {
+                    if !prompt.is_empty() {
+                        let base = def.function.description.unwrap_or_default();
+                        let separator = if base.is_empty() { "" } else { "\n\n" };
+                        def.function.description = Some(format!("{base}{separator}{prompt}"));
+                    }
+                    return Some(def);
+                }
+                let name = def.function.name.clone();
+                let identity = toolset.tool_identity(&name);
+                let is_mcp = crate::session::acp_session::codemode::catalog::is_mcp_tool(
+                    &name,
+                    identity.as_ref(),
+                );
+                let scriptable = is_scriptable_tool(&name, identity.as_ref(), is_mcp);
+                let exposure =
+                    config.direct_exposure(&name, identity.as_ref(), is_mcp, scriptable);
+                (exposure == CodemodeExposure::Direct).then_some(def)
+            })
+            .collect()
+    }
+
     pub(super) async fn prepare_tool_definitions_inner(&self) -> Vec<ToolDefinition> {
         // Clone `ToolBridge` under a *short* `agent` RefCell borrow, then await on the Arc
         // Never hold `self.agent.borrow()` across `.await`
@@ -543,6 +603,8 @@ impl SessionActor {
 
         let plan_active = self.plan_mode.lock().is_active();
         let defs = filter_cursor_tools_by_plan_mode(defs, plan_active);
+        #[cfg(feature = "codemode-monty")]
+        let defs = self.apply_codemode_exposure(defs).await;
         // Publish the deferred built-ins into the shared search snapshot before dropping them
         // from the declaration. Filling lazily here also covers sessions that never refresh MCP.
         {

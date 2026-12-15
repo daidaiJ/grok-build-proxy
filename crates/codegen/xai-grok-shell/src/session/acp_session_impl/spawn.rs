@@ -83,6 +83,7 @@ async fn spawn_codemode_service(
     rx: tokio::sync::mpsc::UnboundedReceiver<
         xai_grok_tools::implementations::grok_build::codemode::CodeModeEnvelope,
     >,
+    config: xai_grok_tools::implementations::grok_build::codemode::CodemodeRuntimeConfig,
 ) {
     session
         .agent
@@ -91,6 +92,12 @@ async fn spawn_codemode_service(
         .update_resource(
             xai_grok_tools::implementations::grok_build::codemode::CodeModeHostHandle(tx),
         )
+        .await;
+    session
+        .agent
+        .borrow()
+        .tool_bridge()
+        .update_resource(config)
         .await;
     crate::session::acp_session::codemode::spawn(std::sync::Arc::downgrade(session), rx);
 }
@@ -363,8 +370,11 @@ pub(crate) async fn spawn_session_actor(
     spawn_ctx: Option<xai_grok_telemetry::subagent_spawn::SpawnPhaseContext>,
     sampling_gate: Option<Arc<tokio::sync::Semaphore>>,
     codemode_enabled: bool,
+    codemode_config: xai_grok_tools::implementations::grok_build::codemode::CodemodeRuntimeConfig,
 ) -> Result<(SessionInitResult, tokio::sync::oneshot::Receiver<()>), xai_grok_agent::AgentBuildError>
 {
+    #[cfg(not(feature = "codemode-monty"))]
+    let _ = &codemode_config;
     if max_turns == Some(0) {
         return Err(xai_grok_agent::AgentBuildError::InvalidConfig(
             "max_turns must be greater than 0".to_string(),
@@ -2247,7 +2257,7 @@ pub(crate) async fn spawn_session_actor(
             )
             .await;
         #[cfg(feature = "codemode-monty")]
-        spawn_codemode_service(&session, codemode_tx, codemode_rx).await;
+        spawn_codemode_service(&session, codemode_tx, codemode_rx, codemode_config).await;
         if !background_workflows_enabled {
             session
                 .agent
@@ -2737,6 +2747,7 @@ pub(crate) async fn spawn_session_on_thread(
     sampling_gate: Option<Arc<tokio::sync::Semaphore>>,
     spawn_trace: Option<xai_grok_telemetry::startup::SpawnTraceContext>,
     codemode_enabled: bool,
+    codemode_config: xai_grok_tools::implementations::grok_build::codemode::CodemodeRuntimeConfig,
 ) -> Result<(SessionInitResult, SessionThread), acp::Error> {
     let (init_tx, init_rx) = tokio::sync::oneshot::channel::<
         Result<SessionInitResult, xai_grok_agent::AgentBuildError>,
@@ -2947,6 +2958,7 @@ pub(crate) async fn spawn_session_on_thread(
                     spawn_ctx,
                     sampling_gate,
                     codemode_enabled,
+                    codemode_config,
                 );
                 let actor_result = actor_fut.instrument(session_spawn_span).await;
                 let (init, session_done_rx) = match actor_result {

@@ -20,8 +20,10 @@ pub fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
     (text.get(..end).unwrap_or_default().to_string(), true)
 }
 
-/// Render the tool result the model sees: status, error, value, prints, and a
-/// per-call trace. The whole text is capped at `max_output_bytes`.
+/// Render the tool result the model sees: status, error, value, prints,
+/// warnings, and — for multi-call or failed runs — a per-call trace. The text
+/// is capped at `max_output_bytes`; images emitted by `image()` are appended
+/// after the cap so the host can extract them as content blocks.
 pub fn render_result_text(result: &CodeResult, max_output_bytes: usize) -> String {
     let mut out = String::new();
 
@@ -81,7 +83,15 @@ pub fn render_result_text(result: &CodeResult, max_output_bytes: usize) -> Strin
         out.push_str("[output truncated]\n");
     }
 
-    if !result.tool_calls.is_empty() {
+    if !result.warnings.is_empty() {
+        out.push_str("warnings:\n");
+        for warning in &result.warnings {
+            out.push_str(&format!("- {}\n", single_line(warning, 400)));
+        }
+    }
+
+    let show_trace = result.error.is_some() || result.tool_calls.len() > 1;
+    if show_trace && !result.tool_calls.is_empty() {
         out.push_str("tool calls:\n");
         for trace in result.tool_calls.iter().take(MAX_TRACE_LINES) {
             out.push_str(&render_trace_line(trace));
@@ -97,7 +107,15 @@ pub fn render_result_text(result: &CodeResult, max_output_bytes: usize) -> Strin
         out.push_str("note: code was truncated\n");
     }
 
-    cap_text(out, max_output_bytes)
+    let mut text = cap_text(out, max_output_bytes);
+    for image in &result.images {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(image);
+        text.push('\n');
+    }
+    text
 }
 
 fn render_trace_line(trace: &ToolCallTrace) -> String {
@@ -166,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn successful_result_renders_value_output_and_trace() {
+    fn successful_result_renders_value_output_without_single_call_trace() {
         let result = CodeResult {
             value: Some(json!({"count": 2})),
             output: "hello\n".to_string(),
@@ -178,7 +196,34 @@ mod tests {
         assert!(text.contains("code_mode: ok in 12 ms; 1 tool call"));
         assert!(text.contains("result: {\"count\":2}"));
         assert!(text.contains("output:\nhello\n"));
-        assert!(text.contains("- 1. read_file ok 10B -> 20B 3ms"));
+        assert!(!text.contains("tool calls:"), "{text}");
+    }
+
+    #[test]
+    fn multiple_successful_calls_render_the_trace_and_warnings() {
+        let result = CodeResult {
+            value: Some(json!(true)),
+            tool_calls: vec![trace(1, CallStatus::Ok, None), trace(2, CallStatus::Ok, None)],
+            warnings: vec!["careful".to_string()],
+            duration_ms: 4,
+            ..CodeResult::default()
+        };
+        let text = render_result_text(&result, 32 * 1024);
+        assert!(text.contains("code_mode: ok in 4 ms; 2 tool calls"));
+        assert!(text.contains("warnings:\n- careful\n"));
+        assert!(text.contains("tool calls:\n- 1. read_file ok"));
+        assert!(text.contains("- 2. read_file ok"));
+    }
+
+    #[test]
+    fn images_are_appended_after_the_output_cap() {
+        let result = CodeResult {
+            value: Some(json!("ok")),
+            images: vec!["data:image/png;base64,AAAA".to_string()],
+            ..CodeResult::default()
+        };
+        let text = render_result_text(&result, 16);
+        assert!(text.contains("data:image/png;base64,AAAA"), "{text}");
     }
 
     #[test]

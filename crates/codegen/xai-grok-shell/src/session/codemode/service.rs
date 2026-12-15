@@ -1,33 +1,173 @@
 //! Session-scoped Code Mode service.
 //!
-//! One `codemode` tool call becomes one run. The interpreter runs on a
-//! dedicated OS thread because Monty is synchronous; nested tool calls cross
-//! back to this task over a channel and are executed on the session's
-//! `LocalSet`, where the `!Send` actor and its gates live.
+//! One `codemode` tool call becomes one run or one cell job. The interpreter
+//! runs on a dedicated OS thread because Monty is synchronous; nested tool
+//! calls cross back to this task over a channel and are executed on the
+//! session's `LocalSet`, where the `!Send` actor and its gates live. One-shot
+//! runs get a fresh thread; cells keep a persistent [`ReplSession`] on a
+//! per-cell thread until terminated.
 
-use std::sync::Weak;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use xai_grok_codemode::runtime::HostCallBridge;
 use xai_grok_codemode::types::{
-    CodeError, CodeLanguage, CodeLimits, CodeRequest, CodeResult, HostCallError,
+    CodeError, CodeErrorKind, CodeLanguage, CodeLimits, CodeRequest, CodeResult, HostCallError,
 };
-use xai_grok_codemode::{MontyRuntime, MontyTool, render_result_text, run_request};
+use xai_grok_codemode::{
+    MontyRuntime, MontyTool, ReplSession, render_result_text, run_request,
+};
 use xai_grok_tools::implementations::grok_build::codemode::{
-    CodeModeEnvelope, CodeModeRunAck, CodeModeRunRequest,
+    CodeModeAction, CodeModeEnvelope, CodeModeRunAck, CodeModeRunRequest, CodemodeRuntimeConfig,
 };
 
 use super::super::SessionActor;
 use super::catalog::SessionCatalog;
 use super::nested;
 
+/// Persistent per-session state owned by the service loop.
+#[derive(Default)]
+pub(super) struct CodeModeSessionState {
+    store: BTreeMap<String, Value>,
+    store_bytes: usize,
+    cells: HashMap<String, CellHandle>,
+}
+
+struct CellHandle {
+    tx: std::sync::mpsc::Sender<CellJob>,
+}
+
+impl Drop for CellHandle {
+    fn drop(&mut self) {
+        let _ = self.tx.send(CellJob::Terminate);
+    }
+}
+
+impl CodeModeSessionState {
+    fn store_get(&self, key: &str) -> Option<Value> {
+        self.store.get(key).cloned()
+    }
+
+    fn store_set(
+        &mut self,
+        key: String,
+        value: Value,
+        max_bytes: usize,
+        max_entries: usize,
+    ) -> Result<(), HostCallError> {
+        if self.store.len() >= max_entries && !self.store.contains_key(&key) {
+            return Err(HostCallError::rejected(format!(
+                "persistent store is limited to {max_entries} keys"
+            )));
+        }
+        let new_len = serde_json::to_vec(&value).map(|bytes| bytes.len()).unwrap_or(0);
+        let old_len = self
+            .store
+            .get(&key)
+            .and_then(|old| serde_json::to_vec(old).ok())
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        let projected = self
+            .store_bytes
+            .saturating_sub(old_len)
+            .saturating_add(new_len);
+        if projected > max_bytes {
+            return Err(HostCallError::rejected(format!(
+                "persistent store is limited to {max_bytes} bytes"
+            )));
+        }
+        self.store_bytes = projected;
+        self.store.insert(key, value);
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        for (_, cell) in self.cells.drain() {
+            let _ = cell.tx.send(CellJob::Terminate);
+        }
+    }
+}
+
+enum CellJob {
+    Feed {
+        code: String,
+        runtime: MontyRuntime,
+        limits: CodeLimits,
+        events: mpsc::UnboundedSender<WorkerEvent>,
+        cancelled: Arc<AtomicBool>,
+    },
+    Wait {
+        runtime: MontyRuntime,
+        limits: CodeLimits,
+        events: mpsc::UnboundedSender<WorkerEvent>,
+        cancelled: Arc<AtomicBool>,
+    },
+    Terminate,
+}
+
+fn cell_worker_loop(jobs: std::sync::mpsc::Receiver<CellJob>) {
+    let mut session: Option<ReplSession> = None;
+    while let Ok(job) = jobs.recv() {
+        match job {
+            CellJob::Terminate => {
+                if let Some(mut repl) = session.take() {
+                    repl.terminate();
+                }
+                break;
+            }
+            CellJob::Feed {
+                code,
+                runtime,
+                limits,
+                events,
+                cancelled,
+            } => {
+                let mut repl = session.take().unwrap_or_else(|| ReplSession::new(&limits));
+                let mut bridge = ChannelBridge {
+                    tx: events.clone(),
+                    cancelled,
+                };
+                let outcome = repl.feed(&code, &runtime, &limits, &mut bridge);
+                let _ = bridge.tx.send(WorkerEvent::Done(Box::new(outcome.result)));
+                session = Some(repl);
+            }
+            CellJob::Wait {
+                runtime,
+                limits,
+                events,
+                cancelled,
+            } => {
+                let mut bridge = ChannelBridge {
+                    tx: events.clone(),
+                    cancelled,
+                };
+                let result = match session.as_mut() {
+                    Some(repl) => repl.resume(&runtime, &limits, &mut bridge).result,
+                    None => CodeResult {
+                        error: Some(CodeError::new(
+                            CodeErrorKind::Runtime,
+                            "cell state is not available; terminate and recreate the cell",
+                        )),
+                        ..CodeResult::default()
+                    },
+                };
+                let _ = bridge.tx.send(WorkerEvent::Done(Box::new(result)));
+            }
+        }
+    }
+}
+
 /// Registers the service loop on the session's local set.
 pub(crate) fn spawn(weak: Weak<SessionActor>, mut rx: mpsc::UnboundedReceiver<CodeModeEnvelope>) {
     tokio::task::spawn_local(async move {
+        let mut state = CodeModeSessionState::default();
         while let Some((request, ack)) = rx.recv().await {
             let response = match weak.upgrade() {
-                Some(session) => run_one(&session, request).await,
+                Some(session) => run_one_with_state(&session, &mut state, request).await,
                 None => CodeModeRunAck::Rejected {
                     code: "codemode_disabled",
                     detail: "the session has ended".to_string(),
@@ -35,13 +175,15 @@ pub(crate) fn spawn(weak: Weak<SessionActor>, mut rx: mpsc::UnboundedReceiver<Co
             };
             let _ = ack.send(response);
         }
+        state.shutdown();
         tracing::debug!("code mode service exiting (channel closed)");
     });
 }
 
-/// Runs one `codemode` call with the default budgets.
+/// Runs one `codemode` call with the default state and configured budgets.
 pub(super) async fn run_one(session: &SessionActor, request: CodeModeRunRequest) -> CodeModeRunAck {
-    run_one_with_limits(session, request, CodeLimits::default()).await
+    let mut state = CodeModeSessionState::default();
+    run_one_with_state(session, &mut state, request).await
 }
 
 /// Same as [`run_one`], with explicit budgets for tests.
@@ -50,8 +192,54 @@ pub(super) async fn run_one_with_limits(
     request: CodeModeRunRequest,
     limits: CodeLimits,
 ) -> CodeModeRunAck {
+    let mut state = CodeModeSessionState::default();
+    let config = session_config(session).await;
+    run_one_inner(session, &mut state, request, &config, limits).await
+}
+
+/// Runs one call against a caller-held persistent state (used by the service
+/// loop so cells and `store/load` survive across tool calls).
+pub(super) async fn run_one_with_state(
+    session: &SessionActor,
+    state: &mut CodeModeSessionState,
+    request: CodeModeRunRequest,
+) -> CodeModeRunAck {
+    let config = session_config(session).await;
+    let limits = limits_from_config(&config);
+    run_one_inner(session, state, request, &config, limits).await
+}
+
+async fn session_config(session: &SessionActor) -> CodemodeRuntimeConfig {
     let toolset = session.agent.borrow().tool_bridge().toolset();
-    let session_catalog = match SessionCatalog::build(&toolset) {
+    toolset
+        .get_resource_cloned::<CodemodeRuntimeConfig>()
+        .await
+        .unwrap_or_default()
+}
+
+fn limits_from_config(config: &CodemodeRuntimeConfig) -> CodeLimits {
+    let clamped = config.config_limits();
+    CodeLimits {
+        timeout_ms: clamped.timeout_ms,
+        max_tool_calls: clamped.max_tool_calls,
+        max_output_bytes: clamped.max_output_bytes,
+        max_code_bytes: clamped.max_code_bytes,
+        max_recursion: xai_grok_codemode::DEFAULT_MAX_RECURSION,
+        max_heap_bytes: clamped.max_heap_bytes,
+        max_parallel: clamped.max_parallel,
+    }
+}
+
+async fn run_one_inner(
+    session: &SessionActor,
+    state: &mut CodeModeSessionState,
+    request: CodeModeRunRequest,
+    config: &CodemodeRuntimeConfig,
+    limits: CodeLimits,
+) -> CodeModeRunAck {
+    let session_id = session.session_info.id.0.to_string();
+    let toolset = session.agent.borrow().tool_bridge().toolset();
+    let session_catalog = match SessionCatalog::build(&toolset, config) {
         Ok(catalog) => catalog,
         Err(detail) => {
             return CodeModeRunAck::Rejected {
@@ -60,7 +248,6 @@ pub(super) async fn run_one_with_limits(
             };
         }
     };
-
     let runtime = MontyRuntime::new(
         session_catalog
             .catalog
@@ -72,42 +259,226 @@ pub(super) async fn run_one_with_limits(
     .with_help(
         session_catalog.help_text.clone(),
         session_catalog.all_tools.clone(),
+    )
+    .with_direct_only(session_catalog.direct_only.clone());
+
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(limits.timeout_ms);
+    xai_grok_telemetry::unified_log::info(
+        "shell.codemode.started",
+        Some(session_id.as_str()),
+        Some(json!({
+            "parent_call_id": request.parent_call_id.as_str(),
+            "cell": request.cell.as_deref(),
+            "action": request.action.as_str(),
+            "code_bytes": request.code.len(),
+            "catalog_tools": session_catalog.catalog.len(),
+            "catalog_digest": session_catalog.catalog.digest(),
+        })),
     );
-    let code_request = CodeRequest {
-        code: request.code.clone(),
-        language: CodeLanguage::Python,
-        limits: limits.clone(),
-        parent_call_id: request.parent_call_id.clone(),
-        turn_id: Some(session.current_turn_number.get()).filter(|turn| *turn > 0),
-        catalog_digest: session_catalog.catalog.digest().to_string(),
-    };
 
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<WorkerEvent>();
-    let thread_cancel = request.cancelled.clone();
-    let worker = std::thread::Builder::new()
-        .name("codemode-monty".to_string())
-        .spawn(move || {
-            let mut runtime = runtime;
-            let mut bridge = ChannelBridge {
-                tx: event_tx,
-                cancelled: thread_cancel,
+    let cell_id = request.cell.clone();
+    match request.action {
+        CodeModeAction::Terminate => {
+            let Some(cell) = cell_id else {
+                return rejected_cell_required();
             };
-            let result = run_request(&mut runtime, &code_request, &mut bridge);
-            let _ = bridge.tx.send(WorkerEvent::Done(Box::new(result)));
-        });
-    if let Err(error) = worker {
-        return CodeModeRunAck::Rejected {
-            code: "codemode_runtime_unavailable",
-            detail: format!("could not start the Code Mode interpreter thread: {error}"),
-        };
+            let removed = state.cells.remove(&cell);
+            if removed.is_none() {
+                return cell_not_found(&cell);
+            }
+            if let Some(handle) = removed {
+                let _ = handle.tx.send(CellJob::Terminate);
+            }
+            let result = CodeResult {
+                value: Some(json!({ "cell": cell, "terminated": true })),
+                duration_ms: elapsed_ms(started),
+                ..CodeResult::default()
+            };
+            return finish_result(
+                &session_id,
+                result,
+                false,
+                false,
+                &limits,
+                started,
+                0,
+                &request.parent_call_id,
+            );
+        }
+        CodeModeAction::Wait => {
+            let Some(cell) = cell_id else {
+                return rejected_cell_required();
+            };
+            let Some(handle) = state.cells.get(&cell).map(|h| h.tx.clone()) else {
+                return cell_not_found(&cell);
+            };
+            let (event_tx, event_rx) = mpsc::unbounded_channel();
+            let job = CellJob::Wait {
+                runtime,
+                limits: limits.clone(),
+                events: event_tx,
+                cancelled: request.cancelled.clone(),
+            };
+            if handle.send(job).is_err() {
+                state.cells.remove(&cell);
+                return cell_not_found(&cell);
+            }
+            return pump_events(
+                session,
+                state,
+                &session_catalog,
+                &request,
+                &limits,
+                config,
+                event_rx,
+                started,
+                deadline,
+                &session_id,
+            )
+            .await;
+        }
+        CodeModeAction::Run => {
+            if request.code.trim().is_empty() {
+                return CodeModeRunAck::Rejected {
+                    code: "codemode_invalid_input",
+                    detail: "`code` must not be empty".to_string(),
+                };
+            }
+            if request.code.len() > limits.max_code_bytes {
+                let result = CodeResult {
+                    error: Some(CodeError::new(
+                        CodeErrorKind::Host,
+                        format!(
+                            "code is {} bytes; the limit is {}",
+                            request.code.len(),
+                            limits.max_code_bytes
+                        ),
+                    )),
+                    duration_ms: elapsed_ms(started),
+                    ..CodeResult::default()
+                };
+                return finish_result(
+                    &session_id,
+                    result,
+                    false,
+                    false,
+                    &limits,
+                    started,
+                    0,
+                    &request.parent_call_id,
+                );
+            }
+            let (event_tx, event_rx) = mpsc::unbounded_channel();
+            if let Some(cell) = cell_id {
+                let handle = if let Some(handle) = state.cells.get(&cell).map(|h| h.tx.clone()) {
+                    handle
+                } else {
+                    let (job_tx, job_rx) = std::sync::mpsc::channel::<CellJob>();
+                    let thread_name = format!("codemode-cell-{}", cell.chars().take(16).collect::<String>());
+                    let spawned = std::thread::Builder::new()
+                        .name(thread_name)
+                        .spawn(move || cell_worker_loop(job_rx));
+                    if let Err(error) = spawned {
+                        return CodeModeRunAck::Rejected {
+                            code: "codemode_runtime_unavailable",
+                            detail: format!(
+                                "could not start the Code Mode cell thread: {error}"
+                            ),
+                        };
+                    }
+                    state.cells.insert(cell.clone(), CellHandle { tx: job_tx.clone() });
+                    job_tx
+                };
+                let job = CellJob::Feed {
+                    code: request.code.clone(),
+                    runtime,
+                    limits: limits.clone(),
+                    events: event_tx,
+                    cancelled: request.cancelled.clone(),
+                };
+                if handle.send(job).is_err() {
+                    state.cells.remove(&cell);
+                    return cell_not_found(&cell);
+                }
+            } else {
+                let code_request = CodeRequest {
+                    code: request.code.clone(),
+                    language: CodeLanguage::Python,
+                    limits: limits.clone(),
+                    parent_call_id: request.parent_call_id.clone(),
+                    turn_id: Some(session.current_turn_number.get())
+                        .filter(|turn| *turn > 0),
+                    catalog_digest: session_catalog.catalog.digest().to_string(),
+                };
+                let thread_cancel = request.cancelled.clone();
+                let worker = std::thread::Builder::new()
+                    .name("codemode-monty".to_string())
+                    .spawn(move || {
+                        let mut runtime = runtime;
+                        let mut bridge = ChannelBridge {
+                            tx: event_tx,
+                            cancelled: thread_cancel,
+                        };
+                        let result = run_request(&mut runtime, &code_request, &mut bridge);
+                        let _ = bridge.tx.send(WorkerEvent::Done(Box::new(result)));
+                    });
+                if let Err(error) = worker {
+                    return CodeModeRunAck::Rejected {
+                        code: "codemode_runtime_unavailable",
+                        detail: format!(
+                            "could not start the Code Mode interpreter thread: {error}"
+                        ),
+                    };
+                }
+            }
+            pump_events(
+                session,
+                state,
+                &session_catalog,
+                &request,
+                &limits,
+                config,
+                event_rx,
+                started,
+                deadline,
+                &session_id,
+            )
+            .await
+        }
     }
+}
 
-    let deadline =
-        tokio::time::Instant::now() + std::time::Duration::from_millis(limits.timeout_ms);
+fn rejected_cell_required() -> CodeModeRunAck {
+    CodeModeRunAck::Rejected {
+        code: "codemode_invalid_input",
+        detail: "`cell` is required for action `wait` or `terminate`".to_string(),
+    }
+}
+
+fn cell_not_found(cell: &str) -> CodeModeRunAck {
+    CodeModeRunAck::Rejected {
+        code: "codemode_cell_not_found",
+        detail: format!("no active Code Mode cell named `{cell}`"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pump_events(
+    session: &SessionActor,
+    state: &mut CodeModeSessionState,
+    session_catalog: &SessionCatalog,
+    request: &CodeModeRunRequest,
+    limits: &CodeLimits,
+    config: &CodemodeRuntimeConfig,
+    mut event_rx: mpsc::UnboundedReceiver<WorkerEvent>,
+    started: Instant,
+    deadline: tokio::time::Instant,
+    session_id: &str,
+) -> CodeModeRunAck {
+    let mut calls = 0u32;
     let mut timed_out = false;
     let mut cancelled = false;
-    let mut calls = 0u32;
-    let mut result = CodeResult::default();
 
     loop {
         if request.cancelled.load(Ordering::SeqCst) {
@@ -129,19 +500,31 @@ pub(super) async fn run_one_with_limits(
             event = event_rx.recv() => {
                 match event {
                     Some(WorkerEvent::Done(result)) => {
-                        return finish(*result, timed_out, cancelled, &limits);
+                        return finish_result(
+                            session_id,
+                            *result,
+                            timed_out,
+                            cancelled,
+                            limits,
+                            started,
+                            calls,
+                            &request.parent_call_id,
+                        );
                     }
                     Some(WorkerEvent::Call { name, args, reply }) => {
-                        calls = calls.saturating_add(1);
-                        let outcome = if calls > limits.max_tool_calls {
+                        let outcome = if calls >= limits.max_tool_calls {
                             Err(HostCallError::LimitExceeded {
                                 limit: limits.max_tool_calls,
                             })
                         } else {
-                            tokio::select! {
+                            calls = calls.saturating_add(1);
+                            let seq = calls;
+                            let nested_started = Instant::now();
+                            let outcome = tokio::select! {
                                 biased;
                                 _ = request.cancel_notify.notified() => {
                                     request.cancelled.store(true, Ordering::SeqCst);
+                                    cancelled = true;
                                     Err(HostCallError::Cancelled)
                                 }
                                 _ = tokio::time::sleep_until(deadline) => {
@@ -153,15 +536,25 @@ pub(super) async fn run_one_with_limits(
                                     session,
                                     &session_catalog.catalog,
                                     &request.parent_call_id,
-                                    calls,
+                                    seq,
                                     &name,
-                                    args,
+                                    args.clone(),
                                 ) => result,
-                            }
+                            };
+                            log_nested_call(
+                                session_id,
+                                &request.parent_call_id,
+                                seq,
+                                &name,
+                                &outcome,
+                                nested_started.elapsed().as_millis() as u64,
+                                args_bytes(&args),
+                            );
+                            outcome
                         };
                         let stopped = matches!(&outcome, Err(HostCallError::Cancelled));
                         let reply_value = outcome.map(|nested| {
-                            serde_json::json!({
+                            json!({
                                 "text": nested.text,
                                 "output": nested.output,
                             })
@@ -169,64 +562,341 @@ pub(super) async fn run_one_with_limits(
                         let _ = reply.send(reply_value);
                         if stopped {
                             request.cancelled.store(true, Ordering::SeqCst);
-                            cancelled = true;
+                            if !timed_out {
+                                cancelled = true;
+                            }
                             break;
                         }
                     }
+                    Some(WorkerEvent::BatchCall { calls: batch, reply }) => {
+                        let batch_len = batch.len();
+                        let (results, batch_cancelled, batch_timed_out): (
+                            Vec<Result<nested::NestedResult, HostCallError>>,
+                            bool,
+                            bool,
+                        ) = if calls.saturating_add(batch_len as u32) > limits.max_tool_calls {
+                                let limit = limits.max_tool_calls;
+                                (batch.iter().map(|_| Err(HostCallError::LimitExceeded { limit })).collect(), false, false)
+                            } else {
+                                let base = calls;
+                                calls = calls.saturating_add(batch_len as u32);
+                                let seqs: Vec<u32> = (0..batch_len)
+                                    .map(|offset| base.saturating_add(offset as u32).saturating_add(1))
+                                    .collect();
+                                let batch_started = Instant::now();
+                                let (outcomes, was_cancelled, was_timed_out) = run_batch_calls(
+                                    session,
+                                    session_catalog,
+                                    request,
+                                    deadline,
+                                    &batch,
+                                    &seqs,
+                                    limits.max_parallel.clamp(1, 16) as usize,
+                                )
+                                .await;
+                                let duration_ms = batch_started.elapsed().as_millis() as u64;
+                                for ((name, args), seq, outcome) in batch.iter().zip(seqs.iter()).zip(outcomes.iter()) {
+                                    log_nested_call(
+                                        session_id,
+                                        &request.parent_call_id,
+                                        *seq,
+                                        name,
+                                        outcome,
+                                        duration_ms,
+                                        args_bytes(args),
+                                    );
+                                }
+                                (outcomes, was_cancelled, was_timed_out)
+                            };
+                        if batch_cancelled || batch_timed_out {
+                            request.cancelled.store(true, Ordering::SeqCst);
+                            cancelled = cancelled || batch_cancelled;
+                            timed_out = timed_out || batch_timed_out;
+                        }
+                        let stopped = results
+                            .iter()
+                            .any(|outcome| matches!(outcome, Err(HostCallError::Cancelled)));
+                        let reply_value = results
+                            .into_iter()
+                            .map(|outcome| {
+                                outcome.map(|nested| {
+                                    json!({
+                                        "text": nested.text,
+                                        "output": nested.output,
+                                    })
+                                })
+                            })
+                            .collect();
+                        let _ = reply.send(reply_value);
+                        if stopped {
+                            request.cancelled.store(true, Ordering::SeqCst);
+                            if !timed_out {
+                                cancelled = true;
+                            }
+                            break;
+                        }
+                    }
+                    Some(WorkerEvent::StoreGet { key, reply }) => {
+                        let _ = reply.send(state.store_get(&key));
+                    }
+                    Some(WorkerEvent::StoreSet { key, value, reply }) => {
+                        let outcome = state.store_set(
+                            key,
+                            value,
+                            config.max_store_bytes,
+                            config.max_store_entries,
+                        );
+                        let _ = reply.send(outcome);
+                    }
                     None => {
-                        result = CodeResult {
+                        let result = CodeResult {
                             error: Some(CodeError::new(
-                                xai_grok_codemode::CodeErrorKind::Runtime,
+                                CodeErrorKind::Runtime,
                                 "the Code Mode interpreter stopped before returning a result",
                             )),
+                            duration_ms: elapsed_ms(started),
                             ..CodeResult::default()
                         };
-                        break;
+                        return finish_result(
+                            session_id,
+                            result,
+                            timed_out,
+                            cancelled,
+                            limits,
+                            started,
+                            calls,
+                            &request.parent_call_id,
+                        );
                     }
                 }
             }
         }
     }
 
-    finish(result, timed_out, cancelled, &limits)
+    let result = CodeResult {
+        duration_ms: elapsed_ms(started),
+        ..CodeResult::default()
+    };
+    finish_result(
+        session_id,
+        result,
+        timed_out,
+        cancelled,
+        limits,
+        started,
+        calls,
+        &request.parent_call_id,
+    )
 }
 
-fn finish(
+async fn run_batch_calls(
+    session: &SessionActor,
+    session_catalog: &SessionCatalog,
+    request: &CodeModeRunRequest,
+    deadline: tokio::time::Instant,
+    batch: &[(String, Value)],
+    seqs: &[u32],
+    max_parallel: usize,
+) -> (
+    Vec<Result<nested::NestedResult, HostCallError>>,
+    bool,
+    bool,
+) {
+    let mut outcomes = Vec::with_capacity(batch.len());
+    let mut cancelled = false;
+    let mut timed_out = false;
+    for (chunk, seq_chunk) in batch.chunks(max_parallel).zip(seqs.chunks(max_parallel)) {
+        let futures = chunk
+            .iter()
+            .zip(seq_chunk.iter())
+            .map(|((name, args), seq)| {
+                let name = name.clone();
+                let args = args.clone();
+                let seq = *seq;
+                async move {
+                    nested::execute(
+                        session,
+                        &session_catalog.catalog,
+                        &request.parent_call_id,
+                        seq,
+                        &name,
+                        args,
+                    )
+                    .await
+                }
+            });
+        let mut chunk_cancelled = false;
+        let mut chunk_timed_out = false;
+        let chunk_outcome = tokio::select! {
+            biased;
+            _ = request.cancel_notify.notified() => {
+                chunk_cancelled = true;
+                None
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                chunk_timed_out = true;
+                None
+            }
+            results = futures::future::join_all(futures) => Some(results),
+        };
+        match chunk_outcome {
+            Some(results) => {
+                outcomes.extend(results);
+                if outcomes
+                    .iter()
+                    .any(|outcome| matches!(outcome, Err(HostCallError::Cancelled)))
+                {
+                    break;
+                }
+            }
+            None => {
+                let remaining = batch.len() - outcomes.len();
+                outcomes.extend((0..remaining).map(|_| Err(HostCallError::Cancelled)));
+                cancelled = chunk_cancelled;
+                timed_out = chunk_timed_out;
+                break;
+            }
+        }
+    }
+    (outcomes, cancelled, timed_out)
+}
+
+fn args_bytes(args: &Value) -> usize {
+    serde_json::to_vec(args).map(|bytes| bytes.len()).unwrap_or(0)
+}
+
+fn log_nested_call(
+    session_id: &str,
+    parent_call_id: &str,
+    seq: u32,
+    name: &str,
+    outcome: &Result<nested::NestedResult, HostCallError>,
+    duration_ms: u64,
+    input_bytes: usize,
+) {
+    let (status, result_bytes, error) = match outcome {
+        Ok(result) => (
+            "ok",
+            serde_json::to_vec(&result.output)
+                .map(|bytes| bytes.len())
+                .unwrap_or(0),
+            None,
+        ),
+        Err(HostCallError::Cancelled) => ("cancelled", 0, Some("cancelled".to_string())),
+        Err(error) => ("error", 0, Some(error.to_string())),
+    };
+    xai_grok_telemetry::unified_log::info(
+        "shell.codemode.nested_call",
+        Some(session_id),
+        Some(json!({
+            "parent_call_id": parent_call_id,
+            "seq": seq,
+            "tool": name,
+            "status": status,
+            "input_bytes": input_bytes,
+            "result_bytes": result_bytes,
+            "duration_ms": duration_ms,
+            "error": error,
+        })),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_result(
+    session_id: &str,
     mut result: CodeResult,
     timed_out: bool,
     cancelled: bool,
     limits: &CodeLimits,
+    started: Instant,
+    calls: u32,
+    parent_call_id: &str,
 ) -> CodeModeRunAck {
     if timed_out {
         result.error = Some(CodeError::timeout(limits.timeout_ms));
     } else if cancelled && result.error.is_none() {
         result.error = Some(CodeError::cancelled());
     }
+    if result.duration_ms == 0 {
+        result.duration_ms = elapsed_ms(started);
+    }
     let text = render_result_text(&result, limits.max_output_bytes);
+    let ctx = json!({
+        "parent_call_id": parent_call_id,
+        "duration_ms": result.duration_ms,
+        "nested_calls": calls,
+        "tool_calls": result.tool_calls.len(),
+        "output_bytes": result.output.len(),
+        "value_bytes": result
+            .value
+            .as_ref()
+            .and_then(|value| serde_json::to_vec(value).ok())
+            .map(|bytes| bytes.len())
+            .unwrap_or(0),
+        "images": result.images.len(),
+        "warnings": result.warnings.len(),
+        "logs_truncated": result.logs_truncated,
+        "error_kind": result.error.as_ref().map(|error| error.kind.as_str()),
+        "error": result.error.as_ref().map(|error| error.message.lines().next().unwrap_or("").to_string()),
+    });
+    if result.error.is_some() {
+        xai_grok_telemetry::unified_log::warn(
+            "shell.codemode.failed",
+            Some(session_id),
+            Some(ctx),
+        );
+    } else {
+        xai_grok_telemetry::unified_log::info(
+            "shell.codemode.completed",
+            Some(session_id),
+            Some(ctx),
+        );
+    }
     CodeModeRunAck::Completed { text }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Messages from the interpreter thread to the session task.
 enum WorkerEvent {
     Call {
         name: String,
-        args: serde_json::Value,
-        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, HostCallError>>,
+        args: Value,
+        reply: std::sync::mpsc::SyncSender<Result<Value, HostCallError>>,
+    },
+    BatchCall {
+        calls: Vec<(String, Value)>,
+        reply: std::sync::mpsc::SyncSender<Vec<Result<Value, HostCallError>>>,
+    },
+    StoreGet {
+        key: String,
+        reply: std::sync::mpsc::SyncSender<Option<Value>>,
+    },
+    StoreSet {
+        key: String,
+        value: Value,
+        reply: std::sync::mpsc::SyncSender<Result<(), HostCallError>>,
     },
     Done(Box<CodeResult>),
 }
 
 struct ChannelBridge {
     tx: mpsc::UnboundedSender<WorkerEvent>,
-    cancelled: std::sync::Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
+
+fn cancelled_batch(len: usize) -> Vec<Result<Value, HostCallError>> {
+    (0..len).map(|_| Err(HostCallError::Cancelled)).collect()
 }
 
 impl HostCallBridge for ChannelBridge {
     fn call(
         &mut self,
         name: &str,
-        args: serde_json::Value,
-    ) -> Result<serde_json::Value, HostCallError> {
+        args: Value,
+    ) -> Result<Value, HostCallError> {
         if self.cancelled.load(Ordering::SeqCst) {
             return Err(HostCallError::Cancelled);
         }
@@ -235,6 +905,63 @@ impl HostCallBridge for ChannelBridge {
             .send(WorkerEvent::Call {
                 name: name.to_string(),
                 args,
+                reply: reply_tx,
+            })
+            .map_err(|_| HostCallError::Cancelled)?;
+        match reply_rx.recv() {
+            Ok(outcome) => outcome,
+            Err(_) => Err(HostCallError::Cancelled),
+        }
+    }
+
+    fn call_batch(
+        &mut self,
+        calls: Vec<(String, Value)>,
+    ) -> Vec<Result<Value, HostCallError>> {
+        let len = calls.len();
+        if self.cancelled.load(Ordering::SeqCst) {
+            return cancelled_batch(len);
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(WorkerEvent::BatchCall {
+                calls,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return cancelled_batch(len);
+        }
+        match reply_rx.recv() {
+            Ok(mut results) => {
+                results.truncate(len);
+                while results.len() < len {
+                    results.push(Err(HostCallError::Cancelled));
+                }
+                results
+            }
+            Err(_) => cancelled_batch(len),
+        }
+    }
+
+    fn store_get(&mut self, key: &str) -> Option<Value> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(WorkerEvent::StoreGet {
+                key: key.to_string(),
+                reply: reply_tx,
+            })
+            .ok()?;
+        reply_rx.recv().ok().flatten()
+    }
+
+    fn store_set(&mut self, key: &str, value: Value) -> Result<(), HostCallError> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(WorkerEvent::StoreSet {
+                key: key.to_string(),
+                value,
                 reply: reply_tx,
             })
             .map_err(|_| HostCallError::Cancelled)?;
@@ -301,9 +1028,22 @@ mod tests {
     fn request(code: &str) -> CodeModeRunRequest {
         CodeModeRunRequest {
             code: code.to_string(),
+            cell: None,
+            action: CodeModeAction::Run,
             parent_call_id: "call-parent".to_string(),
-            cancelled: std::sync::Arc::new(AtomicBool::new(false)),
-            cancel_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn cell_request(cell: &str, action: CodeModeAction, code: &str) -> CodeModeRunRequest {
+        CodeModeRunRequest {
+            code: code.to_string(),
+            cell: Some(cell.to_string()),
+            action,
+            parent_call_id: "call-cell".to_string(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -559,8 +1299,6 @@ mod tests {
                 let path = dir.join("outside-plan.txt");
                 std::fs::write(&path, "a").expect("write temp file");
 
-                // Edit tools stay out of the real catalog; this synthetic entry
-                // exercises the nested plan gate itself.
                 let catalog = Catalog::new(vec![CatalogTool::new(
                     "search_replace",
                     "Edit a file.",
@@ -599,6 +1337,145 @@ mod tests {
                     other => panic!("expected a plan-mode rejection, got {other:?}"),
                 }
                 assert_eq!(unchanged, "a", "a plan-gated nested call must not run");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn nested_edit_tool_is_available_to_scripts() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let actor = actor_with(read_and_edit_toolset()).await;
+                let dir = std::env::temp_dir().join(format!("codemode-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let path = dir.join("edit.txt");
+                std::fs::write(&path, "before").expect("write temp file");
+                let path_json =
+                    serde_json::to_string(&path.display().to_string()).expect("json path");
+                let code = format!(
+                    "return search_replace(file_path={path_json}, old_string='before', new_string='after')['text']"
+                );
+                let text = completed_text(run_one(&actor, request(&code)).await);
+                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                let _ = std::fs::remove_dir_all(&dir);
+                assert!(text.contains("code_mode: ok"), "{text}");
+                assert!(content.contains("after"), "content: {content}");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn persistent_cell_and_store_survive_across_calls() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let actor = actor_with(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
+                let mut state = CodeModeSessionState::default();
+
+                let first = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        cell_request("c1", CodeModeAction::Run, "count = 2\nstore('k', 5)\nreturn count"),
+                    )
+                    .await,
+                );
+                assert!(first.contains("result: 2"), "{first}");
+
+                let second = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        cell_request("c1", CodeModeAction::Run, "count += 3\nreturn count + load('k')"),
+                    )
+                    .await,
+                );
+                assert!(second.contains("result: 10"), "{second}");
+
+                let suspended = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        cell_request("c1", CodeModeAction::Run, "yield_control('paused')"),
+                    )
+                    .await,
+                );
+                assert!(suspended.contains("paused"), "{suspended}");
+
+                let resumed = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        cell_request("c1", CodeModeAction::Wait, ""),
+                    )
+                    .await,
+                );
+                assert!(resumed.contains("code_mode: ok"), "{resumed}");
+
+                let terminated = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        cell_request("c1", CodeModeAction::Terminate, ""),
+                    )
+                    .await,
+                );
+                assert!(terminated.contains("terminated"), "{terminated}");
+
+                match run_one_with_state(
+                    &actor,
+                    &mut state,
+                    cell_request("c1", CodeModeAction::Wait, ""),
+                )
+                .await
+                {
+                    CodeModeRunAck::Rejected { code, .. } => {
+                        assert_eq!(code, "codemode_cell_not_found")
+                    }
+                    other => panic!("expected cell-not-found, got {other:?}"),
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_shot_store_persists_across_scripts() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let actor = actor_with(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
+                let mut state = CodeModeSessionState::default();
+                let first = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        request("store('persisted', {'n': 7})\nreturn load('persisted')"),
+                    )
+                    .await,
+                );
+                assert!(first.contains("result: {\"n\":7}"), "{first}");
+                let second = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        request("return load('persisted')['n']"),
+                    )
+                    .await,
+                );
+                assert!(second.contains("result: 7"), "{second}");
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn script_errors_suggest_close_tool_names() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let actor = actor_with(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
+                let text = completed_text(run_one(&actor, request("return readfile(target_file='x')")).await);
+                assert!(text.contains("read_file"), "{text}");
             })
             .await;
     }

@@ -1,13 +1,15 @@
-//! Monty (Python subset) adapter for the `codemode-monty` spike feature.
+//! Monty (Python subset) adapter for the `codemode-monty` feature.
 //!
 //! Monty is synchronous and runs on the caller's thread. This adapter maps the
 //! request budgets onto [`ResourceLimits`] and drives `RunProgress` by calling
-//! the [`HostCallBridge`] at each suspension point. It is not enabled by
-//! default and stays behind `codemode-monty`.
+//! the [`HostCallBridge`] at each suspension point. Async scripts either use
+//! eager resolution for an immediate `await` or collect pending calls and
+//! resolve them through [`HostCallBridge::call_batch`] at `ResolveFutures`.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use monty::{FunctionCall, MontyRun, RunProgress};
+use monty::{MontyRun, RunProgress};
 use monty_types::{
     CallArgs, CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject,
     NameLookupResult, ObjectRef, PrintWriter, ResourceLimits, ResourceTracker,
@@ -16,10 +18,15 @@ use num_bigint::BigInt;
 use serde_json::Value;
 
 use crate::catalog::CatalogTool;
-use crate::names::{ALL_TOOLS_CONSTANT, HELP_FUNCTION};
+use crate::names::{
+    ALL_TOOLS_CONSTANT, EXIT_FUNCTION, HELP_FUNCTION, HELPER_FUNCTIONS, IMAGE_FUNCTION,
+    LOAD_FUNCTION, SEARCH_FUNCTION, STORE_FUNCTION, TEXT_FUNCTION, YIELD_FUNCTION,
+    format_unknown_name_message, suggest_names,
+};
 use crate::runtime::{CodeRuntime, HostCallBridge, elapsed_ms};
 use crate::types::{
-    CallStatus, CodeError, CodeErrorKind, CodeRequest, CodeResult, HostCallError, ToolCallTrace,
+    CallStatus, CodeError, CodeErrorKind, CodeLimits, CodeRequest, CodeResult, HostCallError,
+    MAX_RESULT_IMAGES, ToolCallTrace,
 };
 
 /// One script-callable tool: the Python spelling scripts use, the wire name the
@@ -29,6 +36,8 @@ pub struct MontyTool {
     pub wire_name: String,
     pub python_name: String,
     pub parameters: Vec<String>,
+    pub description: String,
+    pub read_only: bool,
 }
 
 impl MontyTool {
@@ -41,6 +50,8 @@ impl MontyTool {
             wire_name: wire_name.into(),
             python_name: python_name.into(),
             parameters: parameters.into_iter().collect(),
+            description: String::new(),
+            read_only: false,
         }
     }
 
@@ -56,8 +67,47 @@ impl MontyTool {
             wire_name: tool.wire_name.clone(),
             python_name: tool.python_name.clone(),
             parameters,
+            description: tool.description.clone(),
+            read_only: tool.read_only,
         }
     }
+}
+
+/// Mutable output accumulated while driving one script.
+#[derive(Debug, Default)]
+pub(super) struct RunAccum {
+    pub output: String,
+    pub tool_calls: Vec<ToolCallTrace>,
+    pub images: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl RunAccum {
+    pub(super) fn finish(
+        self,
+        value: Option<Value>,
+        error: Option<CodeError>,
+        started: Instant,
+    ) -> CodeResult {
+        CodeResult {
+            value,
+            output: self.output,
+            tool_calls: self.tool_calls,
+            logs_truncated: false,
+            code_truncated: false,
+            error,
+            duration_ms: elapsed_ms(started),
+            images: self.images,
+            warnings: self.warnings,
+        }
+    }
+}
+
+/// The result of handling a function call that is a runtime helper.
+pub(super) enum InternalCall {
+    NotHelper,
+    Exit(MontyObject),
+    Value(Result<MontyObject, MontyException>),
 }
 
 /// The Monty runtime. Construction takes the tools that should exist in the
@@ -67,6 +117,7 @@ pub struct MontyRuntime {
     tools: Vec<MontyTool>,
     help_text: String,
     all_tools: Value,
+    direct_only: Vec<String>,
 }
 
 impl MontyRuntime {
@@ -75,6 +126,7 @@ impl MontyRuntime {
             tools: tools.into_iter().collect(),
             help_text: String::new(),
             all_tools: Value::Array(Vec::new()),
+            direct_only: Vec::new(),
         }
     }
 
@@ -86,169 +138,695 @@ impl MontyRuntime {
         self
     }
 
-    fn tool_for_python_name(&self, python_name: &str) -> Option<&MontyTool> {
+    /// Install names of tools that exist in the session but are only callable
+    /// directly (used for unknown-name hints).
+    pub fn with_direct_only(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.direct_only = names.into_iter().collect();
+        self
+    }
+
+    pub(super) fn tool_for_python_name(&self, python_name: &str) -> Option<&MontyTool> {
         self.tools
             .iter()
             .find(|tool| tool.python_name == python_name)
     }
+
+    pub(super) fn input_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .tools
+            .iter()
+            .map(|tool| tool.python_name.clone())
+            .collect();
+        for helper in HELPER_FUNCTIONS {
+            names.push(helper.to_string());
+        }
+        names.push(ALL_TOOLS_CONSTANT.to_string());
+        names
+    }
+
+    pub(super) fn input_values(&self) -> Vec<MontyObject> {
+        let mut values: Vec<MontyObject> = self
+            .tools
+            .iter()
+            .map(|tool| MontyObject::function(tool.python_name.clone(), None))
+            .collect();
+        for helper in HELPER_FUNCTIONS {
+            values.push(MontyObject::function(helper.to_string(), None));
+        }
+        values.push(json_to_monty(&self.all_tools));
+        values
+    }
+
+    pub(super) fn named_inputs(&self) -> Vec<(String, MontyObject)> {
+        self.input_names()
+            .into_iter()
+            .zip(self.input_values())
+            .collect()
+    }
+
+    /// Message for an unresolved name, including close tool names and
+    /// direct-only tool guidance.
+    pub(super) fn unknown_name_message(&self, name: &str) -> String {
+        let mut candidates: Vec<&str> = Vec::new();
+        for tool in &self.tools {
+            candidates.push(tool.python_name.as_str());
+            candidates.push(tool.wire_name.as_str());
+        }
+        let suggestions = suggest_names(name, candidates);
+        let mut message = format_unknown_name_message(name, &suggestions);
+        if self.direct_only.iter().any(|candidate| candidate == name) {
+            message.push_str(&format!(
+                " `{name}` is a direct tool and is not callable from codemode; call it directly instead."
+            ));
+        } else {
+            let direct = suggest_names(name, self.direct_only.iter().map(String::as_str));
+            if let Some(hit) = direct.first() {
+                message.push_str(&format!(
+                    " `{hit}` is a direct tool and is not callable from codemode; call it directly instead."
+                ));
+            }
+        }
+        message
+    }
+
+    pub(super) fn error_message(&self, error: &HostCallError) -> String {
+        match error {
+            HostCallError::UnknownTool { name } => self.unknown_name_message(name),
+            other => other.to_string(),
+        }
+    }
+
+    pub(super) fn host_exception(&self, error: &HostCallError) -> MontyException {
+        match error {
+            HostCallError::UnknownTool { name } => MontyException::new(
+                ExcType::NameError,
+                Some(self.unknown_name_message(name)),
+            ),
+            other => host_error_to_exception(other),
+        }
+    }
+
+    fn filtered_help(&self, topic: Option<&str>) -> String {
+        let Some(topic) = topic.filter(|topic| !topic.is_empty()) else {
+            return self.help_text.clone();
+        };
+        let mut out = String::new();
+        let mut matched = 0usize;
+        for line in self.help_text.lines() {
+            if line.starts_with("# codemode catalog") {
+                out.push_str(line);
+                out.push('\n');
+            } else if line.to_ascii_lowercase().contains(topic) {
+                out.push_str(line);
+                out.push('\n');
+                matched += 1;
+            }
+        }
+        if matched == 0 {
+            return format!(
+                "# no tools matching `{topic}`; call search(\"{topic}\") or help() for the full list\n"
+            );
+        }
+        out
+    }
+
+    /// Handle one helper call without consuming the Monty resume object.
+    pub(super) fn eval_internal(
+        &self,
+        name: &str,
+        args: &CallArgs,
+        host: &mut dyn HostCallBridge,
+        accum: &mut RunAccum,
+    ) -> InternalCall {
+        match name {
+            HELP_FUNCTION => {
+                let topic = match helper_arg(args, 0, "topic") {
+                    Some(value) => match value.as_str() {
+                        Some(topic) => Some(topic.to_string()),
+                        None => {
+                            return InternalCall::Value(Err(type_error(
+                                "help(topic) expects a string topic",
+                            )));
+                        }
+                    },
+                    None => None,
+                };
+                InternalCall::Value(Ok(MontyObject::string(
+                    self.filtered_help(topic.as_deref()),
+                )))
+            }
+            SEARCH_FUNCTION => {
+                let query = match helper_arg(args, 0, "query") {
+                    Some(value) => match value.as_str() {
+                        Some(query) => query.to_string(),
+                        None => {
+                            return InternalCall::Value(Err(type_error(
+                                "search(query) expects a string query",
+                            )));
+                        }
+                    },
+                    None => String::new(),
+                };
+                let needle = query.to_ascii_lowercase();
+                let items: Vec<Value> = self
+                    .tools
+                    .iter()
+                    .filter(|tool| {
+                        needle.is_empty()
+                            || format!(
+                                "{} {} {}",
+                                tool.wire_name, tool.python_name, tool.description
+                            )
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                    })
+                    .map(|tool| {
+                        serde_json::json!({
+                            "name": tool.wire_name,
+                            "py_name": tool.python_name,
+                            "description": first_line(&tool.description, 160),
+                            "read_only": tool.read_only,
+                        })
+                    })
+                    .collect();
+                InternalCall::Value(Ok(json_to_monty(&Value::Array(items))))
+            }
+            TEXT_FUNCTION => {
+                let Some(value) = helper_arg(args, 0, "value") else {
+                    return InternalCall::Value(Err(type_error(
+                        "text(value) requires one argument",
+                    )));
+                };
+                let json = monty_to_json(value);
+                let text = match &json {
+                    Value::String(text) => text.clone(),
+                    other => serde_json::to_string(other)
+                        .unwrap_or_else(|_| "null".to_string()),
+                };
+                accum.output.push_str(&text);
+                if !accum.output.ends_with('\n') {
+                    accum.output.push('\n');
+                }
+                InternalCall::Value(Ok(MontyObject::string(text)))
+            }
+            IMAGE_FUNCTION => {
+                let Some(value) = helper_arg(args, 0, "data_uri") else {
+                    return InternalCall::Value(Err(type_error(
+                        "image(data_uri) requires one argument",
+                    )));
+                };
+                let Some(uri) = value.as_str().map(str::to_string) else {
+                    return InternalCall::Value(Err(type_error(
+                        "image(data_uri) expects a data URI string",
+                    )));
+                };
+                if !uri.starts_with("data:image/") || !uri.contains(";base64,") {
+                    return InternalCall::Value(Err(MontyException::new(
+                        ExcType::ValueError,
+                        Some(
+                            "image(data_uri) expects a base64 image data URI like `data:image/png;base64,...`"
+                                .to_string(),
+                        ),
+                    )));
+                }
+                if accum.images.len() >= MAX_RESULT_IMAGES {
+                    return InternalCall::Value(Err(MontyException::new(
+                        ExcType::ValueError,
+                        Some(format!(
+                            "image() is limited to {MAX_RESULT_IMAGES} images per run"
+                        )),
+                    )));
+                }
+                accum.images.push(uri.clone());
+                InternalCall::Value(Ok(MontyObject::string(uri)))
+            }
+            EXIT_FUNCTION => {
+                let value = helper_arg(args, 0, "value")
+                    .map(|value| json_to_monty(&monty_to_json(value)))
+                    .unwrap_or_else(MontyObject::none);
+                InternalCall::Exit(value)
+            }
+            YIELD_FUNCTION => InternalCall::Value(Err(MontyException::new(
+                ExcType::RuntimeError,
+                Some(
+                    "yield_control() is only available inside a persistent cell; pass cell=\"<id>\" and use action=\"wait\" to continue"
+                        .to_string(),
+                ),
+            ))),
+            STORE_FUNCTION => {
+                let Some(key) = helper_arg(args, 0, "key").and_then(|value| value.as_str().map(str::to_string)) else {
+                    return InternalCall::Value(Err(type_error(
+                        "store(key, value) expects a string key",
+                    )));
+                };
+                let Some(value) = helper_arg(args, 1, "value") else {
+                    return InternalCall::Value(Err(type_error(
+                        "store(key, value) requires two arguments",
+                    )));
+                };
+                let json = monty_to_json(value);
+                match host.store_set(&key, json.clone()) {
+                    Ok(()) => InternalCall::Value(Ok(json_to_monty(&json))),
+                    Err(error) => InternalCall::Value(Err(MontyException::new(
+                        ExcType::RuntimeError,
+                        Some(error.to_string()),
+                    ))),
+                }
+            }
+            LOAD_FUNCTION => {
+                let Some(key) = helper_arg(args, 0, "key").and_then(|value| value.as_str().map(str::to_string)) else {
+                    return InternalCall::Value(Err(type_error(
+                        "load(key) expects a string key",
+                    )));
+                };
+                let value = host
+                    .store_get(&key)
+                    .map(|value| json_to_monty(&value))
+                    .unwrap_or_else(MontyObject::none);
+                InternalCall::Value(Ok(value))
+            }
+            _ => InternalCall::NotHelper,
+        }
+    }
+}
+
+pub(super) fn helper_arg<'a>(
+    args: &'a CallArgs,
+    index: usize,
+    name: &str,
+) -> Option<ObjectRef<'a>> {
+    args.kwarg(name).or_else(|| args.arg(index))
+}
+
+fn type_error(message: impl Into<String>) -> MontyException {
+    MontyException::new(ExcType::TypeError, Some(message.into()))
+}
+
+fn first_line(description: &str, max_chars: usize) -> String {
+    let line = description.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= max_chars {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}
+
+/// Heuristic: scripts that use async constructs may issue concurrent nested
+/// calls. String literals and comments are stripped first so a tool argument
+/// such as `"await"` does not flip the script into async mode.
+pub(super) fn looks_async(code: &str) -> bool {
+    let stripped = strip_strings_and_comments(code);
+    if stripped.contains("asyncio.") || stripped.contains("create_task") {
+        return true;
+    }
+    stripped
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|token| token == "await")
+}
+
+fn strip_strings_and_comments(code: &str) -> String {
+    let chars: Vec<char> = code.chars().collect();
+    let mut out = String::with_capacity(code.len());
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '#' {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            let triple = chars.get(index + 1) == Some(&ch) && chars.get(index + 2) == Some(&ch);
+            let quote = ch;
+            index += if triple { 3 } else { 1 };
+            while index < chars.len() {
+                let current = chars[index];
+                if current == '\\' {
+                    index += 2;
+                    continue;
+                }
+                if current == quote
+                    && (!triple
+                        || (chars.get(index + 1) == Some(&quote)
+                            && chars.get(index + 2) == Some(&quote)))
+                {
+                    index += if triple { 3 } else { 1 };
+                    break;
+                }
+                index += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    out
+}
+
+pub(super) fn resource_limits_for(limits: &CodeLimits) -> ResourceLimits {
+    ResourceLimits {
+        max_feed_duration: Some(Duration::from_millis(limits.timeout_ms)),
+        max_turn_duration: None,
+        max_memory: limits.max_heap_bytes,
+        gc_interval: None,
+        max_recursion_depth: usize::try_from(limits.max_recursion)
+            .unwrap_or(usize::MAX),
+        max_suspensions: usize::try_from(limits.max_tool_calls)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1),
+        max_total_sleep: None,
+    }
+}
+
+pub(super) fn resource_limits(request: &CodeRequest) -> ResourceLimits {
+    resource_limits_for(&request.limits)
+}
+
+struct PendingCall {
+    seq: u32,
+    wire_name: String,
+    args: Value,
 }
 
 impl CodeRuntime for MontyRuntime {
     fn execute(&mut self, request: &CodeRequest, host: &mut dyn HostCallBridge) -> CodeResult {
         let started = Instant::now();
-        let timeout = Duration::from_millis(request.limits.timeout_ms);
-        let deadline = started + timeout;
-        let limits = ResourceLimits {
-            max_feed_duration: Some(timeout),
-            max_turn_duration: None,
-            max_memory: request.limits.max_heap_bytes,
-            gc_interval: None,
-            max_recursion_depth: usize::try_from(request.limits.max_recursion)
-                .unwrap_or(usize::MAX),
-            max_suspensions: usize::try_from(request.limits.max_tool_calls)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
-            max_total_sleep: None,
-        };
-
-        let mut output = String::new();
-        let mut tool_calls: Vec<ToolCallTrace> = Vec::new();
-
-        // Monty fills namespace slots positionally, so input_names must be the
-        // same list, in the same order, as the inputs passed to start. The
-        // generated helpers follow the tools so tool positions stay stable.
-        let mut input_names: Vec<String> = self
-            .tools
-            .iter()
-            .map(|tool| tool.python_name.clone())
-            .collect();
-        input_names.push(HELP_FUNCTION.to_string());
-        input_names.push(ALL_TOOLS_CONSTANT.to_string());
+        let deadline = started + Duration::from_millis(request.limits.timeout_ms);
+        let mut accum = RunAccum::default();
 
         let run = match MontyRun::new(
             request.code.clone(),
             "codemode.py",
-            input_names,
+            self.input_names(),
             CompileOptions::default(),
         ) {
             Ok(run) => run,
             Err(error) => {
-                return failure(error, output, tool_calls, started, CodeErrorKind::Script);
+                return failure_from_exception(error, accum, started, CodeErrorKind::Script);
             }
         };
 
-        let mut inputs: Vec<MontyObject> = self
-            .tools
-            .iter()
-            .map(|tool| MontyObject::function(tool.python_name.clone(), None))
-            .collect();
-        inputs.push(MontyObject::function(HELP_FUNCTION.to_string(), None));
-        inputs.push(json_to_monty(&self.all_tools));
-
         let mut progress = match run.start(
-            inputs,
-            ResourceTracker::new(limits),
-            PrintWriter::collect_string(&mut output),
+            self.input_values(),
+            ResourceTracker::new(resource_limits(request)),
+            PrintWriter::collect_string(&mut accum.output),
         ) {
             Ok(progress) => progress,
             Err(error) => {
-                return failure(error, output, tool_calls, started, CodeErrorKind::Script);
+                return failure_from_exception(error, accum, started, CodeErrorKind::Script);
             }
         };
 
+        let async_mode = looks_async(&request.code);
         let mut seq: u32 = 0;
+        let mut pending: HashMap<u32, PendingCall> = HashMap::new();
+
         loop {
             if host.cancelled() {
-                return CodeResult {
-                    output,
-                    tool_calls,
-                    error: Some(CodeError::cancelled()),
-                    duration_ms: elapsed_ms(started),
-                    ..CodeResult::default()
-                };
+                return accum.finish(None, Some(CodeError::cancelled()), started);
             }
             if Instant::now() >= deadline {
-                return CodeResult {
-                    output,
-                    tool_calls,
-                    error: Some(CodeError::timeout(request.limits.timeout_ms)),
-                    duration_ms: elapsed_ms(started),
-                    ..CodeResult::default()
-                };
+                return accum.finish(
+                    None,
+                    Some(CodeError::timeout(request.limits.timeout_ms)),
+                    started,
+                );
             }
 
             match progress {
                 RunProgress::Complete(value) => {
-                    return CodeResult {
-                        value: Some(monty_to_json(value.as_ref())),
-                        output,
-                        tool_calls,
-                        duration_ms: elapsed_ms(started),
-                        ..CodeResult::default()
-                    };
+                    return accum.finish(Some(monty_to_json(value.as_ref())), None, started);
                 }
                 RunProgress::FunctionCall(call) => {
-                    if call.function_name == HELP_FUNCTION {
-                        let value = Value::String(self.help_text.clone());
-                        match call.resume(
-                            json_to_monty(&value),
-                            PrintWriter::collect_string(&mut output),
-                        ) {
-                            Ok(next) => {
-                                progress = next;
-                                continue;
+                    let name = call.function_name.clone();
+                    match self.eval_internal(&name, &call.args, host, &mut accum) {
+                        InternalCall::Exit(value) => {
+                            let exit_value = monty_to_json(value.as_ref());
+                            let _ = call.abort(
+                                MontyException::new(
+                                    ExcType::SystemExit,
+                                    Some("exit".to_string()),
+                                ),
+                                PrintWriter::Disabled,
+                            );
+                            return accum.finish(Some(exit_value), None, started);
+                        }
+                        InternalCall::Value(result) => {
+                            let resumed = if call.allow_eager_await {
+                                match result {
+                                    Ok(value) => call.resume_eager(
+                                        Ok(value),
+                                        PrintWriter::collect_string(&mut accum.output),
+                                    ),
+                                    Err(error) => call.resume_eager(
+                                        Err(error),
+                                        PrintWriter::collect_string(&mut accum.output),
+                                    ),
+                                }
+                            } else {
+                                match result {
+                                    Ok(value) => call.resume(
+                                        value,
+                                        PrintWriter::collect_string(&mut accum.output),
+                                    ),
+                                    Err(error) => call.resume(
+                                        ExtFunctionResult::Error(error),
+                                        PrintWriter::collect_string(&mut accum.output),
+                                    ),
+                                }
+                            };
+                            match resumed {
+                                Ok(next) => progress = next,
+                                Err(error) => {
+                                    return failure_from_exception(
+                                        error,
+                                        accum,
+                                        started,
+                                        CodeErrorKind::Script,
+                                    );
+                                }
                             }
-                            Err(error) => {
-                                return failure(
-                                    error,
-                                    output,
-                                    tool_calls,
+                        }
+                        InternalCall::NotHelper => {
+                            let Some(tool) = self.tool_for_python_name(&name) else {
+                                let error = MontyException::new(
+                                    ExcType::NameError,
+                                    Some(self.unknown_name_message(&name)),
+                                );
+                                let _ = call.abort(error, PrintWriter::Disabled);
+                                return accum.finish(
+                                    None,
+                                    Some(CodeError::new(
+                                        CodeErrorKind::Script,
+                                        self.unknown_name_message(&name),
+                                    )),
                                     started,
-                                    CodeErrorKind::Script,
+                                );
+                            };
+                            let wire_name = tool.wire_name.clone();
+                            let parameters = tool.parameters.clone();
+
+                            if seq == u32::MAX {
+                                let _ = call.abort(
+                                    MontyException::new(
+                                        ExcType::RuntimeError,
+                                        Some("tool call counter overflow".to_string()),
+                                    ),
+                                    PrintWriter::Disabled,
+                                );
+                                return accum.finish(
+                                    None,
+                                    Some(CodeError::new(
+                                        CodeErrorKind::Limit,
+                                        "tool call counter overflow",
+                                    )),
+                                    started,
                                 );
                             }
-                        }
-                    }
-                    seq = seq.saturating_add(1);
-                    if seq > request.limits.max_tool_calls {
-                        let limit = request.limits.max_tool_calls;
-                        let _ = call.abort(
-                            MontyException::new(
-                                ExcType::RuntimeError,
-                                Some(format!("tool call limit of {limit} reached")),
-                            ),
-                            PrintWriter::Disabled,
-                        );
-                        return CodeResult {
-                            output,
-                            tool_calls,
-                            error: Some(CodeError::new(
-                                CodeErrorKind::Limit,
-                                format!("tool call limit of {limit} reached"),
-                            )),
-                            duration_ms: elapsed_ms(started),
-                            ..CodeResult::default()
-                        };
-                    }
-                    match self.run_function_call(call, host, seq, &mut output, &mut tool_calls) {
-                        Ok(next) => progress = next,
-                        Err(CallAbort::Cancelled) => {
-                            return CodeResult {
-                                output,
-                                tool_calls,
-                                error: Some(CodeError::cancelled()),
-                                duration_ms: elapsed_ms(started),
-                                ..CodeResult::default()
-                            };
-                        }
-                        Err(CallAbort::Exception(error)) => {
-                            return failure(
-                                error,
-                                output,
-                                tool_calls,
-                                started,
-                                CodeErrorKind::Script,
-                            );
+                            seq += 1;
+                            if seq > request.limits.max_tool_calls {
+                                let limit = request.limits.max_tool_calls;
+                                let message = format!("tool call limit of {limit} reached");
+                                let _ = call.abort(
+                                    MontyException::new(ExcType::RuntimeError, Some(message.clone())),
+                                    PrintWriter::Disabled,
+                                );
+                                return accum.finish(
+                                    None,
+                                    Some(CodeError::new(CodeErrorKind::Limit, message)),
+                                    started,
+                                );
+                            }
+
+                            let args = call_args_to_json(&call.args, &parameters);
+                            if call.allow_eager_await {
+                                let call_started = Instant::now();
+                                let response = host.call(&wire_name, args.clone());
+                                let duration_ms = elapsed_ms(call_started);
+                                match response {
+                                    Ok(value) => {
+                                        accum.tool_calls.push(trace(
+                                            seq,
+                                            &wire_name,
+                                            &args,
+                                            Some(&value),
+                                            CallStatus::Ok,
+                                            None,
+                                            duration_ms,
+                                        ));
+                                        match call.resume_eager(
+                                            Ok(json_to_monty(&value)),
+                                            PrintWriter::collect_string(&mut accum.output),
+                                        ) {
+                                            Ok(next) => progress = next,
+                                            Err(error) => {
+                                                return failure_from_exception(
+                                                    error,
+                                                    accum,
+                                                    started,
+                                                    CodeErrorKind::Script,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Err(HostCallError::Cancelled) => {
+                                        let _ = call.abort(
+                                            MontyException::new(
+                                                ExcType::KeyboardInterrupt,
+                                                Some("tool call cancelled".to_string()),
+                                            ),
+                                            PrintWriter::Disabled,
+                                        );
+                                        return accum.finish(
+                                            None,
+                                            Some(CodeError::cancelled()),
+                                            started,
+                                        );
+                                    }
+                                    Err(error) => {
+                                        let message = self.error_message(&error);
+                                        accum.tool_calls.push(trace(
+                                            seq,
+                                            &wire_name,
+                                            &args,
+                                            None,
+                                            CallStatus::Error,
+                                            Some(message),
+                                            duration_ms,
+                                        ));
+                                        match call.resume_eager(
+                                            Err(self.host_exception(&error)),
+                                            PrintWriter::collect_string(&mut accum.output),
+                                        ) {
+                                            Ok(next) => progress = next,
+                                            Err(error) => {
+                                                return failure_from_exception(
+                                                    error,
+                                                    accum,
+                                                    started,
+                                                    CodeErrorKind::Script,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if async_mode {
+                                pending.insert(
+                                    call.call_id,
+                                    PendingCall {
+                                        seq,
+                                        wire_name,
+                                        args,
+                                    },
+                                );
+                                match call.resume_pending(PrintWriter::collect_string(
+                                    &mut accum.output,
+                                )) {
+                                    Ok(next) => progress = next,
+                                    Err(error) => {
+                                        return failure_from_exception(
+                                            error,
+                                            accum,
+                                            started,
+                                            CodeErrorKind::Script,
+                                        );
+                                    }
+                                }
+                            } else {
+                                let call_started = Instant::now();
+                                let response = host.call(&wire_name, args.clone());
+                                let duration_ms = elapsed_ms(call_started);
+                                match response {
+                                    Ok(value) => {
+                                        accum.tool_calls.push(trace(
+                                            seq,
+                                            &wire_name,
+                                            &args,
+                                            Some(&value),
+                                            CallStatus::Ok,
+                                            None,
+                                            duration_ms,
+                                        ));
+                                        match call.resume(
+                                            json_to_monty(&value),
+                                            PrintWriter::collect_string(&mut accum.output),
+                                        ) {
+                                            Ok(next) => progress = next,
+                                            Err(error) => {
+                                                return failure_from_exception(
+                                                    error,
+                                                    accum,
+                                                    started,
+                                                    CodeErrorKind::Script,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Err(HostCallError::Cancelled) => {
+                                        let _ = call.abort(
+                                            MontyException::new(
+                                                ExcType::KeyboardInterrupt,
+                                                Some("tool call cancelled".to_string()),
+                                            ),
+                                            PrintWriter::Disabled,
+                                        );
+                                        return accum.finish(
+                                            None,
+                                            Some(CodeError::cancelled()),
+                                            started,
+                                        );
+                                    }
+                                    Err(error) => {
+                                        let message = self.error_message(&error);
+                                        accum.tool_calls.push(trace(
+                                            seq,
+                                            &wire_name,
+                                            &args,
+                                            None,
+                                            CallStatus::Error,
+                                            Some(message),
+                                            duration_ms,
+                                        ));
+                                        match call.resume(
+                                            ExtFunctionResult::Error(self.host_exception(&error)),
+                                            PrintWriter::collect_string(&mut accum.output),
+                                        ) {
+                                            Ok(next) => progress = next,
+                                            Err(error) => {
+                                                return failure_from_exception(
+                                                    error,
+                                                    accum,
+                                                    started,
+                                                    CodeErrorKind::Script,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -259,14 +837,13 @@ impl CodeRuntime for MontyRuntime {
                     );
                     match call.resume(
                         ExtFunctionResult::Error(denied),
-                        PrintWriter::collect_string(&mut output),
+                        PrintWriter::collect_string(&mut accum.output),
                     ) {
                         Ok(next) => progress = next,
                         Err(error) => {
-                            return failure(
+                            return failure_from_exception(
                                 error,
-                                output,
-                                tool_calls,
+                                accum,
                                 started,
                                 CodeErrorKind::Script,
                             );
@@ -274,112 +851,141 @@ impl CodeRuntime for MontyRuntime {
                     }
                 }
                 RunProgress::NameLookup(lookup) => {
+                    let message = self.unknown_name_message(&lookup.name);
                     match lookup.resume(
-                        NameLookupResult::Undefined,
-                        PrintWriter::collect_string(&mut output),
+                        NameLookupResult::Error(MontyException::new(
+                            ExcType::NameError,
+                            Some(message),
+                        )),
+                        PrintWriter::collect_string(&mut accum.output),
                     ) {
                         Ok(next) => progress = next,
                         Err(error) => {
-                            return failure(
+                            return failure_from_exception(
                                 error,
-                                output,
-                                tool_calls,
+                                accum,
                                 started,
                                 CodeErrorKind::Script,
                             );
                         }
                     }
                 }
-                RunProgress::ResolveFutures(_) => {
-                    return CodeResult {
-                        output,
-                        tool_calls,
-                        error: Some(CodeError::new(
-                            CodeErrorKind::Runtime,
-                            "async host functions are not supported by the spike adapter",
-                        )),
-                        duration_ms: elapsed_ms(started),
-                        ..CodeResult::default()
-                    };
+                RunProgress::ResolveFutures(futures) => {
+                    let ids = futures.pending_call_ids().to_vec();
+                    let mut entries: Vec<(u32, PendingCall)> = Vec::with_capacity(ids.len());
+                    for id in &ids {
+                        if let Some(pending_call) = pending.remove(id) {
+                            entries.push((*id, pending_call));
+                        }
+                    }
+                    if entries.is_empty() {
+                        let message = "async runtime requested an unknown pending call".to_string();
+                        let _ = futures.abort(
+                            MontyException::new(ExcType::RuntimeError, Some(message.clone())),
+                            PrintWriter::Disabled,
+                        );
+                        return accum.finish(
+                            None,
+                            Some(CodeError::new(CodeErrorKind::Runtime, message)),
+                            started,
+                        );
+                    }
+                    let calls: Vec<(String, Value)> = entries
+                        .iter()
+                        .map(|(_, pending)| (pending.wire_name.clone(), pending.args.clone()))
+                        .collect();
+                    let batch_started = Instant::now();
+                    let responses = host.call_batch(calls);
+                    let batch_duration_ms = elapsed_ms(batch_started);
+                    let mut results = Vec::with_capacity(entries.len());
+                    let mut cancelled_mid = false;
+                    for ((call_id, pending_call), response) in
+                        entries.into_iter().zip(responses.into_iter())
+                    {
+                        match response {
+                            Ok(value) => {
+                                accum.tool_calls.push(trace(
+                                    pending_call.seq,
+                                    &pending_call.wire_name,
+                                    &pending_call.args,
+                                    Some(&value),
+                                    CallStatus::Ok,
+                                    None,
+                                    batch_duration_ms,
+                                ));
+                                results.push((
+                                    call_id,
+                                    ExtFunctionResult::Return(json_to_monty(&value)),
+                                ));
+                            }
+                            Err(HostCallError::Cancelled) => {
+                                accum.tool_calls.push(trace(
+                                    pending_call.seq,
+                                    &pending_call.wire_name,
+                                    &pending_call.args,
+                                    None,
+                                    CallStatus::Cancelled,
+                                    Some("cancelled".to_string()),
+                                    batch_duration_ms,
+                                ));
+                                results.push((
+                                    call_id,
+                                    ExtFunctionResult::Error(MontyException::new(
+                                        ExcType::KeyboardInterrupt,
+                                        Some("tool call cancelled".to_string()),
+                                    )),
+                                ));
+                                cancelled_mid = true;
+                            }
+                            Err(error) => {
+                                let message = self.error_message(&error);
+                                accum.tool_calls.push(trace(
+                                    pending_call.seq,
+                                    &pending_call.wire_name,
+                                    &pending_call.args,
+                                    None,
+                                    CallStatus::Error,
+                                    Some(message),
+                                    batch_duration_ms,
+                                ));
+                                results.push((
+                                    call_id,
+                                    ExtFunctionResult::Error(self.host_exception(&error)),
+                                ));
+                            }
+                        }
+                    }
+                    if cancelled_mid {
+                        let _ = futures.abort(
+                            MontyException::new(
+                                ExcType::KeyboardInterrupt,
+                                Some("tool call cancelled".to_string()),
+                            ),
+                            PrintWriter::Disabled,
+                        );
+                        return accum.finish(None, Some(CodeError::cancelled()), started);
+                    }
+                    match futures.resume(
+                        results,
+                        PrintWriter::collect_string(&mut accum.output),
+                    ) {
+                        Ok(next) => progress = next,
+                        Err(error) => {
+                            return failure_from_exception(
+                                error,
+                                accum,
+                                started,
+                                CodeErrorKind::Script,
+                            );
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-impl MontyRuntime {
-    fn run_function_call(
-        &self,
-        call: FunctionCall,
-        host: &mut dyn HostCallBridge,
-        seq: u32,
-        output: &mut String,
-        tool_calls: &mut Vec<ToolCallTrace>,
-    ) -> Result<RunProgress, CallAbort> {
-        let function_name = call.function_name.clone();
-        let tool = self.tool_for_python_name(&function_name);
-        let parameter_names: &[String] = tool
-            .map(|tool| tool.parameters.as_slice())
-            .unwrap_or_default();
-        let args = call_args_to_json(&call.args, parameter_names);
-        let wire_name = tool
-            .map(|tool| tool.wire_name.clone())
-            .unwrap_or_else(|| function_name.clone());
-
-        let call_started = Instant::now();
-        let response = host.call(&wire_name, args.clone());
-        let duration_ms = elapsed_ms(call_started);
-
-        match response {
-            Ok(value) => {
-                tool_calls.push(trace(
-                    seq,
-                    &wire_name,
-                    &args,
-                    Some(&value),
-                    CallStatus::Ok,
-                    None,
-                    duration_ms,
-                ));
-                call.resume(json_to_monty(&value), PrintWriter::collect_string(output))
-                    .map_err(CallAbort::Exception)
-            }
-            Err(HostCallError::Cancelled) => {
-                let _ = call.abort(
-                    MontyException::new(
-                        ExcType::KeyboardInterrupt,
-                        Some("tool call cancelled".to_string()),
-                    ),
-                    PrintWriter::Disabled,
-                );
-                Err(CallAbort::Cancelled)
-            }
-            Err(error) => {
-                tool_calls.push(trace(
-                    seq,
-                    &wire_name,
-                    &args,
-                    None,
-                    CallStatus::Error,
-                    Some(error.to_string()),
-                    duration_ms,
-                ));
-                call.resume(
-                    ExtFunctionResult::Error(host_error_to_exception(&error)),
-                    PrintWriter::collect_string(output),
-                )
-                .map_err(CallAbort::Exception)
-            }
-        }
-    }
-}
-
-enum CallAbort {
-    Cancelled,
-    Exception(MontyException),
-}
-
-fn trace(
+pub(super) fn trace(
     seq: u32,
     name: &str,
     args: &Value,
@@ -399,19 +1005,16 @@ fn trace(
     }
 }
 
-fn json_bytes(value: &Value) -> usize {
+pub(super) fn json_bytes(value: &Value) -> usize {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .unwrap_or(0)
 }
 
-fn failure(
-    error: MontyException,
-    output: String,
-    tool_calls: Vec<ToolCallTrace>,
-    started: Instant,
+pub(super) fn code_error_from_exception(
+    error: &MontyException,
     fallback: CodeErrorKind,
-) -> CodeResult {
+) -> CodeError {
     let kind = match error.exc_type() {
         ExcType::TimeoutError => CodeErrorKind::Timeout,
         ExcType::MemoryError | ExcType::RecursionError => CodeErrorKind::Limit,
@@ -422,16 +1025,20 @@ fn failure(
     if let Some(frame) = error.traceback().first() {
         code_error = code_error.at_line(frame.start.line);
     }
-    CodeResult {
-        output,
-        tool_calls,
-        error: Some(code_error),
-        duration_ms: elapsed_ms(started),
-        ..CodeResult::default()
-    }
+    code_error
 }
 
-fn host_error_to_exception(error: &HostCallError) -> MontyException {
+pub(super) fn failure_from_exception(
+    error: MontyException,
+    accum: RunAccum,
+    started: Instant,
+    fallback: CodeErrorKind,
+) -> CodeResult {
+    let code_error = code_error_from_exception(&error, fallback);
+    accum.finish(None, Some(code_error), started)
+}
+
+pub(super) fn host_error_to_exception(error: &HostCallError) -> MontyException {
     let message = error.to_string();
     let exc_type = match error {
         HostCallError::Cancelled => ExcType::KeyboardInterrupt,
@@ -442,7 +1049,7 @@ fn host_error_to_exception(error: &HostCallError) -> MontyException {
     MontyException::new(exc_type, Some(message))
 }
 
-fn call_args_to_json(args: &CallArgs, parameter_names: &[String]) -> Value {
+pub(super) fn call_args_to_json(args: &CallArgs, parameter_names: &[String]) -> Value {
     let mut map = serde_json::Map::new();
     for (index, value) in args.args().enumerate() {
         let name = parameter_names
@@ -461,7 +1068,7 @@ fn call_args_to_json(args: &CallArgs, parameter_names: &[String]) -> Value {
     Value::Object(map)
 }
 
-fn json_to_monty(value: &Value) -> MontyObject {
+pub(super) fn json_to_monty(value: &Value) -> MontyObject {
     match value {
         Value::Null => MontyObject::none(),
         Value::Bool(value) => MontyObject::bool(*value),
@@ -483,7 +1090,7 @@ fn json_to_monty(value: &Value) -> MontyObject {
     }
 }
 
-fn monty_to_json(value: ObjectRef<'_>) -> Value {
+pub(super) fn monty_to_json(value: ObjectRef<'_>) -> Value {
     if value.type_name() == "NoneType" {
         return Value::Null;
     }
@@ -544,7 +1151,10 @@ mod tests {
             "read_file",
             ["target_file".to_string()],
         )])
-        .with_help("HELP: read_file(target_file)", json!([{"name": "read_file"}]));
+        .with_help(
+            "# codemode catalog v2 (digest: d)\nread_file(target_file: str) - Read a file.\n",
+            json!([{"name": "read_file"}]),
+        );
         let mut bridge = RecordingBridge::default();
         let result = run_request(
             &mut runtime,
@@ -555,7 +1165,10 @@ mod tests {
         assert!(result.error.is_none(), "{result:?}");
         assert_eq!(
             result.value,
-            Some(json!(["HELP: read_file(target_file)", "read_file"]))
+            Some(json!([
+                "# codemode catalog v2 (digest: d)\nread_file(target_file: str) - Read a file.\n",
+                "read_file"
+            ]))
         );
         assert!(result.tool_calls.is_empty(), "help is not a tool call");
     }
@@ -583,6 +1196,136 @@ mod tests {
     }
 
     #[test]
+    fn text_image_and_exit_helpers_work() {
+        let mut runtime = MontyRuntime::new(vec![]).with_help("help", json!([]));
+        let mut bridge = RecordingBridge::default();
+        let text_result = run_request(
+            &mut runtime,
+            &request("text('hello')\nreturn 7"),
+            &mut bridge,
+        );
+        assert!(text_result.error.is_none(), "{text_result:?}");
+        assert_eq!(text_result.value, Some(json!(7)));
+        assert!(text_result.output.contains("hello"));
+
+        let uri = "data:image/png;base64,AAAA";
+        let image_result = run_request(
+            &mut runtime,
+            &request(&format!("image('{uri}')\nreturn 1")),
+            &mut bridge,
+        );
+        assert!(image_result.error.is_none(), "{image_result:?}");
+        assert_eq!(image_result.images, vec![uri.to_string()]);
+
+        let exit_result = run_request(
+            &mut runtime,
+            &request("exit({'done': True})"),
+            &mut bridge,
+        );
+        assert!(exit_result.error.is_none(), "{exit_result:?}");
+        assert_eq!(exit_result.value, Some(json!({"done": true})));
+    }
+
+    #[test]
+    fn search_and_help_topics_filter_tools() {
+        let mut runtime = MontyRuntime::new(vec![MontyTool {
+            wire_name: "read_file".to_string(),
+            python_name: "read_file".to_string(),
+            parameters: vec!["target_file".to_string()],
+            description: "Read a file from the workspace.".to_string(),
+            read_only: true,
+        }])
+        .with_help(
+            "# codemode catalog v2 (digest: d)\nread_file(target_file: str) - Read a file from the workspace.\n",
+            json!([]),
+        );
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("return [len(search('read')), len(search('nope')), help('read')]"),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(
+            result.value,
+            Some(json!([
+                1,
+                0,
+                "# codemode catalog v2 (digest: d)\nread_file(target_file: str) - Read a file from the workspace.\n"
+            ]))
+        );
+    }
+
+    #[test]
+    fn store_and_load_use_the_host_store() {
+        let mut runtime = MontyRuntime::new(vec![]).with_help("help", json!([]));
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("store('k', {'n': 2})\nreturn load('k')"),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.value, Some(json!({"n": 2})));
+        assert_eq!(bridge.store_get("k"), Some(json!({"n": 2})));
+    }
+
+    #[test]
+    fn unknown_name_suggests_tools_and_direct_only_hints() {
+        let mut runtime = MontyRuntime::new(vec![MontyTool::new(
+            "read_file",
+            "read_file",
+            ["target_file".to_string()],
+        )])
+        .with_help("help", json!([]))
+        .with_direct_only(["run_terminal_cmd".to_string()]);
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("return readfile(target_file='x')"),
+            &mut bridge,
+        );
+        let error = result.error.expect("error");
+        assert!(error.message.contains("read_file"), "{error:?}");
+
+        let direct = run_request(
+            &mut runtime,
+            &request("return run_terminal_cmd(command='ls')"),
+            &mut bridge,
+        );
+        let error = direct.error.expect("error");
+        assert!(error.message.contains("direct tool"), "{error:?}");
+    }
+
+    #[test]
+    fn async_scripts_batch_pending_calls() {
+        let mut runtime = MontyRuntime::new(vec![MontyTool::new(
+            "read_file",
+            "read_file",
+            ["target_file".to_string()],
+        )])
+        .with_help("help", json!([]));
+        let mut bridge = RecordingBridge::new(vec![
+            Ok(json!({"text": "a"})),
+            Ok(json!({"text": "b"})),
+        ]);
+        let result = run_request(
+            &mut runtime,
+            &request(
+                "import asyncio\nreturn await asyncio.gather(read_file(target_file='a'), read_file(target_file='b'))",
+            ),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(
+            result.value,
+            Some(json!([{"text": "a"}, {"text": "b"}]))
+        );
+        assert_eq!(result.tool_calls.len(), 2);
+        assert_eq!(bridge.calls().len(), 2);
+    }
+
+    #[test]
     fn json_bridge_preserves_container_types() {
         assert_eq!(
             json_to_monty(&json!({"a": 1, "b": [true, null]})).type_name(),
@@ -592,6 +1335,14 @@ mod tests {
         assert_eq!(json_to_monty(&json!(null)).type_name(), "NoneType");
         assert_eq!(json_to_monty(&json!(1.5)).type_name(), "float");
         assert_eq!(json_to_monty(&json!("x")).type_name(), "str");
+    }
+
+    #[test]
+    fn async_detection_ignores_strings_and_comments() {
+        assert!(!looks_async("return read_file(target_file='await')"));
+        assert!(!looks_async("# await\nreturn read_file(target_file='x')"));
+        assert!(looks_async("import asyncio\nreturn await asyncio.gather(read_file(target_file='a'))"));
+        assert!(looks_async("value = await read_file(target_file='a')"));
     }
 
     #[test]

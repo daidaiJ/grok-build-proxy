@@ -46,8 +46,9 @@ pub use app_builder::AppBuilderDeployerConfig;
 pub use ask_user_question::AskUserQuestionTool;
 pub use bash::BashTool;
 pub use codemode::{
-    CODEMODE_TOOL_NAME, CodeModeEnvelope, CodeModeHostHandle, CodeModeRunAck, CodeModeRunRequest,
-    CodeModeTool,
+    CODEMODE_TOOL_NAME, CodeModeAction, CodeModeConfigLimits, CodeModeEnvelope,
+    CodeModeHostHandle, CodeModeRunAck, CodeModeRunRequest, CodeModeTool, CodemodeExposure,
+    CodemodeExposureRule, CodemodeRuntimeConfig, is_scriptable_tool,
 };
 pub use deploy_app::DEPLOY_APP_TOOL_NAME;
 pub use enter_plan_mode::EnterPlanModeTool;

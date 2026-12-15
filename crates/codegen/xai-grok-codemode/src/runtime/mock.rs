@@ -1,6 +1,6 @@
 //! Scripted runtime and host bridge used by unit and integration tests.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use serde_json::Value;
@@ -347,6 +347,7 @@ pub struct RecordingBridge {
     calls: Vec<RecordedCall>,
     emitted: Vec<String>,
     cancelled: bool,
+    store: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -378,6 +379,10 @@ impl RecordingBridge {
     pub fn emitted(&self) -> &[String] {
         &self.emitted
     }
+
+    pub fn store_get(&self, key: &str) -> Option<Value> {
+        self.store.get(key).cloned()
+    }
 }
 
 impl HostCallBridge for RecordingBridge {
@@ -396,6 +401,15 @@ impl HostCallBridge for RecordingBridge {
 
     fn emit(&mut self, text: &str) {
         self.emitted.push(text.to_string());
+    }
+
+    fn store_get(&mut self, key: &str) -> Option<Value> {
+        self.store.get(key).cloned()
+    }
+
+    fn store_set(&mut self, key: &str, value: Value) -> Result<(), HostCallError> {
+        self.store.insert(key.to_string(), value);
+        Ok(())
     }
 
     fn cancelled(&self) -> bool {

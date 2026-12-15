@@ -7,7 +7,7 @@ use crate::names::{is_python_identifier, is_python_keyword};
 use crate::result::truncate_utf8;
 
 /// Bump when the rendered bytes change, so cached prompts invalidate.
-pub const RENDERER_VERSION: &str = "v1";
+pub const RENDERER_VERSION: &str = "v2";
 
 const MAX_STUB_BYTES: usize = 32 * 1024;
 const MAX_DESCRIPTION_CHARS: usize = 160;
@@ -63,6 +63,69 @@ pub fn render_help(catalog: &Catalog) -> String {
         }
     }
     cap_to_budget(out)
+}
+
+/// Render the stable, budgeted catalog snippet appended to the `codemode`
+/// tool description. Pinned tools come first, then the remaining catalog in
+/// wire-name order. The output depends only on the catalog, pinned list, and
+/// budget, so it stays byte-identical across turns for prefix caching.
+pub fn render_catalog_prompt(
+    catalog: &Catalog,
+    pinned: &[String],
+    max_bytes: usize,
+) -> String {
+    let mut out = header(catalog);
+    if catalog.is_empty() {
+        out.push_str("# no tools available\n");
+        return truncate_utf8(&out, max_bytes).0;
+    }
+
+    let mut lines: Vec<String> = Vec::with_capacity(catalog.len() + 1);
+    for tool in catalog.tools() {
+        if pinned.iter().any(|name| name == &tool.wire_name) {
+            lines.push(signature_line(tool));
+        }
+    }
+    for tool in catalog.tools() {
+        if !pinned.iter().any(|name| name == &tool.wire_name) {
+            lines.push(signature_line(tool));
+        }
+    }
+
+    // Leave room for the omission footer so a truncated catalog still tells
+    // the model how to discover the rest.
+    let reserve = 96usize.min(max_bytes / 4);
+    let mut included = 0usize;
+    for line in &lines {
+        if out.len() + line.len() + 1 + reserve > max_bytes {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+        included += 1;
+    }
+    let omitted = lines.len() - included;
+    if omitted > 0 {
+        let footer = format!(
+            "# ... {omitted} more tools; call search(\"keyword\") or help(topic) for details\n"
+        );
+        if out.len() + footer.len() <= max_bytes {
+            out.push_str(&footer);
+        } else {
+            return truncate_utf8(&out, max_bytes).0;
+        }
+    }
+    out
+}
+
+fn signature_line(tool: &CatalogTool) -> String {
+    let signature = format!("{}({}) -> Any", tool.python_name, render_params(tool));
+    let description = short_description(&tool.description);
+    if description.is_empty() {
+        signature
+    } else {
+        format!("{signature}  # {description}")
+    }
 }
 
 /// Render the `ALL_TOOLS` list literal. The mapping keeps the wire name and
@@ -356,7 +419,7 @@ mod tests {
     #[test]
     fn help_is_one_line_per_tool() {
         let help = render_help(&catalog(vec![read_file(), grep()]));
-        assert!(help.contains("# codemode catalog v1 (digest: "));
+        assert!(help.contains("# codemode catalog v2 (digest: "));
         assert!(help.contains("grep(pattern: str, glob: str | None = None, path: str | None = None) - Search file contents."));
         assert!(help.contains("read_file(target_file: str, limit: int | None = None, offset: int | None = None) - Read a file from the workspace."));
     }
@@ -376,6 +439,20 @@ mod tests {
         assert!(render_python_stubs(&catalog).contains("# no tools available"));
         assert!(render_help(&catalog).contains("(no tools available)"));
         assert_eq!(render_python_all_tools(&catalog), "ALL_TOOLS = [\n]\n");
+    }
+
+    #[test]
+    fn catalog_prompt_puts_pinned_tools_first_and_stays_budgeted() {
+        let catalog = catalog(vec![read_file(), grep()]);
+        let prompt = render_catalog_prompt(&catalog, &["read_file".to_string()], 4096);
+        assert!(prompt.starts_with("# codemode catalog v2 (digest: "));
+        let read_at = prompt.find("read_file(").expect("read_file line");
+        let grep_at = prompt.find("grep(").expect("grep line");
+        assert!(read_at < grep_at, "{prompt}");
+        assert!(prompt.contains("read_file(target_file: str"), "{prompt}");
+
+        let tiny = render_catalog_prompt(&catalog, &["read_file".to_string()], 120);
+        assert!(tiny.len() <= 120);
     }
 
     #[test]
