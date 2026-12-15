@@ -1,7 +1,8 @@
 # dsh 上下文工程移植 — 设计原型（缓存友好的系统提示/工具/reasoning 通道）
 
 > **状态：P1 in-history + append 模式裁剪已落地（PATCHES 五十九期，随 v1.0.69 发版，
-> 2026-10-24）；tool addition-only 与 reasoning 回传未开工。** 所属专题
+> 2026-10-24）；tool addition-only 与 reasoning 回传未开工。** 上游 v0.2.3→v0.3.0-rc.2
+> 新设计见 [upstream-2026-12.md](upstream-2026-12.md)。所属专题
 > `docs-local/dsh-port/`（本目录仅本文入库，原"README"未随库；本文只做设计）。
 > dsh 基线 `v0.2.1-rc.2`；评估时 fork 基线 `e7edf08`。行级锚点标注"待补"者为
 > 未精读，落地前先精读补齐。

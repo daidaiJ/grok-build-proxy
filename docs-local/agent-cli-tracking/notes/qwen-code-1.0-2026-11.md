@@ -5,6 +5,7 @@
 > 与 `v0.26.1`–`v0.27.3`；文档在 `docs/users/features/`。
 > 范围：插件 / 体验 / token 经济性三块；不重复 `notes/qwen-code.md`（09-14 基线）与
 > `ADOPTION.md` 已评估项。对 fork 的每一条都给了源码现状锚点。
+> 后续上游更新（v0.29.x→v0.30.1，2026-12-15）：[qwen-code-2026-12.md](qwen-code-2026-12.md)。
 > 多端补记（2026-12-15）：Web Shell / 移动端进入下一步目标后，本文 §3 中“无对应载体”的
 > Web 项改挂多端阶段重评；多端状态机参考见
 > [`hapi-multi-device-addendum.md`](../../agent-bot-design-survey-2026-12/hapi-multi-device-addendum.md)。

@@ -51,3 +51,5 @@ TUI 层移植候选已另立专题并复核定稿：
 多端补记（2026-12-15）：opencode 的 client/server + SSE 订阅、会话独立于客户端进程存活，
 在 HAPI Web Shell/移动端目标下改作 HAPI 层架构参照（不迁入 fork TUI）；逐项对照见
 [`opencode-port/README.md` §5](../../opencode-port/README.md)。
+
+2026-12 上游更新（v2.4.3→v2.5.1）：[`opencode-port/upstream-2026-12.md`](../../opencode-port/upstream-2026-12.md)。

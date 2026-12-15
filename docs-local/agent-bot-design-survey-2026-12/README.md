@@ -678,9 +678,9 @@ consolidation / dream）、`xai-message-delivery-core`、`xai-interjection-core`
 
 **同仓相关项目设计文档（2026-12-15 已补多端/Web Shell 对照）**
 
-- qwen-code 1.0 增补：[`agent-cli-tracking/notes/qwen-code-1.0-2026-11.md`](../agent-cli-tracking/notes/qwen-code-1.0-2026-11.md)
-- DeepSeek Harness 上下文工程：[`dsh-port/context-engineering-design.md`](../dsh-port/context-engineering-design.md)
-- opencode v2 TUI：[`opencode-port/README.md`](../opencode-port/README.md)
+- qwen-code 1.0 增补：[`agent-cli-tracking/notes/qwen-code-1.0-2026-11.md`](../agent-cli-tracking/notes/qwen-code-1.0-2026-11.md)；上游 2026-12 更新：[`qwen-code-2026-12.md`](../agent-cli-tracking/notes/qwen-code-2026-12.md)
+- DeepSeek Harness 上下文工程：[`dsh-port/context-engineering-design.md`](../dsh-port/context-engineering-design.md)；上游 2026-12 更新：[`dsh-port/upstream-2026-12.md`](../dsh-port/upstream-2026-12.md)
+- opencode v2 TUI：[`opencode-port/README.md`](../opencode-port/README.md)；上游 2026-12 更新：[`opencode-port/upstream-2026-12.md`](../opencode-port/upstream-2026-12.md)
 - 多端设计对照：[`hapi-multi-device-addendum.md`](hapi-multi-device-addendum.md)
 
 
