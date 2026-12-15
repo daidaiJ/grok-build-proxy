@@ -632,5 +632,9 @@ ${%- endif %}
   修复；`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission
   走 hook ask，plan 门用合成目录）。1.98 `49073271508` 与默认 build
   `49073255286` 双绿。
-- **待办**：toolchain 拍板；M4 其余提示段与观测（`[codemode] enabled` 已随 v1.0.93
-  落地）；活体 opt-in 验收（读文件/MCP、取消）。
+- **2026-12-15 默认构建**：工作区 toolchain 升到 1.98.0；`xai-grok-pager-bin`
+  的 `default` / `default-bazel` / `release-dist` 均启用 `codemode-monty`，
+  release 包不再需要单独 feature artifact；运行时仍由 `[codemode] enabled` /
+  `GROK_CODEMODE=1` 决定。
+- **待办**：M4 其余提示段与观测（`[codemode] enabled` 已随 v1.0.93 落地）；
+  活体 opt-in 验收（读文件/MCP、取消）；成本账本补 codemode 次数/嵌套调用计数。

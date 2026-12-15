@@ -99,12 +99,14 @@ default = [
     "stock",
     "jemalloc",
     "sandbox-enforce",
+    "codemode-monty",
     ]
 default-bazel = [
     "stock",
     "jemalloc",
     "sandbox-enforce",
     "local-workspace",
+    "codemode-monty",
     ]
 # The defaults of the crates this binary builds on. `default` and `release-dist` turn them on; a
 # `--no-default-features` build that wants them names this feature.
@@ -126,8 +128,9 @@ test-seams = []
 release-dist = [
     "stock",
     "xai-grok-pager/release-dist",
+    "codemode-monty",
     ]
-# LOCAL (Code Mode M3): forwards to the shell's Monty-backed runtime. Needs the
-# 1.98 toolchain, so it stays off every shipped feature set until the toolchain
-# decision; build with `--features codemode-monty` on 1.98 to produce a binary.
+# LOCAL (Code Mode M3): forwards to the shell's Monty-backed runtime. Included
+# in the default/shipped feature sets now that the workspace toolchain is 1.98;
+# sessions still opt in via `[codemode] enabled = true` or `GROK_CODEMODE=1`.
 codemode-monty = ["xai-grok-shell/codemode-monty"]

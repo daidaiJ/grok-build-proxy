@@ -63,7 +63,7 @@ runs:
       with:
         # Keep in sync with rust-toolchain.toml. Pinning here avoids installing
         # latest stable only for rustup to fetch the pinned toolchain again.
-        toolchain: "1.94.0"
+        toolchain: "1.98.0"
         targets: ${{ inputs.rust-targets }}
         components: ${{ inputs.rust-components }}
 

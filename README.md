@@ -40,7 +40,7 @@
 | 长回合成本 | 无 | replay diet（默认开，阈值 20 calls/200k prompt）、idle-wait LLM 压缩、冷窗口 deterministic microcompaction（默认开）、阈值空闲压缩（实验） | 默认/配置 |
 | 工具输出压缩 | 无 | headroom 风格压缩 bash/MCP 结果，`exit_code`/`stderr` 无损；原文存 `<<ccr:HASH>>`，`expand_output` 取回 | 配置（默认关） |
 | 定时任务 | interval 型 scheduler | `/loop` 支持 `19:00`/`weekdays 19:00`，TUI 预览；scheduler 工具直挂；host 常驻计划（TUI 关闭也跑）设计已定稿 | 默认/设计 |
-| Code Mode | 无 | `codemode` 脚本工具：只读内建 + MCP 目录、`help()`/`ALL_TOOLS`、嵌套 hook/plan/permission 门、30 s/50 calls/32 KiB；需 1.98 + feature 构建；`[codemode] enabled = true` 或 `GROK_CODEMODE=1` | 实验 |
+| Code Mode | 无 | `codemode` 脚本工具：只读内建 + MCP 目录、`help()`/`ALL_TOOLS`、嵌套 hook/plan/permission 门、30 s/50 calls/32 KiB；默认构建自带 feature；`[codemode] enabled = true` 或 `GROK_CODEMODE=1` 开启 | 实验 |
 | LSP | `lsp` 工具默认关 | 默认开；8 个只读 op + `lsp_rename`；5 语言 builtin 检测；`/lsp` 面板；懒启动；诊断被动回喂 | 默认 |
 | TUI | 英文、6 套主题 | 中文 i18n（1400+ 条）、20 套主题、rewind 分支树、`/style`、欢迎屏、等待文案、通知、队列 Send now、状态行 | 默认/配置 |
 | Workflow/子 agent | 基础编排 | workflow 可见输出原位编辑/隐藏、子 agent 工具面白名单、跨供应商模型组、headless 拒绝续跑 | 配置/命令 |
@@ -226,7 +226,7 @@ v1.0.92 起源码包含 Code Mode M3：模型可以用一条脚本串联多个�
 - **运行时**：Monty 在专用 OS 线程执行，HostCall 经 channel 回会话；30 秒 deadline、最多 50 次嵌套调用、输出 32 KiB 截断；取消不悬挂。
 - **嵌套门**：与直接调用共用 PreToolUse（config/client hooks 的 deny/ask/rewrite）、plan-mode、permission、PostToolUse/PostToolUseFailure；拒绝/工具错误映射为脚本可见异常，不写会话历史、不产普通 ACP tool row。
 - **目录排除**：codemode/workflow/task/search_tool/use_tool/plan/scheduler/update_goal/feedback/monitor/media 不在脚本目录内。
-- **开启条件**：顶层会话 + `[codemode] enabled = true`（或 `GROK_CODEMODE=1`；配置优先），且二进制编译了 feature `codemode-monty`。Monty 1.7 要求 Rust 1.98，主线默认 1.94，标准 release 包**不含**该 feature。
+- **开启条件**：顶层会话 + `[codemode] enabled = true`（或 `GROK_CODEMODE=1`；配置优先）。默认构建已包含 feature `codemode-monty`（工作区工具链 1.98，Monty 1.7）；运行时默认仍关闭。
 
 ```toml
 # ~/.grok/config.toml
@@ -235,14 +235,13 @@ enabled = true     # 优先于 GROK_CODEMODE
 ```
 
 ```bash
-# 需要用 1.98 工具链单独构建；产物仍可命名 grok2
-RUSTUP_TOOLCHAIN=1.98 cargo build --locked --release \
-  -p xai-grok-pager-bin --features codemode-monty
+# 默认构建已带 codemode-monty；产物仍可命名 grok2
+cargo build --locked --release -p xai-grok-pager-bin
 
 GROK_CODEMODE=1 ./target/release/xai-grok-pager
 ```
 
-CI 的 `codemode-monty-spike` 工作流会跑测试并上传 Windows feature 二进制 artifact。脚本使用中遇到工具描述/schema/错误文案不顺手，按 [`codemode-friction`](.grok/skills/codemode-friction/SKILL.md) 记录到它的 friction log，攒够后统一修。
+`codemode-monty-spike` 工作流保留作构建体积/耗时测量与手动回归，不再是获取 feature 二进制的唯一途径。脚本使用中遇到工具描述/schema/错误文案不顺手，按 [`codemode-friction`](.grok/skills/codemode-friction/SKILL.md) 记录到它的 friction log，攒够后统一修。
 
 ## LSP
 
@@ -323,7 +322,7 @@ CI 的 `codemode-monty-spike` 工作流会跑测试并上传 Windows feature 二
 | idle-wait / 冷窗口压缩 | 无 | 开 | 关闭：`[compaction] idle_wait_compact = false`、`idle_microcompact = false` |
 | 客户端循环检测终止 | 无 | 开 | 只记录：`[features] loop_detect_abort = false` |
 | 工具输出压缩 | 无 | 关 | 开启：`[tool_output_compression] enabled = true` |
-| Code Mode | 无 | 关 | 开启：标准包不含；需 1.98 + `codemode-monty` + `[codemode] enabled = true`（或 `GROK_CODEMODE=1`） |
+| Code Mode | 无 | 关 | 开启：默认构建已含 `codemode-monty`；设 `[codemode] enabled = true`（或 `GROK_CODEMODE=1`） |
 
 命名差异：`/login` 更名 `/grok`（Grok 账号登录），不留旧名。
 
@@ -395,16 +394,12 @@ CI 的 `codemode-monty-spike` 工作流会跑测试并上传 Windows feature 二
 
 要求：
 
-- **Rust**：工具链由 [`rust-toolchain.toml`](rust-toolchain.toml) 固定（1.94）；`rustup` 首次构建自动安装。
+- **Rust**：工具链由 [`rust-toolchain.toml`](rust-toolchain.toml) 固定（1.98）；`rustup` 首次构建自动安装。
 - **[DotSlash](https://dotslash-cli.com)**：让 [`bin/`](bin/) 下的 hermetic 工具（主要是 `bin/protoc`）自动下载运行；构建前装好并确保 `dotslash` 在 `PATH`。也可自备 `protoc`（Windows 本机无 DotSlash 时，把真实 protoc 放进 `PATH`）。
 
 ```bash
-cargo build -p xai-grok-pager-bin --release   # 产物 target/release/xai-grok-pager（发行时改名 grok2）
+cargo build -p xai-grok-pager-bin --release   # 产物 target/release/xai-grok-pager（发行时改名 grok2；含 Code Mode feature）
 cargo run -p xai-grok-pager-bin               # 直接跑 TUI
-
-# Code Mode（实验）：需要 Rust 1.98
-RUSTUP_TOOLCHAIN=1.98 cargo build --locked --release \
-  -p xai-grok-pager-bin --features codemode-monty
 ```
 
 ### 验证

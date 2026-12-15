@@ -20,7 +20,8 @@ test-support = [
 ]
 test-util = []
 # Code Mode session service + Monty runtime. Needs Rust 1.98 (Monty's MSRV),
-# so it stays off the default 1.94 build; the manual codemode CI job owns it.
+# which the workspace now pins; pager-bin default features enable it, while
+# sessions still opt in via `[codemode] enabled` / `GROK_CODEMODE`.
 codemode-monty = ["dep:xai-grok-codemode", "xai-grok-codemode/codemode-monty"]
 # Local Computer Hub workspace_server (own/attach + crash-restart). Requires
 local-workspace = []
