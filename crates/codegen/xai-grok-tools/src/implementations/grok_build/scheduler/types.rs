@@ -425,8 +425,15 @@ impl ScheduledTask {
 
     /// Next fire time, computed from `last_fired_at` (or `created_at` if never fired).
     pub fn next_fire_at(&self) -> DateTime<Utc> {
+        self.next_fire_at_at(Utc::now())
+    }
+
+    /// Next fire time evaluated against a single captured clock reading. Due checks must use this
+    /// instead of calling `next_fire_at()` after capturing `now`: an immediate fire is "due now",
+    /// so recomputing it later would always land just after `now` and never compare as due.
+    pub fn next_fire_at_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
         if self.fire_immediately_pending {
-            return Utc::now();
+            return now;
         }
         let anchor = self.last_fired_at.unwrap_or(self.created_at);
         match self.effective_schedule() {
@@ -446,9 +453,14 @@ impl ScheduledTask {
     /// purely on `next_fire_at` would let a task whose interval stretches past `expires_at` outlive the TTL (an 8-day
     /// interval must still expire at day 7, not when its first fire comes due).
     pub fn next_wake_at(&self) -> DateTime<Utc> {
+        self.next_wake_at_at(Utc::now())
+    }
+
+    /// Clock-consistent variant of `next_wake_at` for scheduling and due checks.
+    pub fn next_wake_at_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
         match self.expires_at {
-            Some(expires_at) => self.next_fire_at().min(expires_at),
-            None => self.next_fire_at(),
+            Some(expires_at) => self.next_fire_at_at(now).min(expires_at),
+            None => self.next_fire_at_at(now),
         }
     }
 
@@ -462,7 +474,7 @@ impl ScheduledTask {
         if self.is_expired(now) || (!self.recurring && self.last_fired_at.is_some()) {
             return None;
         }
-        Some(self.next_fire_at())
+        Some(self.next_fire_at_at(now))
     }
 }
 
@@ -661,6 +673,9 @@ mod tests {
         let before = Utc::now();
         assert!(task.next_fire_at() >= before);
         assert!(task.pending_fire_at(Utc::now()).is_some());
+        assert_eq!(task.next_fire_at_at(before), before);
+        assert_eq!(task.next_wake_at_at(before), before);
+        assert_eq!(task.pending_fire_at(before), Some(before));
 
         task.fire_immediately_pending = false;
         task.last_fired_at = Some(Utc::now());

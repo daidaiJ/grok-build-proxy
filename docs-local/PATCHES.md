@@ -241,6 +241,22 @@ extra_headers = { "x-opencode-session" = "${session_id}" }
 - 未做：Tier B `execution.gate` 执行与权限面（设计已定稿），Tier A gate 的
   Monitor 级命令审批（当前复用 `scheduler_create` 审批）。
 
+## 定时任务 immediate fire 修复（2026-12-15）
+
+- `scheduler/types.rs`：新增 `next_fire_at_at(now)` / `next_wake_at_at(now)`，
+  `fire_immediately_pending` 在同一 `now` 下返回 `now`；`pending_fire_at(now)`
+  改用该版本。此前 actor 先抓 `now`、再调 `next_wake_at()`，立即任务每次重新取
+  `Utc::now()` 导致 `<= now` 恒假，任务一直停在 pending、`nextFireAt` 随查询时间
+  漂移且不触发。
+- `scheduler/actor.rs`：`await_subagent_wiring_for_due_tasks`、`compute_next_fire_delay`、
+  `fire_next_task`、`announce_existing_tasks` 统一用捕获的 `now` 判定到期；
+  新增 `fire_immediately_task_fires_without_waiting_for_schedule` 回归测试。
+- `scheduler/list.rs`：`scheduler_list` 标为只读（`is_read_only: true`、Read scope）。
+- `scheduler/gate.rs`：gate 上限按设计改为按字符计（2048 字符），补多字节测试。
+- 未并提：Tier B S1–S4（job schema/签名/CLI、SQLite 台账/Windows timer/exec、
+  delivery/session lease、`/schedule` 页面）与 Tier A gate 的 Monitor 级命令审批，
+  均为独立功能面，需单独实现与 CI 验证。
+
 ## 发布
 
 - `.github/workflows/release.yml`：推 `v*` tag 触发，构建 `xai-grok-pager`（grok CLI）

@@ -252,13 +252,14 @@ impl SchedulerActor {
         loop {
             let (needs_wiring, wired) = {
                 let res = self.resources.lock().await;
-                let soon = Utc::now() + chrono::Duration::seconds(2);
+                let now = Utc::now();
+                let soon = now + chrono::Duration::seconds(2);
                 // Every fire is a subagent now, so a due one-shot needs the wiring just as much as
                 // a recurring task; leaving it out let it fire, skip, and sleep another interval on
                 // its stale `last_fired_at`.
                 let needs_wiring = res
                     .get::<State<SchedulerState>>()
-                    .is_some_and(|s| s.tasks.iter().any(|t| t.next_wake_at() <= soon));
+                    .is_some_and(|s| s.tasks.iter().any(|t| t.next_wake_at_at(now) <= soon));
                 let wired = res.get::<SubagentEventSender>().is_some()
                     && res.get::<SessionIdResource>().is_some();
                 (needs_wiring, wired)
@@ -276,15 +277,15 @@ impl SchedulerActor {
     async fn compute_next_fire_delay(&self) -> Duration {
         let res = self.resources.lock().await;
         let scheduler_state = res.get::<State<SchedulerState>>();
+        let now = Utc::now();
         scheduler_state
             .map(|s| {
                 s.tasks
                     .iter()
                     .filter(|task| !self.blocked_expiries.contains(&task.id))
-                    .map(ScheduledTask::next_wake_at)
+                    .map(|task| task.next_wake_at_at(now))
                     .min()
                     .map(|next| {
-                        let now = Utc::now();
                         if next <= now {
                             Duration::ZERO
                         } else {
@@ -302,7 +303,7 @@ impl SchedulerActor {
         let mut res = self.resources.lock().await;
         let state = res.get_or_default::<State<SchedulerState>>();
         let idx = state.tasks.iter().position(|task| {
-            task.next_wake_at() <= now && !self.blocked_expiries.contains(&task.id)
+            task.next_wake_at_at(now) <= now && !self.blocked_expiries.contains(&task.id)
         });
 
         let Some(idx) = idx else {
@@ -931,7 +932,11 @@ impl SchedulerActor {
             state
                 .tasks
                 .iter()
-                .filter(|task| task.recurring || task.next_fire_at() > now)
+                .filter(|task| {
+                    task.recurring
+                        || task.fire_immediately_pending
+                        || task.next_fire_at_at(now) > now
+                })
                 .map(|task| task_created_payload(task, version))
                 .collect()
         };
@@ -2269,6 +2274,58 @@ mod tests {
             panic!("expected loop-unit-active query");
         };
         req.respond_to.send(active).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fire_immediately_task_fires_without_waiting_for_schedule() {
+        let (handle, cancel, mut notif_rx, mut subagent_rx) = make_test_actor_with_subagents();
+        let mut task = ScheduledTask::new(3600, "immediate check".into(), true, false);
+        task.fire_immediately_pending = true;
+        let task_id = task.id.clone();
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        handle
+            .0
+            .send(SchedulerCommand::Create {
+                task,
+                reply: reply_tx,
+            })
+            .unwrap();
+        reply_rx.await.unwrap().unwrap();
+
+        let request = tokio::time::timeout(
+            Duration::from_secs(2),
+            next_subagent_spawn(&mut subagent_rx),
+        )
+        .await
+        .expect("immediate fire should not wait for the interval");
+        assert!(request.prompt.contains("immediate check"));
+        assert!(request.prompt.contains(&task_id));
+
+        let mut fired_subagent_id = None;
+        for _ in 0..4 {
+            let notif = tokio::time::timeout(Duration::from_secs(2), notif_rx.recv())
+                .await
+                .expect("notification")
+                .expect("channel open");
+            if let ToolNotification::ScheduledTaskFired(f) = notif {
+                fired_subagent_id = f.subagent_id;
+                break;
+            }
+        }
+        assert_eq!(fired_subagent_id.as_deref(), Some(request.id.as_str()));
+
+        let (list_tx, list_rx) = tokio::sync::oneshot::channel();
+        handle
+            .0
+            .send(SchedulerCommand::List { reply: list_tx })
+            .unwrap();
+        let listed = list_rx.await.unwrap();
+        let stored = first_task(&listed.tasks);
+        assert!(!stored.fire_immediately_pending);
+        assert_eq!(stored.last_subagent_id.as_deref(), Some(request.id.as_str()));
+        assert_eq!(stored.iterations_since_fresh, 1);
+
+        cancel.cancel();
     }
 
     #[tokio::test]

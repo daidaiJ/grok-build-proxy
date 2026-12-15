@@ -67,7 +67,7 @@ pub fn gate_command_error(gate: &str) -> Option<String> {
     if gate.trim().is_empty() {
         return Some("must be a non-empty shell command".into());
     }
-    if gate.len() > MAX_GATE_CHARS {
+    if gate.chars().count() > MAX_GATE_CHARS {
         return Some(format!("must be at most {MAX_GATE_CHARS} characters"));
     }
     if gate.contains('\0') {
@@ -379,6 +379,8 @@ mod tests {
         assert!(gate_command_error("   ").is_some());
         assert!(gate_command_error("# only a comment").is_some());
         assert!(gate_command_error(&"x".repeat(MAX_GATE_CHARS + 1)).is_some());
+        assert!(gate_command_error(&"测".repeat(MAX_GATE_CHARS)).is_none());
+        assert!(gate_command_error(&"测".repeat(MAX_GATE_CHARS + 1)).is_some());
         assert!(gate_command_error("echo hi\0").is_some());
         assert!(gate_command_error("./check-pr.sh 15057").is_none());
         assert!(gate_command_error("# probe\necho changed").is_none());
