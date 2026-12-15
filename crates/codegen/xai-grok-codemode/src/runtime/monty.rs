@@ -878,6 +878,10 @@ impl CodeRuntime for MontyRuntime {
                             entries.push((*id, pending_call));
                         }
                     }
+                    // Preserve script evaluation order so traces and host batch
+                    // calls stay deterministic instead of following Monty's
+                    // internal future ids.
+                    entries.sort_by_key(|(_, pending_call)| pending_call.seq);
                     if entries.is_empty() {
                         let message = "async runtime requested an unknown pending call".to_string();
                         let _ = futures.abort(
