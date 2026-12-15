@@ -5660,3 +5660,33 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   `deferred_compaction_uses_shell_tokens_after_across_later_context_updates`。
 - 验收：新进程可用 `[codemode] enabled = true` 启用（配置优先于
   `GROK_CODEMODE`）；后续压缩完成行待重启后的首次自动压缩活体复核。
+
+## v1.0.94 — 2026-12-15（定时任务 immediate fire 修复 + 调度小修）
+
+### 变更
+
+- 本文件上方「定时任务 immediate fire 修复（2026-12-15）」：同一 `now` 判断到期，
+  修掉 `fire_immediately_pending` 永不触发；`scheduler_list` 标只读；gate 上限按字符计。
+- `.github/workflows/codemode-monty-spike.yml`：`GROK_VERSION` 1.0.93 → 1.0.94
+  （`d5d3331e`）；本次未重建 feature artifact，需要 Monty 时重新 dispatch。
+
+### CI / release / 部署
+
+- main build：`49476912466`（`ba8f3a16`）双绿；`49482428919`（`d5d3331e`）双绿。
+- tag `v1.0.94` → `d5d3331e3e18c346ef6ca73623d2afd65a81992f`；release run
+  `49488890087` 双绿（linux 17m28s / windows 17m33s），4 资产。
+- Windows zip 64,445,706 B，sha256
+  `aba9a5be78d735e73928314e3edb5b9033c58875fa9a9e7e3e2b0701af567a30`。
+- 解包 `grok2.exe` sha256
+  `f3c09a4aeab98b6573611c9a125fe1a395f02a0bec641eee9c2931ce4cd4a4da`，
+  `--version` = `grok2 1.0.94 (d5d3331e3e18)`。
+- 本机三处部署标准 release 版同 hash `f3c09a4a…`：`D:\tool\cli\grok2.exe`、
+  `C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`；argv0 分别输出
+  `grok2` / `grok` / `agent 1.0.94 (d5d3331e3e18)`。
+- 运行中的 TUI（PID 14064）仍映射旧二进制 `grok2.exe.running-1.0.93-f9e17f09`，
+  重启后生效 v1.0.94。回滚备份：`grok2.exe.1.0.93-f9e17f09.bak`、
+  `grok.exe.bak-1.0.93-f9e17f09`、`agent.exe.bak-1.0.93-f9e17f09`（旧 hash
+  `f9e17f09…`，标准 v1.0.93）。用户级 `GROK_CODEMODE=1` 仍在；当前部署是标准包，
+  不含 Monty feature。
+- 验收：重启后新建一次带 `fire_immediately` 的测试任务，确认立即触发且
+  `fire_immediately_pending` 清零；同轮复核 `/loop weekdays 19:00`。
