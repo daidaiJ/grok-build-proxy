@@ -5690,3 +5690,35 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   不含 Monty feature。
 - 验收：重启后新建一次带 `fire_immediately` 的测试任务，确认立即触发且
   `fire_immediately_pending` 清零；同轮复核 `/loop weekdays 19:00`。
+
+## 默认构建纳入 Code Mode（2026-12-15）
+
+### 变更
+
+- `rust-toolchain.toml`、`.github/actions/ci-setup/action.yml`：工具链
+  1.94.0 → 1.98.0（Monty 1.7 MSRV）。
+- `crates/codegen/xai-grok-pager-bin/Cargo.toml`：`default`、`default-bazel`、
+  `release-dist` 均加入 `codemode-monty`。普通 `cargo build --locked --release
+  -p xai-grok-pager-bin` 与 release workflow 默认产出即含 Code Mode；运行时仍由
+  `[codemode] enabled = true` 或 `GROK_CODEMODE=1` 决定，默认关闭。
+- README、shell/codemode crate 注释与 `codemode-monty-spike` workflow 说明同步
+  更新；spike workflow 保留作构建测量与手动回归。
+
+### CI / 产物 / 部署
+
+- main build `49496206605`（`097ff083`）Linux/Windows 双绿；release-warm
+  `49496206779` Linux/Windows 双绿，1.98 release 依赖缓存已预热。
+- fork feature artifact run `49494535149` 双绿：`grok2-codemode-windows`
+  sha256 `7270532ddd1575465eb1c89e17da6fa3b3b5454b3a7c3cf11036ec39a4122a5e`，
+  `--version` = `grok2-codemode 1.0.94 (aea86732ae06)`，含
+  `codemode_runtime_unavailable`。
+- 本机三处部署该 feature 二进制同 hash `7270532d…`：`D:\tool\cli\grok2.exe`、
+  `C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`；argv0 输出分别为
+  `grok2/grok/agent 1.0.94 (aea86732ae06)`。回滚标准 v1.0.94 备份：
+  `grok2.exe.1.0.94-f3c09a4a.bak`、`grok.exe.bak-1.0.94-f3c09a4a`、
+  `agent.exe.bak-1.0.94-f3c09a4a`（hash `f3c09a4a…`）；v1.0.93 备份仍保留。
+- 当前 feature artifact 构建自 `aea86732`（`097ff083` 之前）；后续从 main
+  构建/发版会自动带 Code Mode，无需再 dispatch feature workflow。
+- 运行中的 TUI（PID 14064）仍映射旧 1.0.93 二进制；重启新进程后加载
+  `7270532d…` 并继承 `GROK_CODEMODE=1`（若父进程未继承，需设
+  `[codemode] enabled = true` 或重开终端）。
