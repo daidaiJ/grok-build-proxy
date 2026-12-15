@@ -5580,3 +5580,36 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 
 - 活体：嵌套 MCP、脚本取消、hook/plan/permission 拒绝；toolchain 拍板
   （升 1.98 或 1.98 worker）；M4 配置/提示/观测。
+
+## v1.0.93 — 待发（压缩完成行修复 + `[codemode]` 配置开关）
+
+### 动机
+
+- 压缩完成行在 deferred 到 turn-end 渲染时，被后续 `meta.totalTokens` 覆盖成
+  94.8k（实际 shell `tokens_after=15,575`），用户误以为交接卡没压下去。
+- Code Mode 开启方式此前只有 `GROK_CODEMODE=1` 环境变量；补齐 `[codemode] enabled`
+  配置字段（默认关，配置优先于环境变量），符合 M4 配置面。
+
+### 代码
+
+- `xai-grok-pager/acp/tracker.rs`：`PendingCompaction` 删除 `last_used`；`finish_turn`
+  的 deferred `CompactionCompleted` 固定使用 shell `tokens_after`（`estimate_after`）。
+- `xai-grok-pager/app/agent.rs`、`app/acp_handler/session_notification.rs`：删除
+  `note_context_used`；`confirm_context_used` 仅刷新实时 context bar。
+- `xai-grok-pager/app/acp_handler/tests/session_events.rs`：更新 deferred 用例，
+  新增 15,575 → 15,715 → 94,842 回归（完成行保持 15,575，context bar 仍到 94,842）。
+- `xai-grok-shell/agent/config.rs`：新增 `CodemodeConfig`、`Config.codemode`
+  （`#[serde(default, skip_serializing)]`）、`resolve_codemode_enabled` 与
+  `Config::codemode_enabled()`（`[codemode] enabled` > `GROK_CODEMODE` > off；
+  `re_resolve_runtime_fields` 同步刷新）。`config_tests.rs` 覆盖解析无 unknown key
+  警告、优先级、env 与配置覆盖。
+- `xai-grok-shell/session/agent_rebuild.rs` / `acp_session_impl/spawn.rs` /
+  `agent/mvp_agent/agent_ops.rs` / `agent/subagent/handle_request.rs`：顶层会话
+  spawn 时读取 `Config::codemode_enabled()` 并沿 `AgentRebuildSpec` 传入；
+  子代理固定关闭；feature 注入条件改为 `*codemode_enabled`。
+- `xai-grok-tools/.../grok_build/codemode/mod.rs`：disabled 错误文案同时提示
+  `[codemode] enabled = true` 与 `GROK_CODEMODE=1`。
+- 文档：README Code Mode/配置速查、user-guide 26/29；`.github/workflows/build.yml`
+  的 pager 过滤测试加入 `apply_compaction_completed` / `deferred_compaction`；
+  `codemode-monty-spike.yml` 版本戳更新为 1.0.93。
+- issue：`docs-local/issues/2026-12-14-compaction-post-handoff-94k.md` 标 fixed。

@@ -1239,6 +1239,51 @@ fn network_insecure_tls_hosts_parses_without_unrecognized_warning() {
         unused_keys_from_toml(toml_str)
     );
 }
+// LOCAL(Code Mode): `[codemode] enabled` is the config-file opt-in and must not warn as unknown.
+#[test]
+fn codemode_enabled_parses_from_toml_without_unrecognized_warning() {
+    let toml_str = r#"
+        [codemode]
+        enabled = true
+    "#;
+    let raw: toml::Value = toml::from_str(toml_str).unwrap();
+    let config = Config::new_from_toml_cfg(&raw).expect("config should parse");
+    assert_eq!(config.codemode.enabled, Some(true));
+    let unused = unused_keys_from_toml(toml_str);
+    assert!(
+        unused.is_empty(),
+        "codemode.enabled must not warn as unrecognized: {unused:?}"
+    );
+}
+#[test]
+fn codemode_enabled_precedence_config_over_env_over_off() {
+    assert!(!resolve_codemode_enabled(None, None));
+    assert!(resolve_codemode_enabled(None, Some(true)));
+    assert!(!resolve_codemode_enabled(None, Some(false)));
+    assert!(resolve_codemode_enabled(Some(true), Some(false)));
+    assert!(!resolve_codemode_enabled(Some(false), Some(true)));
+}
+#[test]
+#[serial]
+fn config_codemode_enabled_uses_config_then_grok_codemode_env() {
+    {
+        let _unset = EnvGuard::unset("GROK_CODEMODE");
+        let config = Config::default();
+        assert!(!config.codemode_enabled());
+    }
+    {
+        let _env = EnvGuard::set("GROK_CODEMODE", "1");
+        let mut config = Config::default();
+        assert!(config.codemode_enabled());
+        config.codemode.enabled = Some(false);
+        assert!(
+            !config.codemode_enabled(),
+            "explicit config false overrides env true"
+        );
+        config.codemode.enabled = Some(true);
+        assert!(config.codemode_enabled());
+    }
+}
 #[test]
 fn sampling_config_uses_fallback_when_no_model_api_key() {
     let model = test_model_entry("test-model", "https://test.api/v1", None, None, None);

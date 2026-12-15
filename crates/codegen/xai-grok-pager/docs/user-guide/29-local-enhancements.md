@@ -17,6 +17,7 @@ This build of Grok carries a set of local enhancements on top of upstream: an eg
 | Long tool output (build logs, grep, diffs) inflates context or trips auto-compact | `[tool_output_compression]` (see [Tool-output compression](#tool-output-compression)) |
 | Compaction frees less space each time, or the agent needs exact earlier code/output | bounded handoff card + `.handoff` index (see [Compaction handoff](#compaction-handoff)) |
 | A BYOK model repeats the same tool calls or chants the same text/thinking | `/loop-detect` + `[features] loop_detect_abort` (see [Loop detect](#loop-detect)) |
+| User wants the model to chain multiple tool calls in one script (Code Mode) | `[codemode]` + `codemode-monty` feature build (see [Code Mode](#code-mode)) |
 
 ---
 
@@ -363,6 +364,21 @@ lsp_tools = false   # or GROK_LSP_TOOLS=0, or /lsp off for this workspace only
 ```
 
 **When to configure it:** you normally do not have to. Reach for `lsp.json` when a server needs custom args, a non-PATH command, or a language the builtins do not cover; reach for the gate when you want the tool list lean or do not want server processes spawned for the workspace.
+
+---
+
+## Code Mode
+
+**What it does.** Exposes a `codemode` tool that runs one script calling session tools as functions — read-only built-ins and MCP tools — instead of issuing each call separately. `help()` and `ALL_TOOLS` are rendered from the live catalog; nested calls share the direct-call PreToolUse, plan-mode, permission, and PostToolUse gates, and do not write session history or emit normal ACP tool rows.
+
+```toml
+[codemode]
+enabled = true   # default off; takes precedence over GROK_CODEMODE
+```
+
+**Requirements.** Top-level sessions only (subagents do not get the tool) on a binary built with the `codemode-monty` feature (Rust 1.98); standard release builds do not include it. `GROK_CODEMODE=1` is the environment fallback when `codemode.enabled` is unset.
+
+**When to configure it:** when a model benefits from chaining several read-only or MCP lookups in a single step and you are running a feature-enabled build. Leave it off on standard builds or when you want each tool call visible in the transcript.
 
 ---
 

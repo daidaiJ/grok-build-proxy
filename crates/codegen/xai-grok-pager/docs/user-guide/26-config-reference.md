@@ -122,6 +122,12 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | `cli.use_leader` | `boolean` | `pin` | `user` | Use the leader process for config reload and MCP watches. |
 | `cli.worktree_type` | `string` | `yes` | `user` | Creation-mode when set to `linked`, `standalone`, or `git`. The spellings `grove`, `grove-fuse`, `grove-nfs`, `nfs`, and `copy` also feed the session / `-w` Grove gate (same as `cli.grove_worktree`); they are not creation-mode values. |
 
+### `codemode`
+
+| Key | Type / Values | Requirements | Managed | Details |
+| --- | --- | --- | --- | --- |
+| `codemode.enabled` | `boolean` | `yes` | `user` | Enable the experimental Code Mode (`codemode`) tool in top-level sessions. Default off. Takes precedence over GROK_CODEMODE. Requires a binary built with the `codemode-monty` feature (Rust 1.98). |
+
 ### `compat`
 
 | Key | Type / Values | Requirements | Managed | Details |

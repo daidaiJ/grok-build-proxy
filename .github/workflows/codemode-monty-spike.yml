@@ -125,7 +125,7 @@ jobs:
         run: cargo check --locked -p xai-grok-pager-bin --features codemode-monty
       - name: Build Code Mode pager binary (release)
         env:
-          GROK_VERSION: "1.0.92"
+          GROK_VERSION: "1.0.93"
         run: cargo build --locked --release -p xai-grok-pager-bin --features codemode-monty
       - name: Stage Code Mode artifact
         shell: pwsh

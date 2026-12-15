@@ -154,6 +154,20 @@ pub struct NetworkConfig {
     pub insecure_tls_hosts: Option<Vec<String>>,
 }
 
+/// LOCAL: `[codemode]` — Code Mode (scripted nested tool calls) opt-in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodemodeConfig {
+    /// Enable Code Mode in top-level sessions. Defaults to off; `[codemode]` overrides `GROK_CODEMODE`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// Precedence: explicit `[codemode] enabled` > `GROK_CODEMODE` > off.
+pub(crate) fn resolve_codemode_enabled(config: Option<bool>, env: Option<bool>) -> bool {
+    config.or(env).unwrap_or(false)
+}
+
 /// LOCAL: `[provider_usage]` — 供应商套餐用量查询（`/usage` 面板）。当前模型的
 /// `base_url` 匹配到支持「推理 SK 直查套餐用量」的供应商时，取数走该供应商端点。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1019,6 +1033,9 @@ pub struct Config {
     /// LOCAL: `[api_dump]` 异常 LLM API 响应落盘设置.
     #[serde(default, skip_serializing)]
     pub api_dump: ApiDumpConfig,
+    /// LOCAL: `[codemode]` Code Mode opt-in settings.
+    #[serde(default, skip_serializing)]
+    pub codemode: CodemodeConfig,
     /// LOCAL: `[model_groups.<name>]` 模型组（跨供应商降级链）定义表.
     #[serde(default, skip_serializing)]
     pub model_groups: std::collections::HashMap<String, ModelGroupConfig>,
@@ -1321,6 +1338,7 @@ impl Default for Config {
             provider_usage: ProviderUsageConfig::default(),
             model_catalog: ModelCatalogConfig::default(),
             api_dump: ApiDumpConfig::default(),
+            codemode: CodemodeConfig::default(),
             model_groups: std::collections::HashMap::new(),
             shell: ShellBackendConfig::default(),
             notification_settings: NotificationsConfig::default(),
@@ -2057,6 +2075,7 @@ impl Config {
                 self.memory_v2 = parsed_config.memory_v2;
                 self.compaction = parsed_config.compaction;
                 self.tool_output_compression = parsed_config.tool_output_compression;
+                self.codemode = parsed_config.codemode;
             }
             Err(error) => {
                 tracing::warn!(%error, "config parse failed during runtime re-resolution");
@@ -2101,6 +2120,10 @@ impl Config {
     }
     pub fn is_feedback_enabled(&self) -> bool {
         self.is_feature_enabled(Feature::Feedback)
+    }
+    /// Whether Code Mode is enabled for top-level sessions.
+    pub fn codemode_enabled(&self) -> bool {
+        resolve_codemode_enabled(self.codemode.enabled, env_bool("GROK_CODEMODE"))
     }
     pub(crate) fn is_session_recap_enabled(&self) -> bool {
         self.is_feature_enabled(Feature::SessionRecap)

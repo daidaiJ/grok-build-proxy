@@ -179,8 +179,8 @@ impl xai_tool_runtime::Tool for CodeModeTool {
         let sender = sender.ok_or_else(|| {
             xai_tool_runtime::ToolError::custom(
                 "codemode_disabled",
-                "Code Mode is not enabled in this session (build with the `codemode-monty` feature \
-                 and start grok with GROK_CODEMODE=1)",
+                "Code Mode is not enabled in this session (set `[codemode] enabled = true` in \
+                 config.toml or GROK_CODEMODE=1, and build with the `codemode-monty` feature)",
             )
         })?;
 

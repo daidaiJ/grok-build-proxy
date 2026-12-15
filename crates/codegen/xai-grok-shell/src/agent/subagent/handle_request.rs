@@ -1663,6 +1663,7 @@ pub(crate) async fn run_shell_child(
         }),
         Some(ctx.subagent_sampling_semaphore.clone()),
         None,
+        false,
     )
     .await;
     crate::waterfall::mark(&request.id, crate::waterfall::stage::SESSION_UP);

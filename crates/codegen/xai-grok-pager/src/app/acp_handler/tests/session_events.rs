@@ -891,8 +891,6 @@
             "live compaction completion must be deferred, not pushed immediately"
         );
 
-        session.note_context_used(43_000);
-
         session.finish_turn(&mut scrollback,
         );
         match last_session_event(&scrollback) {
@@ -903,8 +901,8 @@
             }) => {
                 assert_eq!(tokens_before, Some(858_000));
                 assert_eq!(
-                    tokens_after, 43_000,
-                    "must flush the model-confirmed count, not the 66k estimate"
+                    tokens_after, 66_000,
+                    "deferred line must render the shell tokens_after"
                 );
             }
             other => panic!("expected deferred CompactionCompleted, got {other:?}"),
@@ -912,7 +910,7 @@
     }
 
     #[test]
-    fn apply_compaction_completed_falls_back_to_estimate_without_confirmation() {
+    fn apply_compaction_completed_uses_shell_tokens_after_without_confirmation() {
         let mut session = make_session(Some("s1"));
         let mut scrollback = ScrollbackState::new();
         let update = XaiSessionUpdate::AutoCompactCompleted {
@@ -928,7 +926,7 @@
             Some(SessionEvent::CompactionCompleted { tokens_after, .. }) => {
                 assert_eq!(
                     tokens_after, 20_000,
-                    "fallback to estimate when unconfirmed"
+                    "deferred line uses the shell tokens_after without extra confirmation"
                 );
             }
             other => panic!("expected fallback CompactionCompleted, got {other:?}"),
@@ -959,16 +957,16 @@
     }
 
     #[test]
-    fn deferred_compaction_flushes_confirmed_count_over_estimate_refresh() {
+    fn deferred_compaction_uses_shell_tokens_after_across_later_context_updates() {
         let mut agent = make_agent(Some("s1"));
         agent
             .session
             .set_compaction_activity(Some(TurnActivity::AutoCompacting));
 
         let update = XaiSessionUpdate::AutoCompactCompleted {
-            tokens_before: Some(858_000),
-            tokens_after: 66_000,
-            elapsed_ms: Some(500),
+            tokens_before: Some(289_990),
+            tokens_after: 15_575,
+            elapsed_ms: Some(105_909),
             summary_preview: None,
         };
         assert!(apply_session_event(
@@ -976,8 +974,13 @@
             &mut agent.session,
             &mut agent.scrollback, false));
 
-        refresh_context_used(&mut agent, 66_000);
-        confirm_context_used(&mut agent, 43_000);
+        confirm_context_used(&mut agent, 15_715);
+        confirm_context_used(&mut agent, 94_842);
+        assert_eq!(
+            agent.context_state.as_ref().map(|c| c.used),
+            Some(94_842),
+            "meta.totalTokens still refreshes the live context bar"
+        );
 
         agent.session.finish_turn(&mut agent.scrollback,
         );
@@ -987,11 +990,11 @@
                 tokens_after,
                 ..
             }) => {
-                assert_eq!(tokens_before, Some(858_000));
+                assert_eq!(tokens_before, Some(289_990));
                 assert_eq!(
-                    tokens_after, 43_000,
-                    "deferred line must flush the confirmed 43k, not the 66k \
-                     estimate refresh that updated the bar first"
+                    tokens_after, 15_575,
+                    "deferred line must keep shell tokens_after; later meta.totalTokens \
+                     updates (15,715 / 94,842) cannot overwrite it"
                 );
             }
             other => panic!("expected deferred CompactionCompleted, got {other:?}"),

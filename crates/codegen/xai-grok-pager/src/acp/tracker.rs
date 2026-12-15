@@ -336,7 +336,6 @@ pub struct PendingCompaction {
     pub tokens_before: Option<u64>,
     pub estimate_after: u64,
     pub elapsed_ms: Option<i64>,
-    pub last_used: Option<u64>,
 }
 /// Names one batch on both `HookRunStarted` and `HookExecution`; an outcome ends the phase only for the batch that armed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,13 +634,7 @@ impl AcpUpdateTracker {
             tokens_before,
             estimate_after,
             elapsed_ms,
-            last_used: None,
         });
-    }
-    pub fn note_context_used(&mut self, used: u64) {
-        if let Some(pending) = self.pending_compaction.as_mut() {
-            pending.last_used = Some(used);
-        }
     }
     /// Set a retry-related activity override.
     /// Called by the ACP handler when `ExtNotification` `RetryState::Retrying` arrives.
@@ -1048,7 +1041,7 @@ impl AcpUpdateTracker {
             scrollback.push_block(RenderBlock::session_event(
                 SessionEvent::CompactionCompleted {
                     tokens_before: pending.tokens_before,
-                    tokens_after: pending.last_used.unwrap_or(pending.estimate_after),
+                    tokens_after: pending.estimate_after,
                     elapsed_ms: pending.elapsed_ms,
                 },
             ));

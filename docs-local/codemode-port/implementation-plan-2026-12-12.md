@@ -313,6 +313,8 @@ verbose_nested_calls = false
 ```
 
 - 优先级：`[codemode]` > 环境变量（`GROK_CODEMODE=1` 等）> 默认关闭。
+- 实现状态（v1.0.93）：`[codemode] enabled` 已落地（`Option<bool>`，默认关闭，配置优先于
+  `GROK_CODEMODE`）；其余键留待后续。
 - 只在顶层会话注册；子代理默认不带（与 workflow 的顶层限制一致），后续按能力模式评估。
 - 配置键加入 `Config` 的 `serde_ignored` 白名单与 `config_tests`，避免“unrecognized key”告警。
 - 能力模式：`CapabilityMode::filter` 把 `CodeMode` 归到元工具类（始终允许），真正的安全边界在
@@ -615,7 +617,8 @@ ${%- endif %}
   `acp::ToolCallId` + PendingInteraction）、`dispatch_observed`、PostToolUse/
   PostToolUseFailure。嵌套调用不调 `send_tool_call_start`，不写会话历史，不产生
   普通 ACP tool row；拒绝/工具错误映射为脚本可见异常。
-- **接线**：`GROK_CODEMODE=1` 且顶层会话时 `agent_rebuild` 注入工具；`spawn.rs`
+- **接线**：`[codemode] enabled = true` 或 `GROK_CODEMODE=1`（配置优先）且顶层会话时
+  `agent_rebuild` 注入工具；`spawn.rs`
   注册 handle 并启动服务；模型切换重建后重注册；`xai-grok-pager-bin` 新增
   `codemode-monty` feature 转发，`cargo build -p xai-grok-pager-bin --features
   codemode-monty`（1.98）即可产出带能力的二进制。`ToolKind::CodeMode` 已接入
@@ -629,5 +632,5 @@ ${%- endif %}
   修复；`05f6e317` 改写两处门测试（catalog 只暴露只读内建+MCP，permission
   走 hook ask，plan 门用合成目录）。1.98 `49073271508` 与默认 build
   `49073255286` 双绿。
-- **待办**：toolchain 拍板；M4 `[codemode]` 配置、提示段与观测；活体 opt-in
-  验收（读文件/MCP、取消）。
+- **待办**：toolchain 拍板；M4 其余提示段与观测（`[codemode] enabled` 已随 v1.0.93
+  落地）；活体 opt-in 验收（读文件/MCP、取消）。

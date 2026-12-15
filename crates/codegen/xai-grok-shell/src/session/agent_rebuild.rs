@@ -58,16 +58,6 @@ use xai_grok_tools::types::SharedApiKeyProvider;
 use xai_grok_tools::types::compat::CompatConfig;
 use xai_grok_tools::types::memory_backend::MemoryBackend;
 
-/// Internal M3 opt-in: the Code Mode tool is advertised only when the runtime
-/// feature is compiled in and `GROK_CODEMODE` is truthy.
-#[cfg(feature = "codemode-monty")]
-fn codemode_enabled() -> bool {
-    matches!(
-        std::env::var("GROK_CODEMODE").ok().as_deref(),
-        Some("1" | "true" | "on" | "yes")
-    )
-}
-
 /// Shell-resolved per-tool `ToolConfig.params` JSON maps.
 /// The struct keeps the spawn functions to a single argument instead of adjacent identically-typed positional arguments a caller could transpose.
 #[derive(Debug, Clone, Default)]
@@ -166,6 +156,8 @@ pub(crate) struct AgentRebuildSpec {
     pub blocking_wait_depth: Arc<crate::tools::tool_context::BlockingWaitState>,
     pub respect_gitignore: bool,
     pub path_not_found_hints: bool,
+    /// LOCAL(Code Mode): resolved from `[codemode] enabled` / `GROK_CODEMODE`.
+    pub codemode_enabled: bool,
     /// Fire side of the scheduler mode.
     /// Keep the two on one resolve.
     pub mcp_state: Arc<tokio::sync::Mutex<crate::session::mcp_servers::McpState>>,
@@ -290,6 +282,7 @@ impl AgentRebuildSpec {
             blocking_wait_depth,
             respect_gitignore,
             path_not_found_hints,
+            codemode_enabled,
             mcp_state,
             managed_gateway_tool_client,
             is_non_interactive,
@@ -297,6 +290,8 @@ impl AgentRebuildSpec {
             parent_scheduler_handle,
         } = self.as_ref();
         let _ = mcp_state;
+        #[cfg(not(feature = "codemode-monty"))]
+        let _ = codemode_enabled;
         if (*prompt_audience == PromptAudience::Subagent || agent_message_sender.is_some())
             && subagent_coordinator_sender.is_some()
         {
@@ -318,7 +313,7 @@ impl AgentRebuildSpec {
         let mut definition = definition;
         #[cfg(feature = "codemode-monty")]
         if *prompt_audience != PromptAudience::Subagent
-            && codemode_enabled()
+            && *codemode_enabled
             && !definition
                 .tool_config
                 .tools
@@ -590,6 +585,7 @@ pub(crate) fn test_rebuild_spec_default() -> Arc<AgentRebuildSpec> {
         blocking_wait_depth: Arc::new(crate::tools::tool_context::BlockingWaitState::new()),
         respect_gitignore: false,
         path_not_found_hints: false,
+        codemode_enabled: false,
         mcp_state: Arc::new(tokio::sync::Mutex::new(
             crate::session::mcp_servers::McpState::new(vec![]),
         )),

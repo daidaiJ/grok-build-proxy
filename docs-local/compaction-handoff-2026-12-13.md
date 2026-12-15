@@ -123,3 +123,17 @@ token 越来越少，最后进入“压完仍接近阈值”的空转。
 - 动态 token 上限（21k–32k tokens）会保留更多旧细节，但仍然是硬边界；恢复依赖
   `.handoff`/segment/transcript 指针。这是有意的上下文经济性取舍。
 - 旧会话恢复/分支回放仍使用既有 checkpoint；新逻辑只影响后续压缩。
+
+## 后续观察（2026-12-14）
+
+本机会话 `01a274c6-d42b-75b2-8408-b74c616bcd33` 的首次自动压缩验证了交接卡边界：
+`tokens_before=289,990` → `tokens_after=15,575`（释放 274,415）；checkpoint 只有 6 条
+固定前缀 + 交接卡（41,334 字符），全量 425 items / 991,950 字符落在 `.handoff`。
+
+但 TUI 完成行显示成了 `Context compacted: 290.0k → 94.8k tokens`。核对为 pager 的
+deferred 展示缺陷：完成事件被推迟到 turn 结束才渲染，`pending.last_used` 已被后续
+回合的 `meta.totalTokens` 覆盖成 94,842，而不是压缩时的 15,575。实测压缩后首个主
+回合请求 `prompt_tokens=20,540`，handoff 压缩本身没有问题。详见
+[`issues/2026-12-14-compaction-post-handoff-94k.md`](issues/2026-12-14-compaction-post-handoff-94k.md)。
+修复已随 v1.0.93 发版：deferred 完成行固定使用 shell `tokens_after`，
+`meta.totalTokens` 只刷新实时 context bar。

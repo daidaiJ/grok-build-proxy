@@ -50,10 +50,9 @@ pub(super) fn compaction_context_refresh(update: &XaiSessionUpdate) -> Option<u6
         _ => None,
     }
 }
-/// Refresh the bar and record `used` as the confirmed count for a pending compaction message; call only from the `meta.totalTokens` path.
+/// Refresh the bar from a `meta.totalTokens` notification; deferred compaction lines keep the shell's `tokens_after`.
 pub(super) fn confirm_context_used(view: &mut AgentView, used: u64) {
     refresh_context_used(view, used);
-    view.session.note_context_used(used);
 }
 /// Replay gate shared by the ACP and xAI session-update paths. Returns `true` when the update must be dropped.
 /// Replay is only expected while a `session/load` is in flight for this agent (fresh-view load or reconnect reload window).

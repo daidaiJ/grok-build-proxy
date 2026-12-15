@@ -925,9 +925,6 @@ impl AgentSession {
         self.tracker
             .defer_compaction(tokens_before, estimate_after, elapsed_ms);
     }
-    pub fn note_context_used(&mut self, used: u64) {
-        self.tracker.note_context_used(used);
-    }
     /// Set a retry-related activity override on the tracker.
     /// Called from ACP handler when `RetryState::Retrying` arrives.
     /// Auto-cleared when normal streaming data resumes.
