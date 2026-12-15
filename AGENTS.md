@@ -120,7 +120,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机 feature `1.0.94 (aea86732ae06)` 构建，三处部署同 hash `7270532d…`：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`，含 `codemode_runtime_unavailable`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 14064）仍映射旧 1.0.93 二进制，重启后加载 feature 版并继承 env（未继承时需 `[codemode] enabled = true` 或重开终端）。回滚标准 v1.0.94（hash `f3c09a4a…`）：`grok2.exe.1.0.94-f3c09a4a.bak`、`grok.exe.bak-1.0.94-f3c09a4a`、`agent.exe.bak-1.0.94-f3c09a4a`；v1.0.93 备份仍保留。
+- 本机（panda）feature `1.0.94 (aea86732ae06)` 构建，三处部署同 hash `7270532d…`：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`，含 `codemode_runtime_unavailable`；argv0 输出 `grok2`/`grok`/`agent 1.0.94 (aea86732ae06)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 14488）仍映射旧 1.0.93 feature 二进制，重启后加载 feature 版并继承 env（未继承时需 `[codemode] enabled = true` 或重开终端）。本机回滚 v1.0.93 feature（hash `4df899d1…`）：`grok2.exe.1.0.93-4df899d1.bak`、`grok2.exe.running-1.0.93-4df899d1`、`grok.exe.bak-1.0.93-4df899d1`、`agent.exe.bak-1.0.93-4df899d1`；另一台工作机部署相同 `7270532d…`，标准 v1.0.94 `f3c09a4a…` 备份保留。
 - 发版详情与 sha256：`docs-local/PATCHES.md`（最新「默认构建纳入 Code Mode」节）。最近：默认构建纳入 Code Mode（1.98 工具链 + pager default feature）、v1.0.94 定时任务 immediate fire 修复 + list 只读/gate 字符上限、v1.0.93 压缩完成行修复 + `[codemode] enabled` 配置、v1.0.92 Code Mode M3、v1.0.91 压缩交接卡/全量历史索引。
 
 ## 文档地图（docs-local）

@@ -5722,3 +5722,16 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 运行中的 TUI（PID 14064）仍映射旧 1.0.93 二进制；重启新进程后加载
   `7270532d…` 并继承 `GROK_CODEMODE=1`（若父进程未继承，需设
   `[codemode] enabled = true` 或重开终端）。
+
+### 本机同步部署（2026-12-15 晚，panda）
+
+- 同一 fork feature artifact `grok2-codemode-windows`（run `49494535149`，
+  sha256 `7270532ddd1575465eb1c89e17da6fa3b3b5454b3a7c3cf11036ec39a4122a5e`）
+  同步部署到本机三处：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`；argv0 输出分别为
+  `grok2/grok/agent 1.0.94 (aea86732ae06)`，含 `codemode_runtime_unavailable`。
+- 回滚备份（旧 v1.0.93 feature，hash `4df899d1…`）：
+  `grok2.exe.1.0.93-4df899d1.bak`、`grok2.exe.running-1.0.93-4df899d1`、
+  `grok.exe.bak-1.0.93-4df899d1`、`agent.exe.bak-1.0.93-4df899d1`。
+- 运行中的 TUI（PID 14488）仍映射旧 1.0.93 二进制，重启后加载 `7270532d…`；
+  用户级 `GROK_CODEMODE=1` 仍在。
