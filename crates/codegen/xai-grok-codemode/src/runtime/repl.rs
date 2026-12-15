@@ -18,7 +18,7 @@ use crate::names::YIELD_FUNCTION;
 use crate::runtime::HostCallBridge;
 use crate::runtime::monty::{
     InternalCall, MontyRuntime, RunAccum, call_args_to_json, code_error_from_exception, helper_arg,
-    host_error_to_exception, json_to_monty, looks_async, monty_to_json, resource_limits_for, trace,
+    json_to_monty, looks_async, monty_to_json, resource_limits_for, trace,
 };
 use crate::types::{
     CallStatus, CodeError, CodeErrorKind, CodeLimits, CodeResult, HostCallError,

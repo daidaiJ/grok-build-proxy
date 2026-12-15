@@ -595,7 +595,7 @@ async fn pump_events(
                                 )
                                 .await;
                                 let duration_ms = batch_started.elapsed().as_millis() as u64;
-                                for ((name, args), seq, outcome) in batch.iter().zip(seqs.iter()).zip(outcomes.iter()) {
+                                for (((name, args), seq), outcome) in batch.iter().zip(seqs.iter()).zip(outcomes.iter()) {
                                     log_nested_call(
                                         session_id,
                                         &request.parent_call_id,
