@@ -5903,7 +5903,28 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 
 ### CI / release / 部署
 
-- 待 CI。
+- main build `49765745438`（`c2b58606`）双绿（linux 09:36:54–10:06:43Z，windows
+  09:36:53–09:46:51Z）；首轮 `49760720676`（`0f9c4076`）windows 绿 / linux 红
+  （`stats_modal.rs` codemode 汇总格式串 11 个占位符 10 个参数），`c2b58606` 修正
+  格式串并补 `codemode_summary_counts_runs_and_nested_calls` 测试。
+- tag `v1.0.97` → `c2b586068bb316ca7f080864745ef972402c7eb1`；release run
+  `49771370194` 双绿（linux 10:07:43–10:21:35Z，windows 10:07:42–10:24:59Z），
+  4 资产。
+- 资产：Windows zip 67,415,833 B，sha256
+  `f222a7fd05260a244b02f8c37603e97966098a282131fcdbfe2769315318fe67`；
+  Linux tar.gz 85,938,733 B，sha256
+  `6887a8fb88d2254d9acedaad64c861244f5d11c4d96c414b1b186c82d02c83ab`；
+  两个 `.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `fd48be1302255c90266bbbfbb05e3c3a5157886ff270efd2283fb371cb60cea9`，
+  `--version` = `grok2 1.0.97 (c2b586068bb3)`。
+- 本机三处部署同 hash `fd48be13…`：`D:\tool\cli\grok2.exe`、
+  `C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`；argv0 输出
+  `grok2`/`grok`/`agent 1.0.97 (c2b586068bb3)`。运行中的 TUI（PID 4548）仍
+  映射旧 v1.0.96 二进制（已改名 `grok2.exe.running-1.0.96-0af9e398`），重启后
+  加载 v1.0.97。回滚备份（旧 v1.0.96，hash `0af9e398…`）：
+  `grok2.exe.running-1.0.96-0af9e398`、`grok.exe.bak-1.0.96-0af9e398`、
+  `agent.exe.bak-1.0.96-0af9e398`。
 
 ### 待活体验收
 
