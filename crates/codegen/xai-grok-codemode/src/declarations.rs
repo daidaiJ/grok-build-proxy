@@ -9,10 +9,11 @@ use crate::names::{is_python_identifier, is_python_keyword, python_identifier};
 use crate::result::truncate_utf8;
 
 /// Bump when the rendered bytes change, so cached prompts invalidate.
-pub const RENDERER_VERSION: &str = "v3";
+pub const RENDERER_VERSION: &str = "v4";
 
 const MAX_STUB_BYTES: usize = 32 * 1024;
 const MAX_TOOL_HELP_BYTES: usize = 8 * 1024;
+const MAX_DECLARATION_BYTES: usize = 1024;
 const MAX_DESCRIPTION_CHARS: usize = 160;
 const MAX_TAG_CHARS: usize = 240;
 const MAX_PARAM_DESCRIPTION_CHARS: usize = 400;
@@ -243,8 +244,19 @@ pub fn render_python_all_tools(catalog: &Catalog) -> String {
 }
 
 /// One-line Python callable signature, e.g. `grep(pattern: str, ...) -> Any`.
+/// Oversized schemas are capped per declaration (Codex-style schema budget);
+/// `help("name")` still returns the full parameter breakdown.
 pub fn tool_signature(tool: &CatalogTool) -> String {
-    format!("{}({}) -> Any", tool.python_name, render_params(tool))
+    let signature = format!("{}({}) -> Any", tool.python_name, render_params(tool));
+    if signature.len() <= MAX_DECLARATION_BYTES {
+        return signature;
+    }
+    let short_name: String = tool.python_name.chars().take(64).collect();
+    let marker = format!("...  # truncated; help(\"{short_name}\")");
+    let budget = MAX_DECLARATION_BYTES.saturating_sub(marker.len());
+    let (mut cut, _) = truncate_utf8(&signature, budget);
+    cut.push_str(&marker);
+    cut
 }
 
 /// Translated parameter bindings in Python declaration order: required first,
@@ -419,6 +431,119 @@ pub fn search_score(
         score += 8;
     }
     Some(score)
+}
+
+/// One searchable tool entry for [`bm25_search`].
+#[derive(Debug, Clone, Copy)]
+pub struct SearchDoc<'a> {
+    pub wire_name: &'a str,
+    pub python_name: &'a str,
+    pub description: &'a str,
+    pub param_text: &'a str,
+}
+
+/// BM25 ranking for `search()` and `help(topic)`.
+pub fn bm25_search(docs: &[SearchDoc<'_>], query: &str) -> Vec<(usize, f64)> {
+    let query = query.trim().to_ascii_lowercase();
+    if docs.is_empty() {
+        return Vec::new();
+    }
+    if query.is_empty() {
+        return (0..docs.len()).map(|index| (index, 0.0)).collect();
+    }
+    let query_tokens = split_terms(&query);
+    let mut names: Vec<Vec<String>> = Vec::with_capacity(docs.len());
+    let mut others: Vec<Vec<String>> = Vec::with_capacity(docs.len());
+    let mut total_len = 0usize;
+    for doc in docs {
+        let name = split_terms(&format!("{} {}", doc.wire_name, doc.python_name));
+        let other = split_terms(&format!("{} {}", doc.param_text, doc.description));
+        total_len += name.len() * 2 + other.len();
+        names.push(name);
+        others.push(other);
+    }
+    let avg_len = (total_len as f64 / docs.len() as f64).max(1.0);
+    let mut df = vec![0usize; query_tokens.len()];
+    let mut matched: Vec<(usize, Vec<f64>)> = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let other = match others.get(index) {
+            Some(other) => other,
+            None => continue,
+        };
+        let mut freqs = Vec::with_capacity(query_tokens.len());
+        let mut all = true;
+        for (qi, token) in query_tokens.iter().enumerate() {
+            let name_hits = name
+                .iter()
+                .filter(|term| term_matches(term.as_str(), token.as_str()))
+                .count();
+            let other_hits = other
+                .iter()
+                .filter(|term| term_matches(term.as_str(), token.as_str()))
+                .count();
+            let tf = (name_hits as f64) * 2.0 + other_hits as f64;
+            if tf > 0.0 {
+                if let Some(slot) = df.get_mut(qi) {
+                    *slot += 1;
+                }
+            } else {
+                all = false;
+            }
+            freqs.push(tf);
+        }
+        if all {
+            matched.push((index, freqs));
+        }
+    }
+    let mut ranked: Vec<(usize, f64)> = Vec::new();
+    for (index, freqs) in matched {
+        let Some(doc) = docs.get(index) else {
+            continue;
+        };
+        let doc_len = (names.get(index).map(Vec::len).unwrap_or(0) * 2
+            + others.get(index).map(Vec::len).unwrap_or(0))
+        .max(1) as f64;
+        let wire_lower = doc.wire_name.to_ascii_lowercase();
+        let python_lower = doc.python_name.to_ascii_lowercase();
+        let mut score = 0.0;
+        if query == wire_lower || query == python_lower {
+            score += 1000.0;
+        } else if wire_lower.starts_with(&query) || python_lower.starts_with(&query) {
+            score += 300.0;
+        }
+        let n = docs.len() as f64;
+        let norm = 0.25 + 0.75 * (doc_len / avg_len);
+        for (qi, tf) in freqs.iter().enumerate() {
+            if *tf == 0.0 {
+                continue;
+            }
+            let dfi = df.get(qi).copied().unwrap_or(0) as f64;
+            let idf = (1.0 + (n - dfi + 0.5) / (dfi + 0.5)).ln();
+            score += idf * tf * 2.2 / (tf + 1.2 * norm);
+        }
+        ranked.push((index, score));
+    }
+    ranked.sort_by(|left, right| {
+        right.1.total_cmp(&left.1).then_with(|| {
+            let left_name = docs.get(left.0).map(|doc| doc.wire_name).unwrap_or("");
+            let right_name = docs.get(right.0).map(|doc| doc.wire_name).unwrap_or("");
+            left_name.cmp(right_name)
+        })
+    });
+    ranked
+}
+
+fn term_matches(term: &str, query_token: &str) -> bool {
+    if term == query_token {
+        return true;
+    }
+    if query_token.len() >= 3 && term.starts_with(query_token) {
+        return true;
+    }
+    if term.len() >= 2 && query_token.len() >= 3 && query_token.starts_with(term) {
+        return true;
+    }
+    query_token.len() >= 2 && term.contains(query_token)
 }
 
 fn header(catalog: &Catalog) -> String {
@@ -915,7 +1040,7 @@ mod tests {
     #[test]
     fn help_is_one_line_per_tool() {
         let help = render_help(&catalog(vec![read_file(), grep()]));
-        assert!(help.contains("# codemode catalog v3 (digest: "));
+        assert!(help.contains("# codemode catalog v4 (digest: "));
         assert!(help.contains(
             "grep(pattern: str, glob: str | None = None, path: str | None = None) - Search file contents."
         ));
@@ -988,7 +1113,7 @@ mod tests {
     fn catalog_prompt_puts_pinned_tools_first_and_stays_budgeted() {
         let catalog = catalog(vec![read_file(), grep()]);
         let prompt = render_catalog_prompt(&catalog, &["read_file".to_string()], 4096);
-        assert!(prompt.starts_with("# codemode catalog v3 (digest: "));
+        assert!(prompt.starts_with("# codemode catalog v4 (digest: "));
         let read_at = prompt.find("read_file(").expect("read_file line");
         let grep_at = prompt.find("grep(").expect("grep line");
         assert!(read_at < grep_at, "{prompt}");
@@ -1041,5 +1166,58 @@ mod tests {
         assert!(rendered.len() <= MAX_STUB_BYTES);
         assert!(rendered.contains(TRUNCATION_MARKER));
         assert!(rendered.ends_with('\n'));
+    }
+
+    #[test]
+    fn bm25_search_prefers_exact_names_and_keeps_multi_token_queries_selective() {
+        let docs = [
+            SearchDoc {
+                wire_name: "read_file",
+                python_name: "read_file",
+                description: "Read a file from the workspace.",
+                param_text: "target file str limit int",
+            },
+            SearchDoc {
+                wire_name: "grep",
+                python_name: "grep",
+                description: "Search file contents.",
+                param_text: "pattern str -i bool Case insensitive search.",
+            },
+            SearchDoc {
+                wire_name: "search_replace",
+                python_name: "search_replace",
+                description: "Edit a file.",
+                param_text: "file path str old string str new string str",
+            },
+        ];
+        let exact = bm25_search(&docs, "search_replace");
+        assert_eq!(exact.first().map(|(index, _)| *index), Some(2));
+        let selective = bm25_search(&docs, "case insensitive");
+        assert_eq!(selective.len(), 1);
+        assert_eq!(selective.first().map(|(index, _)| *index), Some(1));
+        assert_eq!(bm25_search(&docs, "zzzz").len(), 0);
+        assert!(!bm25_search(&docs, "files").is_empty());
+        assert_eq!(bm25_search(&docs, "").len(), 3);
+    }
+
+    #[test]
+    fn oversized_tool_signature_is_capped_and_points_to_help() {
+        let mut properties = serde_json::Map::new();
+        for index in 0..200 {
+            properties.insert(
+                format!("parameter_name_{index:03}"),
+                json!({"type": "string"}),
+            );
+        }
+        let tool = CatalogTool::new(
+            "huge",
+            "Huge tool.",
+            json!({"type": "object", "properties": properties}),
+            true,
+        );
+        let signature = tool_signature(&tool);
+        assert!(signature.len() <= MAX_DECLARATION_BYTES);
+        assert!(signature.contains("truncated"), "{signature}");
+        assert!(signature.contains("help(\"huge\")"), "{signature}");
     }
 }

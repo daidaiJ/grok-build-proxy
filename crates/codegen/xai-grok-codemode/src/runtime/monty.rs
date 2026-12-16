@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use crate::catalog::CatalogTool;
 use crate::declarations::{
-    raw_kwarg_names, render_tool_help, search_score, tool_param_bindings, tool_param_search_text,
-    tool_signature,
+    SearchDoc, bm25_search, raw_kwarg_names, render_tool_help, search_score,
+    tool_param_bindings, tool_param_search_text, tool_signature,
 };
 use crate::names::{
     ALL_TOOLS_CONSTANT, EXIT_FUNCTION, HELP_FUNCTION, HELPER_FUNCTIONS, IMAGE_FUNCTION,
@@ -386,24 +386,24 @@ impl MontyRuntime {
             return out;
         }
 
-        let mut hits: Vec<(i64, &MontyTool)> = self
+        let docs: Vec<SearchDoc<'_>> = self
             .tools
             .iter()
-            .filter_map(|tool| {
-                search_score(
-                    &tool.wire_name,
-                    &tool.python_name,
-                    &tool.description,
-                    &tool.param_text,
-                    topic,
-                )
-                .map(|score| (score, tool))
+            .map(|tool| SearchDoc {
+                wire_name: &tool.wire_name,
+                python_name: &tool.python_name,
+                description: &tool.description,
+                param_text: &tool.param_text,
             })
+            .collect();
+        let mut hits: Vec<(f64, &MontyTool)> = bm25_search(&docs, topic)
+            .into_iter()
+            .filter_map(|(index, score)| self.tools.get(index).map(|tool| (score, tool)))
             .collect();
         hits.sort_by(|left, right| {
             right
                 .0
-                .cmp(&left.0)
+                .total_cmp(&left.0)
                 .then_with(|| left.1.wire_name.cmp(&right.1.wire_name))
         });
         let mut direct_hits: Vec<(i64, &str)> = self
@@ -487,15 +487,19 @@ impl MontyRuntime {
                     },
                     None => 10,
                 };
-                let mut hits: Vec<(i64, String, Value)> = Vec::new();
-                for tool in &self.tools {
-                    if let Some(score) = search_score(
-                        &tool.wire_name,
-                        &tool.python_name,
-                        &tool.description,
-                        &tool.param_text,
-                        &query,
-                    ) {
+                let docs: Vec<SearchDoc<'_>> = self
+                    .tools
+                    .iter()
+                    .map(|tool| SearchDoc {
+                        wire_name: &tool.wire_name,
+                        python_name: &tool.python_name,
+                        description: &tool.description,
+                        param_text: &tool.param_text,
+                    })
+                    .collect();
+                let mut hits: Vec<(f64, String, Value)> = Vec::new();
+                for (index, score) in bm25_search(&docs, &query) {
+                    if let Some(tool) = self.tools.get(index) {
                         hits.push((
                             score,
                             tool.wire_name.clone(),
@@ -514,7 +518,7 @@ impl MontyRuntime {
                     for name in &self.direct_only {
                         if let Some(score) = search_score(name, name, "", "", &query) {
                             hits.push((
-                                score.saturating_sub(1),
+                                (score as f64) - 1.0,
                                 name.clone(),
                                 serde_json::json!({
                                     "name": name,
@@ -531,7 +535,7 @@ impl MontyRuntime {
                 hits.sort_by(|left, right| {
                     right
                         .0
-                        .cmp(&left.0)
+                        .total_cmp(&left.0)
                         .then_with(|| left.1.cmp(&right.1))
                 });
                 let items: Vec<Value> = hits
@@ -1493,6 +1497,26 @@ mod tests {
                 0,
                 "# codemode catalog v2 (digest: d)\nread_file(target_file: Any) -> Any - Read a file from the workspace.\n"
             ]))
+        );
+    }
+
+    #[test]
+    fn search_prefers_exact_names_over_description_hits() {
+        let mut read = MontyTool::new("read_file", "read_file", ["target_file".to_string()]);
+        read.description = "Read a file from the workspace.".to_string();
+        let mut grep = MontyTool::new("grep", "grep", ["pattern".to_string()]);
+        grep.description = "Search file contents; read metadata for context.".to_string();
+        let runtime = MontyRuntime::new(vec![grep, read]).with_help("help", json!([]));
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("return [search('read')[0]['name'], search('read_file')[0]['name'], search('zzzz')]"),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(
+            result.value,
+            Some(json!(["read_file", "read_file", []])),
         );
     }
 
