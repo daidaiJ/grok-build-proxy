@@ -227,6 +227,7 @@ pub(super) fn dispatch_show_stats(
     state.pricing = model_catalog_store::snapshot();
     state.cache_breaks = xai_grok_tools::cache_break::load(Some(&home));
     state.loop_detects = xai_grok_tools::loop_detect_ledger::load(Some(&home));
+    state.codemode_runs = xai_grok_tools::codemode_usage_ledger::load(Some(&home));
     agent.active_modal = Some(ActiveModal::StatsInfo {
         state: Box::new(state),
     });

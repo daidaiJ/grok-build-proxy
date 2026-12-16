@@ -84,6 +84,8 @@ pub struct StatsModalState {
     pub cache_breaks: Vec<xai_grok_tools::cache_break::CacheBreakRecord>,
     /// LOCAL: client loop-detect crossings for the `/stats` summary line.
     pub loop_detects: Vec<xai_grok_tools::loop_detect_ledger::LoopDetectRecord>,
+    /// LOCAL(codemode): Code Mode run ledger for the `/stats` summary line.
+    pub codemode_runs: Vec<xai_grok_tools::codemode_usage_ledger::CodemodeRunRecord>,
     /// 最近一帧的内容区几何。
     content_rect: Rect,
 }
@@ -101,6 +103,7 @@ impl StatsModalState {
             pricing: CatalogPrices::new(),
             cache_breaks: Vec::new(),
             loop_detects: Vec::new(),
+            codemode_runs: Vec::new(),
             content_rect: Rect::default(),
         }
     }
@@ -483,6 +486,13 @@ fn tab_lines(state: &StatsModalState, theme: &Theme, width: u16) -> Vec<Line<'st
         lines.push(Line::default());
         lines.push(muted_line(theme, loops));
     }
+    if let Some(codemode) = codemode_summary_text(
+        &state.codemode_runs,
+        state.now_unix_ms.saturating_sub(state.active_tab.len_ms()),
+    ) {
+        lines.push(Line::default());
+        lines.push(muted_line(theme, codemode));
+    }
     lines
 }
 
@@ -533,6 +543,31 @@ pub(crate) fn loop_detect_summary_text(
         aborted,
         tr("recorded only"),
         recorded,
+    ))
+}
+
+/// Code Mode ledger summary: run/failure counts, nested calls, averages.
+/// Shared by the modal and the minimal text report; empty window returns `None`.
+pub(crate) fn codemode_summary_text(
+    records: &[xai_grok_tools::codemode_usage_ledger::CodemodeRunRecord],
+    since_ms: u64,
+) -> Option<String> {
+    let agg = xai_grok_tools::codemode_usage_ledger::aggregate_since(records, since_ms);
+    if agg.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} {} \u{00b7} {} {} \u{00b7} {} {} \u{00b7} {} {:.1} {} \u{00b7} {} {} ms",
+        tr("codemode runs"),
+        agg.runs,
+        tr("failed"),
+        agg.failed_runs,
+        tr("nested calls"),
+        agg.nested_calls,
+        tr("avg nested/run"),
+        agg.avg_nested_per_run,
+        tr("avg duration"),
+        agg.avg_duration_ms,
     ))
 }
 

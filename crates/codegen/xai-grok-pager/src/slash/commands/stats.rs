@@ -100,6 +100,14 @@ pub(crate) fn format_stats_text() -> String {
         text.push_str("\n\n");
         text.push_str(&line);
     }
+    let codemode = xai_grok_tools::codemode_usage_ledger::load(Some(&home));
+    if let Some(line) = crate::views::stats_modal::codemode_summary_text(
+        &codemode,
+        now.saturating_sub(Window::Month.len_ms()),
+    ) {
+        text.push_str("\n\n");
+        text.push_str(&line);
+    }
     text
 }
 
