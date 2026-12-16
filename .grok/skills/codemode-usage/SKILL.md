@@ -15,7 +15,8 @@ when-to-use: A turn needs 2+ tool calls (read/write/edit/search/terminal/MCP), b
 - 同一轮要完成 **2 个以上** 工具调用：多文件读取、搜索汇总、批量编辑后立刻跑测试/构建；
 - 需要对多个 `read_file`/`grep`/`list_dir`/MCP 结果做合并、去重、排序、统计，或只回传筛选后的片段；
 - 需要循环/分页调用同一个工具（按页拉取 MCP、按路径列表逐个处理）；
-- 多步编码动作有中间状态（先搜再改再验证），用脚本变量串起来比多轮模型调用省 step；
+- 多步编码动作有中间状态（先搜再改再验证），脚本变量或持久 cell 串起来比多轮模型调用省 step；
+- 单个构建/测试命令超过默认 30 s 限制时，按次传 `timeout_ms` 延长（上限 600000，见限制说明）；
 - 多个只读调用相互独立，可用 `await asyncio.gather(...)` 并发执行（受 `max_parallel` 限制，默认 4）。
 
 ## 何时不要用
@@ -102,15 +103,16 @@ return {"files": len(files), "last": load("last_count")}
 
 - 结果头：`code_mode: ok|error (<kind>) in N ms; N tool call(s)`；成功且只有单次嵌套调用时不打印 trace，多调用或失败时附简短调用 trace（最多 20 行）；
 - `result:` 为 `return` 值（字符串直接原样输出），`output:` 为 `print`/`text()`，有截断/暂停时显示 `warnings:`；
-- 默认限制：30 s 墙钟、50 次嵌套调用、32 KiB 返回文本、64 KiB 代码、4 并发；可在 `[codemode]` 配置；
+- 默认限制：30 s 墙钟、50 次嵌套调用、32 KiB 返回文本、64 KiB 代码、4 并发；可在 `[codemode]` 配置。长任务按次传 `timeout_ms`（clamp 到配置上限，默认 600000），需要更多输出按次传 `max_output_bytes`（默认 32768，clamp 到上限 262144）；配置项为 `timeout_ms` / `max_timeout_ms` / `max_output_bytes` / `max_output_bytes_cap`；
+- 持久 cell：每会话默认最多 16 个活跃 cell（`max_cells`），空闲超过 30 分钟（`cell_idle_timeout_ms`）会在后续调用前回收；超限返回 `codemode_cell_limit`。用完及时 `action="terminate"` 释放；
 - 嵌套调用为进度会发合成 ACP tool-call 更新（id `codemode:<parent>:<seq>`，meta 带 `codemode: true`），不写入会话历史；
-- 观测日志：`shell.codemode.started` / `completed` / `failed` / `nested_call`。
+- 观测日志：`shell.codemode.started` / `completed` / `failed` / `nested_call`；`/stats` 与 `~/.grok/cache/codemode-usage.jsonl` 提供近 30 天 codemode 汇总（runs/failed/nested calls/avg duration/tool 分布）。
 
 ## 失败回退
 
 1. 单次调用或编排/计划类工具：立即改用直接工具；
 2. 名字不确定：看工具描述里的静态签名，或 `search("keyword", limit=10)` / `help("name")`；
 3. 写/编辑/终端被权限、plan-mode 或 hook 拒绝：把原因带回，改直接工具或向用户确认；
-4. 输出超 32 KiB：缩小返回值（只回传字段/计数/前 N 行）；
+4. 输出超 32 KiB：缩小返回值（只回传字段/计数/前 N 行），确需更多时按次传 `max_output_bytes`（受上限 clamp）；
 5. 异步脚本报 awaitable 类型错误：检查是否漏了 `await`，或脚本里混用了同步与异步调用（不确定就改回同步逐次调用）；
 6. 遇到违反直觉的 schema、错误文案或目录限制：按 `codemode-friction` skill 记录到 friction log，不要卡住任务。

@@ -5878,3 +5878,35 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 重启 TUI 后验证 `grep` 别名调用（`_i=True` / `**{"-i": true}`）、
   `help("name")` 详情、`search(query, limit=10)` 排序与 direct-only 标记；
 - 验证 Skill / 后台任务工具在脚本目录可调用及合成 ACP 进度行、曝光策略。
+
+## v1.0.97 — 2026-12-16（Code Mode：账本与 /stats、按次限额、cell 治理）
+
+### 变更
+
+- 新增 `xai-grok-tools/src/codemode_usage_ledger.rs`：JSONL
+  `grok_home/cache/codemode-usage.jsonl`（2 MiB 上限 + 35 天修剪），记录
+  action/cell/turn_id、nested_calls/failed_nested_calls/tool_calls、duration_ms、
+  code/output/value/rendered bytes、images/warnings/truncation、ok/error_kind/
+  error、工具分布；`service.rs::finish_result` 每次 run/wait/terminate 写一条
+  （Rejected 不记）。
+- `/stats`：模态各时间窗与极简文本报表追加 codemode 汇总行（runs / failed /
+  nested calls / avg nested/run / avg duration ms）。
+- 按次限额：`codemode` 输入新增可选 `timeout_ms` / `max_output_bytes`（工具层
+  拒绝 0 与非整数）；运行时 clamp 到 `[codemode] max_timeout_ms`（默认 600000，
+  基础 timeout 默认仍 30000）与 `max_output_bytes_cap`（默认 262144，基础输出
+  默认 32768）；`shell.codemode.started` 日志带生效限额。
+- cell 治理：`[codemode] max_cells`（默认 16）与 `cell_idle_timeout_ms`（默认
+  1800000）；每次调用前按 last_used 回收空闲 cell（Drop 发 Terminate），新 cell
+  超限返回 `codemode_cell_limit`；Run/Wait 更新 last_used。
+- 工具描述、`.grok/skills/codemode-usage/SKILL.md`、`config_tests` 同步；新增
+  账本、limits clamp、cell prune 单元测试。
+
+### CI / release / 部署
+
+- 待 CI。
+
+### 待活体验收
+
+- 重启 TUI 后跑带 `timeout_ms`/`max_output_bytes` 的长任务，检查 `/stats`
+  codemode 汇总行、cell 超限（`codemode_cell_limit`）与空闲回收，并确认
+  `~/.grok/cache/codemode-usage.jsonl` 落盘。
