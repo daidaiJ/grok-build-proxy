@@ -16,8 +16,9 @@ pub mod types;
 
 pub use catalog::{Catalog, CatalogError, CatalogTool};
 pub use declarations::{
-    RENDERER_VERSION, render_catalog_prompt, render_help, render_python_all_tools,
-    render_python_stubs,
+    ParamBinding, RENDERER_VERSION, raw_kwarg_names, render_catalog_prompt, render_help,
+    render_python_all_tools, render_python_stubs, render_tool_help, search_score,
+    tool_param_bindings, tool_param_search_text, tool_signature,
 };
 pub use names::{
     ALL_TOOLS_CONSTANT, HELP_FUNCTION, RESERVED_NAMES, format_unknown_name_message, is_helper,

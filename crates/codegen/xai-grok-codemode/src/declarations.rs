@@ -1,18 +1,31 @@
 //! Deterministic Python stubs, `help()` text, and the `ALL_TOOLS` preamble.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::Value;
 
 use crate::catalog::{Catalog, CatalogTool};
-use crate::names::{is_python_identifier, is_python_keyword};
+use crate::names::{is_python_identifier, is_python_keyword, python_identifier};
 use crate::result::truncate_utf8;
 
 /// Bump when the rendered bytes change, so cached prompts invalidate.
-pub const RENDERER_VERSION: &str = "v2";
+pub const RENDERER_VERSION: &str = "v3";
 
 const MAX_STUB_BYTES: usize = 32 * 1024;
+const MAX_TOOL_HELP_BYTES: usize = 8 * 1024;
 const MAX_DESCRIPTION_CHARS: usize = 160;
 const MAX_TAG_CHARS: usize = 240;
+const MAX_PARAM_DESCRIPTION_CHARS: usize = 400;
 const TRUNCATION_MARKER: &str = "# ... catalog truncated";
+
+/// One script-callable parameter after Python identifier normalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamBinding {
+    pub python_name: String,
+    pub wire_name: String,
+    pub required: bool,
+    pub type_repr: String,
+}
 
 /// Render one-line Python stubs in wire-name order.
 ///
@@ -50,18 +63,22 @@ pub fn render_help(catalog: &Catalog) -> String {
     let mut out = header(catalog);
     if catalog.is_empty() {
         out.push_str("(no tools available)\n");
-        return out;
+        return cap_to_budget(out);
     }
     for tool in catalog.tools() {
         let signature = format!("{}({})", tool.python_name, render_params(tool));
         let description = short_description(&tool.description);
-        if description.is_empty() {
-            out.push_str(&signature);
-            out.push('\n');
-        } else {
-            out.push_str(&format!("{signature} - {description}\n"));
+        let note = param_note(tool, 120);
+        match (description.is_empty(), note) {
+            (true, None) => out.push_str(&format!("{signature}\n")),
+            (true, Some(note)) => out.push_str(&format!("{signature} - [{note}]\n")),
+            (false, None) => out.push_str(&format!("{signature} - {description}\n")),
+            (false, Some(note)) => {
+                out.push_str(&format!("{signature} - {description} [{note}]\n"))
+            }
         }
     }
+    out.push_str("# help(\"name\") shows parameters; search(\"query\", limit=10) ranks tools\n");
     cap_to_budget(out)
 }
 
@@ -80,23 +97,27 @@ pub fn render_catalog_prompt(
         return truncate_utf8(&out, max_bytes).0;
     }
 
-    let mut lines: Vec<String> = Vec::with_capacity(catalog.len() + 1);
+    let mut ordered: Vec<&CatalogTool> = Vec::with_capacity(catalog.len());
     for tool in catalog.tools() {
         if pinned.iter().any(|name| name == &tool.wire_name) {
-            lines.push(signature_line(tool));
+            ordered.push(tool);
         }
     }
     for tool in catalog.tools() {
         if !pinned.iter().any(|name| name == &tool.wire_name) {
-            lines.push(signature_line(tool));
+            ordered.push(tool);
         }
     }
+    let lines: Vec<(String, String)> = ordered
+        .iter()
+        .map(|tool| (tool.wire_name.clone(), signature_line(tool)))
+        .collect();
 
     // Leave room for the omission footer so a truncated catalog still tells
-    // the model how to discover the rest.
+    // the model which tools remain and how to look them up.
     let reserve = 96usize.min(max_bytes / 4);
     let mut included = 0usize;
-    for line in &lines {
+    for (_, line) in &lines {
         if out.len() + line.len() + 1 + reserve > max_bytes {
             break;
         }
@@ -104,44 +125,300 @@ pub fn render_catalog_prompt(
         out.push('\n');
         included += 1;
     }
-    let omitted = lines.len() - included;
-    if omitted > 0 {
-        let footer = format!(
-            "# ... {omitted} more tools; call search(\"keyword\") or help(topic) for details\n"
-        );
-        if out.len() + footer.len() <= max_bytes {
-            out.push_str(&footer);
-        } else {
-            return truncate_utf8(&out, max_bytes).0;
-        }
+    if included < lines.len() {
+        let names: Vec<&str> = lines
+            .iter()
+            .skip(included)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        append_omitted_footer(&mut out, &names, max_bytes);
+    }
+    if out.len() > max_bytes {
+        return truncate_utf8(&out, max_bytes).0;
     }
     out
 }
 
-fn signature_line(tool: &CatalogTool) -> String {
-    let signature = format!("{}({}) -> Any", tool.python_name, render_params(tool));
-    let description = short_description(&tool.description);
-    if description.is_empty() {
-        signature
-    } else {
-        format!("{signature}  # {description}")
+/// Render detailed help for one tool: signature, full description, parameter
+/// types/aliases/constraints, and raw `**kwargs` instructions when needed.
+pub fn render_tool_help(tool: &CatalogTool) -> String {
+    let mut out = String::new();
+    out.push_str(&tool_signature(tool));
+    out.push('\n');
+    let description = tool.description.trim();
+    if !description.is_empty() {
+        out.push('\n');
+        out.push_str(description);
+        out.push('\n');
     }
+
+    let bindings = tool_param_bindings(tool);
+    let raw = raw_kwarg_names(tool);
+    if !bindings.is_empty() || !raw.is_empty() {
+        out.push_str("\nParameters:\n");
+        for binding in &bindings {
+            let annotation = if binding.required {
+                binding.type_repr.clone()
+            } else {
+                optional_type(&binding.type_repr)
+            };
+            let mut line = format!("- {}: {}", binding.python_name, annotation);
+            if binding.required {
+                line.push_str(" (required)");
+            } else {
+                line.push_str(" = None");
+            }
+            if binding.python_name != binding.wire_name {
+                line.push_str(&format!(" [wire name: \"{}\"]", binding.wire_name));
+            }
+            if let Some(schema) = property_schema(tool, &binding.wire_name) {
+                if let Some(summary) = constraint_summary(schema) {
+                    line.push(' ');
+                    line.push_str(&summary);
+                }
+            }
+            out.push_str(&line);
+            out.push('\n');
+            if let Some(description) = property_description(tool, &binding.wire_name) {
+                append_indented_description(&mut out, description, 4);
+            }
+        }
+        let required_names = tool.required_parameters();
+        for wire in &raw {
+            let required = required_names.iter().any(|name| *name == wire.as_str());
+            let mut line = format!("- raw kwarg \"{wire}\"");
+            if required {
+                line.push_str(" (required)");
+            }
+            if let Some(schema) = property_schema(tool, wire) {
+                line.push_str(&format!(": {}", python_type(schema)));
+                if let Some(summary) = constraint_summary(schema) {
+                    line.push(' ');
+                    line.push_str(&summary);
+                }
+            }
+            out.push_str(&line);
+            out.push('\n');
+            if let Some(description) = property_description(tool, wire) {
+                append_indented_description(&mut out, description, 4);
+            }
+        }
+        if bindings
+            .iter()
+            .any(|binding| binding.python_name != binding.wire_name)
+            || !raw.is_empty()
+        {
+            out.push_str(
+                "\nPython aliases are translated to wire names automatically. Raw wire keys can be passed as `**{\"key\": value}`.\n",
+            );
+        }
+    }
+
+    if out.len() > MAX_TOOL_HELP_BYTES {
+        let (mut cut, _) = truncate_utf8(&out, MAX_TOOL_HELP_BYTES.saturating_sub(24));
+        if let Some(index) = cut.rfind('\n') {
+            cut.truncate(index + 1);
+        }
+        cut.push_str("# ... help truncated\n");
+        out = cut;
+    }
+    out
 }
 
-/// Render the `ALL_TOOLS` list literal. The mapping keeps the wire name and
-/// the Python name side by side for scripts that dispatch dynamically.
+/// Render the `ALL_TOOLS` list literal. The mapping keeps the wire name, the
+/// Python name, the callable signature, and a short description side by side.
 pub fn render_python_all_tools(catalog: &Catalog) -> String {
     let mut out = String::from("ALL_TOOLS = [\n");
     for tool in catalog.tools() {
         out.push_str(&format!(
-            "    {{\"name\": {}, \"py_name\": {}, \"description\": {}}},\n",
+            "    {{\"name\": {}, \"py_name\": {}, \"signature\": {}, \"description\": {}}},\n",
             json_string(&tool.wire_name),
             json_string(&tool.python_name),
+            json_string(&tool_signature(tool)),
             json_string(&short_description(&tool.description)),
         ));
     }
     out.push_str("]\n");
     cap_to_budget(out)
+}
+
+/// One-line Python callable signature, e.g. `grep(pattern: str, ...) -> Any`.
+pub fn tool_signature(tool: &CatalogTool) -> String {
+    format!("{}({}) -> Any", tool.python_name, render_params(tool))
+}
+
+/// Translated parameter bindings in Python declaration order: required first,
+/// then optional, each sorted by wire property name.
+pub fn tool_param_bindings(tool: &CatalogTool) -> Vec<ParamBinding> {
+    let (names, _) = param_name_map(tool);
+    let mut bindings = Vec::new();
+    for (wire_names, required) in [
+        (tool.required_parameters(), true),
+        (tool.optional_parameters(), false),
+    ] {
+        for wire_name in wire_names {
+            let Some(python_name) = names.get(wire_name) else {
+                continue;
+            };
+            let type_repr = property_schema(tool, wire_name)
+                .map(python_type)
+                .unwrap_or_else(|| "Any".to_string());
+            bindings.push(ParamBinding {
+                python_name: python_name.clone(),
+                wire_name: wire_name.to_string(),
+                required,
+                type_repr,
+            });
+        }
+    }
+    bindings
+}
+
+/// Wire property names that could not be given a safe Python alias (for
+/// example after an alias collision). They remain callable through `**kwargs`.
+pub fn raw_kwarg_names(tool: &CatalogTool) -> Vec<String> {
+    param_name_map(tool).1
+}
+
+/// Lowercased searchable text for a tool's parameters: Python/wire names,
+/// types, descriptions, and raw kwargs.
+pub fn tool_param_search_text(tool: &CatalogTool) -> String {
+    let mut out = String::new();
+    for binding in tool_param_bindings(tool) {
+        out.push_str(&binding.python_name);
+        out.push(' ');
+        if binding.python_name != binding.wire_name {
+            out.push_str(&binding.wire_name);
+            out.push(' ');
+        }
+        out.push_str(&binding.type_repr);
+        out.push(' ');
+        if let Some(description) = property_description(tool, &binding.wire_name) {
+            out.push_str(description);
+            out.push(' ');
+        }
+    }
+    for wire in raw_kwarg_names(tool) {
+        out.push_str(&wire);
+        out.push(' ');
+        if let Some(description) = property_description(tool, &wire) {
+            out.push_str(description);
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// Lightweight deterministic ranking for `search()` and `help(topic)`.
+///
+/// Exact names rank highest, then name prefixes, then token matches across the
+/// tool name, parameters, and description. Returns `None` when any query token
+/// fails to match so multi-word queries stay selective.
+pub fn search_score(
+    wire_name: &str,
+    python_name: &str,
+    description: &str,
+    param_text: &str,
+    query: &str,
+) -> Option<i64> {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let wire_lower = wire_name.to_ascii_lowercase();
+    let python_lower = python_name.to_ascii_lowercase();
+    let description_lower = description.to_ascii_lowercase();
+    let param_lower = param_text.to_ascii_lowercase();
+    let name_tokens = split_terms(&format!("{wire_name} {python_name}"));
+    let param_tokens = split_terms(param_text);
+    let description_tokens = split_terms(description);
+    let query_tokens = split_terms(&query);
+
+    let mut score = 0i64;
+    if query == wire_lower || query == python_lower {
+        score += 1000;
+    } else if wire_lower.starts_with(&query) || python_lower.starts_with(&query) {
+        score += 300;
+    }
+
+    if query_tokens.is_empty() {
+        if wire_lower.contains(&query) || python_lower.contains(&query) {
+            return Some(score + 100);
+        }
+        if param_lower.contains(&query) {
+            return Some(score + 40);
+        }
+        if description_lower.contains(&query) {
+            return Some(score + 10);
+        }
+        return None;
+    }
+
+    for token in &query_tokens {
+        let mut matched = false;
+        if name_tokens.iter().any(|candidate| candidate == token) {
+            score += 120;
+            matched = true;
+        }
+        let name_partial = token.len() >= 2
+            && (name_tokens
+                .iter()
+                .any(|candidate| candidate.contains(token.as_str()))
+                || (token.len() >= 3
+                    && name_tokens
+                        .iter()
+                        .any(|candidate| token.starts_with(candidate.as_str())))
+                || wire_lower.contains(token.as_str())
+                || python_lower.contains(token.as_str()));
+        if name_partial {
+            score += 60;
+            matched = true;
+        }
+        if !matched {
+            if param_tokens.iter().any(|candidate| candidate == token) {
+                score += 40;
+                matched = true;
+            } else if token.len() >= 2
+                && (param_tokens
+                    .iter()
+                    .any(|candidate| candidate.contains(token.as_str()))
+                    || (token.len() >= 3
+                        && param_tokens
+                            .iter()
+                            .any(|candidate| token.starts_with(candidate.as_str()))))
+            {
+                score += 20;
+                matched = true;
+            }
+        }
+        if !matched {
+            if description_tokens.iter().any(|candidate| candidate == token) {
+                score += 12;
+                matched = true;
+            } else if token.len() >= 2
+                && (description_lower.contains(token.as_str())
+                    || (token.len() >= 3
+                        && description_tokens
+                            .iter()
+                            .any(|candidate| token.starts_with(candidate.as_str()))))
+            {
+                score += 6;
+                matched = true;
+            }
+        }
+        if !matched {
+            return None;
+        }
+    }
+
+    if description_lower.contains(&query)
+        || param_lower.contains(&query)
+        || wire_lower.contains(&query)
+        || python_lower.contains(&query)
+    {
+        score += 8;
+    }
+    Some(score)
 }
 
 fn header(catalog: &Catalog) -> String {
@@ -151,50 +428,199 @@ fn header(catalog: &Catalog) -> String {
     )
 }
 
-fn render_params(tool: &CatalogTool) -> String {
+/// Map each schema property to a unique Python parameter name. Valid
+/// identifiers keep their names; non-identifiers and keywords get a normalized
+/// alias (for example `-i` -> `_i`). Collisions fall back to raw `**kwargs`.
+fn param_name_map(tool: &CatalogTool) -> (BTreeMap<String, String>, Vec<String>) {
     let Some(properties) = tool
         .input_schema
         .get("properties")
         .and_then(Value::as_object)
     else {
-        return String::new();
+        return (BTreeMap::new(), Vec::new());
     };
-    if properties.is_empty() {
-        return String::new();
-    }
-    if properties
-        .keys()
-        .any(|name| !is_python_identifier(name.as_str()) || is_python_keyword(name.as_str()))
-    {
-        return "**kwargs".to_string();
-    }
+    let mut keys: Vec<&String> = properties.keys().collect();
+    keys.sort_unstable();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    let mut raw: Vec<String> = Vec::new();
 
-    let required_names = tool.required_parameters();
-    let optional_names = tool.optional_parameters();
-
-    let mut params = Vec::with_capacity(properties.len());
-    for name in required_names {
-        let ty = properties
-            .get(name)
-            .map(python_type)
-            .unwrap_or_else(|| "Any".to_string());
-        params.push(format!("{name}: {ty}"));
+    for key in &keys {
+        let key = key.as_str();
+        if is_python_identifier(key) && !is_python_keyword(key) {
+            used.insert(key.to_string());
+            names.insert(key.to_string(), key.to_string());
+        }
     }
-    for name in optional_names {
-        let ty = properties
-            .get(name)
-            .map(python_type)
-            .unwrap_or_else(|| "Any".to_string());
-        params.push(format!("{name}: {} = None", optional_type(ty)));
+    for key in &keys {
+        let key = key.as_str();
+        if names.contains_key(key) {
+            continue;
+        }
+        let alias = python_identifier(key);
+        if used.insert(alias.clone()) {
+            names.insert(key.to_string(), alias);
+        } else {
+            raw.push(key.to_string());
+        }
+    }
+    (names, raw)
+}
+
+fn append_omitted_footer(out: &mut String, names: &[&str], max_bytes: usize) {
+    let budget = max_bytes.saturating_sub(out.len());
+    if budget == 0 || names.is_empty() {
+        return;
+    }
+    let prefix = format!("# ... {} more: ", names.len());
+    let suffix = "; help(\"name\") / search(\"query\")\n";
+    let full = format!("{prefix}{}{suffix}", names.join(", "));
+    if full.len() <= budget {
+        out.push_str(&full);
+        return;
+    }
+    let tail = format!("...{suffix}");
+    if prefix.len() + tail.len() <= budget {
+        let available = budget - prefix.len() - tail.len();
+        let mut selected = String::new();
+        for name in names {
+            let separator = if selected.is_empty() { "" } else { ", " };
+            if selected.len() + separator.len() + name.len() > available {
+                break;
+            }
+            selected.push_str(separator);
+            selected.push_str(name);
+        }
+        if !selected.is_empty() {
+            out.push_str(&prefix);
+            out.push_str(&selected);
+            out.push_str(&tail);
+            return;
+        }
+    }
+    let minimal = format!("# ... {} more tools\n", names.len());
+    if minimal.len() <= budget {
+        out.push_str(&minimal);
+    } else {
+        let short = format!("# ... {} more\n", names.len());
+        if short.len() <= budget {
+            out.push_str(&short);
+        }
+    }
+}
+
+fn render_params(tool: &CatalogTool) -> String {
+    let bindings = tool_param_bindings(tool);
+    let raw = raw_kwarg_names(tool);
+    let mut params = Vec::with_capacity(bindings.len() + 1);
+    for binding in bindings.iter().filter(|binding| binding.required) {
+        params.push(format!("{}: {}", binding.python_name, binding.type_repr));
+    }
+    for binding in bindings.iter().filter(|binding| !binding.required) {
+        params.push(format!(
+            "{}: {} = None",
+            binding.python_name,
+            optional_type(&binding.type_repr)
+        ));
+    }
+    if !raw.is_empty() {
+        params.push("**kwargs".to_string());
     }
     params.join(", ")
 }
 
-fn optional_type(ty: String) -> String {
+fn signature_line(tool: &CatalogTool) -> String {
+    let signature = tool_signature(tool);
+    let description = short_description(&tool.description);
+    let note = param_note(tool, 120);
+    match (description.is_empty(), note) {
+        (true, None) => signature,
+        (true, Some(note)) => format!("{signature}  # [{note}]"),
+        (false, None) => format!("{signature}  # {description}"),
+        (false, Some(note)) => format!("{signature}  # {description} [{note}]"),
+    }
+}
+
+fn param_note(tool: &CatalogTool, max_chars: usize) -> Option<String> {
+    let bindings = tool_param_bindings(tool);
+    let aliases: Vec<String> = bindings
+        .iter()
+        .filter(|binding| binding.python_name != binding.wire_name)
+        .map(|binding| format!("{}=\"{}\"", binding.python_name, binding.wire_name))
+        .collect();
+    let raw = raw_kwarg_names(tool);
+    let mut parts = Vec::new();
+    if !aliases.is_empty() {
+        parts.push(format!("aliases: {}", aliases.join(", ")));
+    }
+    if !raw.is_empty() {
+        let quoted: Vec<String> = raw.iter().map(|name| format!("\"{name}\"")).collect();
+        parts.push(format!("raw kwargs: {}", quoted.join(", ")));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&parts.join("; "), max_chars))
+    }
+}
+
+fn optional_type(ty: &str) -> String {
     if ty.split(" | ").any(|part| part == "None") {
-        ty
+        ty.to_string()
     } else {
         format!("{ty} | None")
+    }
+}
+
+fn property_schema<'a>(tool: &'a CatalogTool, name: &str) -> Option<&'a Value> {
+    tool.input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .and_then(|properties| properties.get(name))
+}
+
+fn property_description<'a>(tool: &'a CatalogTool, name: &str) -> Option<&'a str> {
+    property_schema(tool, name)
+        .and_then(|schema| schema.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+}
+
+fn append_indented_description(out: &mut String, description: &str, indent: usize) {
+    let pad = " ".repeat(indent);
+    for line in description.lines().take(12) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        out.push_str(&pad);
+        out.push_str(&truncate_chars(line, MAX_PARAM_DESCRIPTION_CHARS));
+        out.push('\n');
+    }
+}
+
+fn constraint_summary(schema: &Value) -> Option<String> {
+    let schema = schema.as_object()?;
+    let mut parts = Vec::new();
+    for key in [
+        "enum",
+        "default",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "format",
+    ] {
+        if let Some(value) = schema.get(key) {
+            parts.push(format!("@{key} {}", compact_json(value)));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("[{}]", parts.join(" ")))
     }
 }
 
@@ -243,19 +669,22 @@ fn json_type(name: &str) -> &'static str {
 }
 
 fn param_tags(tool: &CatalogTool) -> Vec<String> {
-    let Some(properties) = tool
-        .input_schema
-        .get("properties")
-        .and_then(Value::as_object)
-    else {
-        return Vec::new();
-    };
-    let mut names: Vec<&String> = properties.keys().collect();
-    names.sort_unstable();
-
+    let bindings = tool_param_bindings(tool);
     let mut tags = Vec::new();
-    for name in names {
-        let Some(schema) = properties.get(name).and_then(Value::as_object) else {
+    for binding in &bindings {
+        if binding.python_name != binding.wire_name {
+            tags.push(format!(
+                "# @alias {} -> \"{}\"",
+                binding.python_name, binding.wire_name
+            ));
+        }
+    }
+    for wire in raw_kwarg_names(tool) {
+        tags.push(format!("# @raw_kwarg \"{wire}\""));
+    }
+    for binding in &bindings {
+        let Some(schema) = property_schema(tool, &binding.wire_name).and_then(Value::as_object)
+        else {
             continue;
         };
         let constraints = [
@@ -271,7 +700,7 @@ fn param_tags(tool: &CatalogTool) -> Vec<String> {
         if !constraints.iter().any(|key| schema.get(*key).is_some()) {
             continue;
         }
-        let mut parts = vec![format!("# @param {name}")];
+        let mut parts = vec![format!("# @param {}", binding.python_name)];
         if let Some(ty) = schema.get("type") {
             if let Some(ty) = ty.as_str() {
                 parts.push(format!("@{ty}"));
@@ -310,6 +739,30 @@ fn compact_json(value: &Value) -> String {
 
 fn json_string(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn split_terms(text: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase()
+                && current
+                    .chars()
+                    .last()
+                    .is_some_and(|previous| previous.is_ascii_lowercase())
+            {
+                terms.push(std::mem::take(&mut current));
+            }
+            current.push(ch.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            terms.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        terms.push(current);
+    }
+    terms
 }
 
 fn cap_to_budget(text: String) -> String {
@@ -368,6 +821,34 @@ mod tests {
         )
     }
 
+    fn grep_with_flags() -> CatalogTool {
+        CatalogTool::new(
+            "grep",
+            "Search file contents.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Regular expression pattern to search for."
+                    },
+                    "glob": {"type": "string"},
+                    "-A": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Lines to show after each match."
+                    },
+                    "-i": {
+                        "type": "boolean",
+                        "description": "Case insensitive search."
+                    }
+                },
+                "required": ["pattern"]
+            }),
+            true,
+        )
+    }
+
     fn catalog(tools: Vec<CatalogTool>) -> Catalog {
         Catalog::new(tools).unwrap()
     }
@@ -401,35 +882,97 @@ mod tests {
     }
 
     #[test]
-    fn non_identifier_parameters_fall_back_to_kwargs() {
+    fn non_identifier_parameters_get_python_aliases() {
+        let rendered = render_python_stubs(&catalog(vec![grep_with_flags()]));
+        assert!(rendered.contains(
+            "def grep(pattern: str, _A: int | None = None, _i: bool | None = None, glob: str | None = None) -> Any: ..."
+        ));
+        assert!(rendered.contains("# @alias _A -> \"-A\""));
+        assert!(rendered.contains("# @alias _i -> \"-i\""));
+        assert!(!rendered.contains("**kwargs"));
+    }
+
+    #[test]
+    fn alias_collisions_fall_back_to_raw_kwargs() {
         let tool = CatalogTool::new(
-            "mcp__server__tool",
-            "MCP tool.",
+            "foo",
+            "Foo.",
             json!({
                 "type": "object",
-                "properties": {"x-trace": {"type": "string"}},
-                "required": ["x-trace"]
+                "properties": {
+                    "_i": {"type": "string"},
+                    "-i": {"type": "boolean"}
+                },
+                "required": ["_i"]
             }),
-            false,
+            true,
         );
         let rendered = render_python_stubs(&catalog(vec![tool]));
-        assert!(rendered.contains("def mcp__server__tool(**kwargs) -> Any: ..."));
+        assert!(rendered.contains("def foo(_i: str, **kwargs) -> Any: ..."));
+        assert!(rendered.contains("# @raw_kwarg \"-i\""));
     }
 
     #[test]
     fn help_is_one_line_per_tool() {
         let help = render_help(&catalog(vec![read_file(), grep()]));
-        assert!(help.contains("# codemode catalog v2 (digest: "));
-        assert!(help.contains("grep(pattern: str, glob: str | None = None, path: str | None = None) - Search file contents."));
-        assert!(help.contains("read_file(target_file: str, limit: int | None = None, offset: int | None = None) - Read a file from the workspace."));
+        assert!(help.contains("# codemode catalog v3 (digest: "));
+        assert!(help.contains(
+            "grep(pattern: str, glob: str | None = None, path: str | None = None) - Search file contents."
+        ));
+        assert!(help.contains(
+            "read_file(target_file: str, limit: int | None = None, offset: int | None = None) - Read a file from the workspace."
+        ));
+        assert!(help.contains("help(\"name\") shows parameters"));
     }
 
     #[test]
-    fn all_tools_lists_wire_and_python_names() {
+    fn tool_help_includes_parameter_details_and_alias_mapping() {
+        let help = render_tool_help(&grep_with_flags());
+        assert!(help.contains("grep(pattern: str, _A: int | None = None, _i: bool | None = None, glob: str | None = None) -> Any"));
+        assert!(help.contains("Search file contents."));
+        assert!(help.contains("- pattern: str (required)"));
+        assert!(help.contains("Regular expression pattern to search for."));
+        assert!(help.contains("- _i: bool | None = None [wire name: \"-i\"]"));
+        assert!(help.contains("Case insensitive search."));
+        assert!(help.contains("- _A: int | None = None [wire name: \"-A\"] [@minimum 0]"));
+        assert!(help.contains("Python aliases are translated to wire names automatically"));
+    }
+
+    #[test]
+    fn search_scores_names_parameters_and_descriptions() {
+        let name_exact = search_score("read_file", "read_file", "Read a file.", "", "read_file")
+            .expect("exact name");
+        let description = search_score(
+            "grep",
+            "grep",
+            "Search file contents.",
+            "pattern str -i bool Case insensitive search.",
+            "case insensitive",
+        )
+        .expect("parameter description");
+        let parameter = search_score(
+            "grep",
+            "grep",
+            "Search file contents.",
+            "pattern str -i bool Case insensitive search.",
+            "-i",
+        )
+        .expect("parameter name");
+        assert!(name_exact > description);
+        assert!(parameter > 0);
+        assert!(description > 0);
+        let plural = search_score("read_file", "read_file", "Read a file.", "", "read files")
+            .expect("plural token");
+        assert!(plural > 0);
+        assert!(search_score("grep", "grep", "Search file contents.", "", "zzzz").is_none());
+    }
+
+    #[test]
+    fn all_tools_lists_wire_python_and_signature_names() {
         let rendered = render_python_all_tools(&catalog(vec![read_file()]));
         assert!(rendered.starts_with("ALL_TOOLS = [\n"));
         assert!(rendered.contains(
-            "{\"name\": \"read_file\", \"py_name\": \"read_file\", \"description\": \"Read a file from the workspace.\"}"
+            "{\"name\": \"read_file\", \"py_name\": \"read_file\", \"signature\": \"read_file(target_file: str, limit: int | None = None, offset: int | None = None) -> Any\", \"description\": \"Read a file from the workspace.\"}"
         ));
     }
 
@@ -445,7 +988,7 @@ mod tests {
     fn catalog_prompt_puts_pinned_tools_first_and_stays_budgeted() {
         let catalog = catalog(vec![read_file(), grep()]);
         let prompt = render_catalog_prompt(&catalog, &["read_file".to_string()], 4096);
-        assert!(prompt.starts_with("# codemode catalog v2 (digest: "));
+        assert!(prompt.starts_with("# codemode catalog v3 (digest: "));
         let read_at = prompt.find("read_file(").expect("read_file line");
         let grep_at = prompt.find("grep(").expect("grep line");
         assert!(read_at < grep_at, "{prompt}");
@@ -453,6 +996,33 @@ mod tests {
 
         let tiny = render_catalog_prompt(&catalog, &["read_file".to_string()], 120);
         assert!(tiny.len() <= 120);
+    }
+
+    #[test]
+    fn omitted_tools_footer_lists_remaining_names_within_budget() {
+        let tools: Vec<CatalogTool> = (0..6)
+            .map(|index| {
+                CatalogTool::new(
+                    format!("t{index}"),
+                    format!("Tool {index}."),
+                    json!({"type": "object", "properties": {}}),
+                    true,
+                )
+            })
+            .collect();
+        let catalog = catalog(tools);
+        let prompt = render_catalog_prompt(&catalog, &[], 260);
+        assert!(prompt.len() <= 260, "{prompt}");
+        assert!(prompt.contains("more:"), "{prompt}");
+        assert!(prompt.contains("help(\"name\")"), "{prompt}");
+        assert!(prompt.contains("t4") || prompt.contains("t5"), "{prompt}");
+    }
+
+    #[test]
+    fn catalog_prompt_notes_aliases_for_flag_parameters() {
+        let prompt = render_catalog_prompt(&catalog(vec![grep_with_flags()]), &[], 4096);
+        assert!(prompt.contains("_i: bool | None = None"), "{prompt}");
+        assert!(prompt.contains("aliases: _A=\"-A\", _i=\"-i\""), "{prompt}");
     }
 
     #[test]

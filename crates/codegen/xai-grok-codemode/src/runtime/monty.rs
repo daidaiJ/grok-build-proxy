@@ -18,6 +18,10 @@ use num_bigint::BigInt;
 use serde_json::Value;
 
 use crate::catalog::CatalogTool;
+use crate::declarations::{
+    raw_kwarg_names, render_tool_help, search_score, tool_param_bindings, tool_param_search_text,
+    tool_signature,
+};
 use crate::names::{
     ALL_TOOLS_CONSTANT, EXIT_FUNCTION, HELP_FUNCTION, HELPER_FUNCTIONS, IMAGE_FUNCTION,
     LOAD_FUNCTION, SEARCH_FUNCTION, STORE_FUNCTION, TEXT_FUNCTION, YIELD_FUNCTION,
@@ -35,9 +39,20 @@ use crate::types::{
 pub struct MontyTool {
     pub wire_name: String,
     pub python_name: String,
+    /// Wire parameter names in Python positional order.
     pub parameters: Vec<String>,
+    /// Python keyword alias -> wire property name for normalized parameters.
+    pub keyword_aliases: Vec<(String, String)>,
     pub description: String,
     pub read_only: bool,
+    /// One-line callable signature rendered from the catalog schema.
+    pub signature: String,
+    /// Detailed help body (signature, description, parameters).
+    pub help_doc: String,
+    /// Searchable parameter text (names, aliases, descriptions).
+    pub param_text: String,
+    /// Wire names that remain raw `**kwargs` because no safe alias exists.
+    pub raw_kwargs: Vec<String>,
 }
 
 impl MontyTool {
@@ -50,26 +65,103 @@ impl MontyTool {
             wire_name: wire_name.into(),
             python_name: python_name.into(),
             parameters: parameters.into_iter().collect(),
+            keyword_aliases: Vec::new(),
             description: String::new(),
             read_only: false,
+            signature: String::new(),
+            help_doc: String::new(),
+            param_text: String::new(),
+            raw_kwargs: Vec::new(),
         }
     }
 
     /// Mirror the stub declaration order: required parameters, then optional.
     pub fn from_catalog(tool: &CatalogTool) -> Self {
-        let mut parameters: Vec<String> = tool
-            .required_parameters()
-            .into_iter()
-            .map(str::to_string)
+        let bindings = tool_param_bindings(tool);
+        let parameters = bindings
+            .iter()
+            .map(|binding| binding.wire_name.clone())
             .collect();
-        parameters.extend(tool.optional_parameters().into_iter().map(str::to_string));
+        let keyword_aliases = bindings
+            .iter()
+            .filter(|binding| binding.python_name != binding.wire_name)
+            .map(|binding| (binding.python_name.clone(), binding.wire_name.clone()))
+            .collect();
         Self {
             wire_name: tool.wire_name.clone(),
             python_name: tool.python_name.clone(),
             parameters,
+            keyword_aliases,
             description: tool.description.clone(),
             read_only: tool.read_only,
+            signature: tool_signature(tool),
+            help_doc: render_tool_help(tool),
+            param_text: tool_param_search_text(tool),
+            raw_kwargs: raw_kwarg_names(tool),
         }
+    }
+
+    fn signature(&self) -> String {
+        if !self.signature.is_empty() {
+            return self.signature.clone();
+        }
+        if self.parameters.is_empty() {
+            return format!("{}() -> Any", self.python_name);
+        }
+        let params = self
+            .parameters
+            .iter()
+            .map(|name| format!("{name}: Any"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{}({params}) -> Any", self.python_name)
+    }
+
+    fn compact_note(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.keyword_aliases.is_empty() {
+            let aliases = self
+                .keyword_aliases
+                .iter()
+                .map(|(python_name, wire_name)| format!("{python_name}=\"{wire_name}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("aliases: {aliases}"));
+        }
+        if !self.raw_kwargs.is_empty() {
+            let raw = self
+                .raw_kwargs
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("raw kwargs: {raw}"));
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        let note = parts.join("; ");
+        if note.len() <= 200 {
+            note
+        } else {
+            let (mut cut, _) = crate::result::truncate_utf8(&note, 197);
+            cut.push_str("...");
+            cut
+        }
+    }
+
+    fn compact_line(&self) -> String {
+        let description = first_line(&self.description, 160);
+        let mut line = if description.is_empty() {
+            self.signature()
+        } else {
+            format!("{} - {description}", self.signature())
+        };
+        let note = self.compact_note();
+        if !note.is_empty() {
+            line.push_str(&format!(" [{note}]"));
+        }
+        line
     }
 }
 
@@ -226,26 +318,123 @@ impl MontyRuntime {
         }
     }
 
-    fn filtered_help(&self, topic: Option<&str>) -> String {
-        let Some(topic) = topic.filter(|topic| !topic.is_empty()) else {
-            return self.help_text.clone();
-        };
+    fn help_header(&self) -> Option<&str> {
+        self.help_text
+            .lines()
+            .next()
+            .filter(|line| line.starts_with("# codemode catalog"))
+    }
+
+    fn filter_help_lines(&self, needle_lower: &str) -> String {
         let mut out = String::new();
         let mut matched = 0usize;
         for line in self.help_text.lines() {
             if line.starts_with("# codemode catalog") {
                 out.push_str(line);
                 out.push('\n');
-            } else if line.to_ascii_lowercase().contains(topic) {
+            } else if line.to_ascii_lowercase().contains(needle_lower) {
                 out.push_str(line);
                 out.push('\n');
                 matched += 1;
             }
         }
         if matched == 0 {
-            return format!(
-                "# no tools matching `{topic}`; call search(\"{topic}\") or help() for the full list\n"
-            );
+            return self.no_help_match(needle_lower);
+        }
+        out
+    }
+
+    fn no_help_match(&self, topic: &str) -> String {
+        let mut candidates: Vec<&str> = Vec::new();
+        for tool in &self.tools {
+            candidates.push(tool.wire_name.as_str());
+            candidates.push(tool.python_name.as_str());
+        }
+        for name in &self.direct_only {
+            candidates.push(name.as_str());
+        }
+        let suggestions = suggest_names(topic, candidates);
+        let mut message = format!(
+            "# no tools matching `{topic}`; call search(\"{topic}\") or help() for the full list\n"
+        );
+        if !suggestions.is_empty() {
+            message.push_str(&format!("# did you mean: {}?\n", suggestions.join(", ")));
+        }
+        message
+    }
+
+    fn filtered_help(&self, topic: Option<&str>) -> String {
+        let Some(topic) = topic.map(str::trim).filter(|topic| !topic.is_empty()) else {
+            return self.help_text.clone();
+        };
+        if let Some(tool) = self.tools.iter().find(|tool| {
+            tool.wire_name.eq_ignore_ascii_case(topic)
+                || tool.python_name.eq_ignore_ascii_case(topic)
+        }) {
+            if tool.help_doc.is_empty() {
+                return self.filter_help_lines(&topic.to_ascii_lowercase());
+            }
+            let mut out = String::new();
+            if let Some(header) = self.help_header() {
+                out.push_str(header);
+                out.push('\n');
+            }
+            out.push_str(&tool.help_doc);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            return out;
+        }
+
+        let mut hits: Vec<(i64, &MontyTool)> = self
+            .tools
+            .iter()
+            .filter_map(|tool| {
+                search_score(
+                    &tool.wire_name,
+                    &tool.python_name,
+                    &tool.description,
+                    &tool.param_text,
+                    topic,
+                )
+                .map(|score| (score, tool))
+            })
+            .collect();
+        hits.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.wire_name.cmp(&right.1.wire_name))
+        });
+        let mut direct_hits: Vec<(i64, &str)> = self
+            .direct_only
+            .iter()
+            .filter_map(|name| {
+                search_score(name, name, "", "", topic).map(|score| (score, name.as_str()))
+            })
+            .collect();
+        direct_hits.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.cmp(right.1))
+        });
+        if hits.is_empty() && direct_hits.is_empty() {
+            return self.no_help_match(topic);
+        }
+        let mut out = String::new();
+        if let Some(header) = self.help_header() {
+            out.push_str(header);
+            out.push('\n');
+        }
+        for (_, tool) in hits.into_iter().take(20) {
+            out.push_str(&tool.compact_line());
+            out.push('\n');
+        }
+        for (_, name) in direct_hits.into_iter().take(5) {
+            out.push_str(&format!(
+                "# {name}: direct tool — call it directly; not callable inside codemode\n"
+            ));
         }
         out
     }
@@ -281,33 +470,74 @@ impl MontyRuntime {
                         Some(query) => query.to_string(),
                         None => {
                             return InternalCall::Value(Err(type_error(
-                                "search(query) expects a string query",
+                                "search(query, limit=10) expects a string query",
                             )));
                         }
                     },
                     None => String::new(),
                 };
-                let needle = query.to_ascii_lowercase();
-                let items: Vec<Value> = self
-                    .tools
-                    .iter()
-                    .filter(|tool| {
-                        needle.is_empty()
-                            || format!(
-                                "{} {} {}",
-                                tool.wire_name, tool.python_name, tool.description
-                            )
-                            .to_ascii_lowercase()
-                            .contains(&needle)
-                    })
-                    .map(|tool| {
-                        serde_json::json!({
-                            "name": tool.wire_name,
-                            "py_name": tool.python_name,
-                            "description": first_line(&tool.description, 160),
-                            "read_only": tool.read_only,
-                        })
-                    })
+                let limit = match helper_arg(args, 1, "limit") {
+                    Some(value) => match value.as_int() {
+                        Some(raw) => raw.clamp(1, 50) as usize,
+                        None => {
+                            return InternalCall::Value(Err(type_error(
+                                "search(query, limit=10) expects an integer limit",
+                            )));
+                        }
+                    },
+                    None => 10,
+                };
+                let mut hits: Vec<(i64, String, Value)> = Vec::new();
+                for tool in &self.tools {
+                    if let Some(score) = search_score(
+                        &tool.wire_name,
+                        &tool.python_name,
+                        &tool.description,
+                        &tool.param_text,
+                        &query,
+                    ) {
+                        hits.push((
+                            score,
+                            tool.wire_name.clone(),
+                            serde_json::json!({
+                                "name": tool.wire_name,
+                                "py_name": tool.python_name,
+                                "signature": tool.signature(),
+                                "description": first_line(&tool.description, 160),
+                                "read_only": tool.read_only,
+                                "callable": true,
+                            }),
+                        ));
+                    }
+                }
+                if !query.trim().is_empty() {
+                    for name in &self.direct_only {
+                        if let Some(score) = search_score(name, name, "", "", &query) {
+                            hits.push((
+                                score.saturating_sub(1),
+                                name.clone(),
+                                serde_json::json!({
+                                    "name": name,
+                                    "py_name": Value::Null,
+                                    "signature": Value::Null,
+                                    "description": "Direct tool: call it directly; not callable inside codemode.",
+                                    "read_only": Value::Null,
+                                    "callable": false,
+                                }),
+                            ));
+                        }
+                    }
+                }
+                hits.sort_by(|left, right| {
+                    right
+                        .0
+                        .cmp(&left.0)
+                        .then_with(|| left.1.cmp(&right.1))
+                });
+                let items: Vec<Value> = hits
+                    .into_iter()
+                    .take(limit)
+                    .map(|(_, _, item)| item)
                     .collect();
                 InternalCall::Value(Ok(json_to_monty(&Value::Array(items))))
             }
@@ -628,6 +858,7 @@ impl CodeRuntime for MontyRuntime {
                             };
                             let wire_name = tool.wire_name.clone();
                             let parameters = tool.parameters.clone();
+                            let keyword_aliases = tool.keyword_aliases.clone();
 
                             if seq == u32::MAX {
                                 let _ = call.abort(
@@ -661,7 +892,7 @@ impl CodeRuntime for MontyRuntime {
                                 );
                             }
 
-                            let args = call_args_to_json(&call.args, &parameters);
+                            let args = call_args_to_json(&call.args, &parameters, &keyword_aliases);
                             if call.allow_eager_await {
                                 let call_started = Instant::now();
                                 let response = host.call(&wire_name, args.clone());
@@ -1053,7 +1284,11 @@ pub(super) fn host_error_to_exception(error: &HostCallError) -> MontyException {
     MontyException::new(exc_type, Some(message))
 }
 
-pub(super) fn call_args_to_json(args: &CallArgs, parameter_names: &[String]) -> Value {
+pub(super) fn call_args_to_json(
+    args: &CallArgs,
+    parameter_names: &[String],
+    keyword_aliases: &[(String, String)],
+) -> Value {
     let mut map = serde_json::Map::new();
     for (index, value) in args.args().enumerate() {
         let name = parameter_names
@@ -1063,11 +1298,16 @@ pub(super) fn call_args_to_json(args: &CallArgs, parameter_names: &[String]) -> 
         map.insert(name.to_string(), monty_to_json(value));
     }
     for (key, value) in args.kwargs() {
-        let key = key
+        let raw_key = key
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| key.py_repr());
-        map.insert(key, monty_to_json(value));
+        let wire_key = keyword_aliases
+            .iter()
+            .find(|(python_name, _)| python_name == &raw_key)
+            .map(|(_, wire_name)| wire_name.clone())
+            .unwrap_or(raw_key);
+        map.insert(wire_key, monty_to_json(value));
     }
     Value::Object(map)
 }
@@ -1232,14 +1472,10 @@ mod tests {
 
     #[test]
     fn search_and_help_topics_filter_tools() {
-        let mut runtime = MontyRuntime::new(vec![MontyTool {
-            wire_name: "read_file".to_string(),
-            python_name: "read_file".to_string(),
-            parameters: vec!["target_file".to_string()],
-            description: "Read a file from the workspace.".to_string(),
-            read_only: true,
-        }])
-        .with_help(
+        let mut tool = MontyTool::new("read_file", "read_file", ["target_file".to_string()]);
+        tool.description = "Read a file from the workspace.".to_string();
+        tool.read_only = true;
+        let mut runtime = MontyRuntime::new(vec![tool]).with_help(
             "# codemode catalog v2 (digest: d)\nread_file(target_file: str) - Read a file from the workspace.\n",
             json!([]),
         );
@@ -1255,9 +1491,103 @@ mod tests {
             Some(json!([
                 1,
                 0,
-                "# codemode catalog v2 (digest: d)\nread_file(target_file: str) - Read a file from the workspace.\n"
+                "# codemode catalog v2 (digest: d)\nread_file(target_file: Any) -> Any - Read a file from the workspace.\n"
             ]))
         );
+    }
+
+    #[test]
+    fn catalog_tools_expose_aliases_detailed_help_and_search_metadata() {
+        let tool = CatalogTool::new(
+            "grep",
+            "Search file contents.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Regular expression pattern."
+                    },
+                    "-i": {
+                        "type": "boolean",
+                        "description": "Case insensitive search."
+                    }
+                },
+                "required": ["pattern"]
+            }),
+            true,
+        );
+        let mut runtime =
+            MontyRuntime::new(vec![MontyTool::from_catalog(&tool)]).with_help("help", json!([]));
+        let mut bridge = RecordingBridge::new(vec![
+            Ok(json!({"ok": 1})),
+            Ok(json!({"ok": 2})),
+        ]);
+        let result = run_request(
+            &mut runtime,
+            &request(
+                "a = grep(pattern='x', _i=True)\nb = grep(pattern='y', **{'-i': False})\nreturn [a, b]",
+            ),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(
+            bridge.calls().first().map(|call| &call.args),
+            Some(&json!({"pattern": "x", "-i": true}))
+        );
+        assert_eq!(
+            bridge.calls().get(1).map(|call| &call.args),
+            Some(&json!({"pattern": "y", "-i": false}))
+        );
+
+        let mut bridge = RecordingBridge::default();
+        let docs = run_request(
+            &mut runtime,
+            &request("return [help('grep'), search('case insensitive')]"),
+            &mut bridge,
+        );
+        assert!(docs.error.is_none(), "{docs:?}");
+        let value = docs.value.expect("value");
+        let help = value
+            .get(0)
+            .and_then(Value::as_str)
+            .expect("help string");
+        assert!(help.contains("Parameters:"), "{help}");
+        assert!(help.contains("[wire name: \"-i\"]"), "{help}");
+        assert!(help.contains("Case insensitive search."), "{help}");
+        let search = value.get(1).and_then(Value::as_array).expect("search list");
+        assert_eq!(search.len(), 1);
+        let first = search.first().expect("first hit");
+        assert_eq!(first.get("callable"), Some(&json!(true)));
+        assert!(first
+            .get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|signature| signature.contains("_i: bool | None = None")));
+    }
+
+    #[test]
+    fn search_and_help_surface_direct_only_tools_as_not_callable() {
+        let mut runtime = MontyRuntime::new(vec![]).with_help(
+            "# codemode catalog v3 (digest: d)\n",
+            json!([]),
+        );
+        runtime = runtime.with_direct_only(["monitor".to_string()]);
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("return [search('monitor'), help('monitor')]"),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        let value = result.value.expect("value");
+        let search = value.get(0).and_then(Value::as_array).expect("search list");
+        assert_eq!(search.len(), 1);
+        assert_eq!(
+            search.first().and_then(|hit| hit.get("callable")),
+            Some(&json!(false))
+        );
+        let help = value.get(1).and_then(Value::as_str).expect("help string");
+        assert!(help.contains("direct tool"), "{help}");
     }
 
     #[test]

@@ -6,7 +6,7 @@ when-to-use: A turn needs 2+ tool calls (read/write/edit/search/terminal/MCP), b
 
 # Code Mode 使用引导
 
-`codemode` 在 Monty（Python 子集）里执行脚本，脚本可以调用本会话的全部脚本化工具：读、写、编辑、删除、移动、搜索、终端、LSP、memory、web 和所有 MCP 工具。只有 `return` 值、`print`/`text()` 输出、warnings 和出错/多调用时的短 trace 回到对话；中间结果留在脚本里。
+`codemode` 在 Monty（Python 子集）里执行脚本，脚本可以调用本会话的全部脚本化工具：读、写、编辑、删除、移动、搜索、终端、LSP、Skill、后台任务、memory、web 和所有 MCP 工具。只有 `return` 值、`print`/`text()` 输出、warnings 和出错/多调用时的短 trace 回到对话；中间结果留在脚本里。
 
 ## 何时优先用
 
@@ -27,10 +27,11 @@ when-to-use: A turn needs 2+ tool calls (read/write/edit/search/terminal/MCP), b
 
 ## 工具契约与静态目录
 
-- 工具签名已静态注入在 `codemode` 工具描述里（pinned 工具优先：`read_file`、`search_replace`、`run_terminal_cmd`、`grep`、`list_dir`），无需先猜；完整目录可用 `help()`、`help("topic")`、`search("keyword")`，`ALL_TOOLS` 列出 wire 名与说明。
+- 工具签名已静态注入在 `codemode` 工具描述里（pinned 工具优先：`read_file`、`search_replace`、`run_terminal_command`、`grep`、`list_dir`），无需先猜；被预算截断的其余工具名会列在 footer，可用 `help("name")` 看完整参数说明，用 `search("keyword", limit=10)` 做按名称/描述/参数排序的检索（结果含 `signature` 和 `callable`），`ALL_TOOLS` 列出 wire 名、签名和简述。
 - 调用方式与直接工具同名同参数：`read_file(target_file="Cargo.toml", limit=80)`；
+- 如果 schema 参数名不是合法 Python 标识符（如 grep 的 `-i`/`-A`），会生成归一化别名并在签名/`help("name")` 中标注（如 `-i` → `_i`）；可以直接用别名调用 `grep(pattern="x", _i=True)`，也可以用 `**{"-i": True}` 传原始 key；
 - 每个工具返回 `{"text": "...", "output": ...}`：`["text"]` 是模型可见文本，`["output"]` 是结构化输出；
-- 未知名字会报 `NameError` 并给出相近工具名；如果是只能直接调用的工具（如 `task`），错误会明确提示改用直接工具；
+- 未知名字会报 `NameError` 并给出相近工具名；`search`/`help` 对只能直接调用的工具会标记 `callable: false` 或给出 direct-tool 提示；
 - 嵌套调用经过与直接调用相同的 PreToolUse hook、plan-mode、权限审批、dispatch 和 PostToolUse hook；被拒绝或工具失败抛 Python 异常，可 `try/except` 捕获后回退。
 
 ## 用法模板
@@ -90,7 +91,7 @@ return {"files": len(files), "last": load("last_count")}
 
 ## 辅助函数（不计工具调用次数）
 
-- `help(topic?)` / `search(query)` / `ALL_TOOLS`：静态目录检索；
+- `help("name")` 返回完整参数文档；`help(topic)` 返回排序后的匹配项；`search(query, limit=10)` 按名称/描述/参数检索并返回 `signature`、`callable`；`ALL_TOOLS` 列出 wire 名、签名与简述；
 - `text(value)`：把文本追加到 `output` 并返回字符串；
 - `image(data_uri)`：登记 base64 图片 data URI（每次最多 5 张，追加在结果文本末尾）；
 - `exit(value)`：提前结束脚本并返回 value；
@@ -108,7 +109,7 @@ return {"files": len(files), "last": load("last_count")}
 ## 失败回退
 
 1. 单次调用或编排/计划类工具：立即改用直接工具；
-2. 名字不确定：看工具描述里的静态签名，或 `search("keyword")` / `help("topic")`；
+2. 名字不确定：看工具描述里的静态签名，或 `search("keyword", limit=10)` / `help("name")`；
 3. 写/编辑/终端被权限、plan-mode 或 hook 拒绝：把原因带回，改直接工具或向用户确认；
 4. 输出超 32 KiB：缩小返回值（只回传字段/计数/前 N 行）；
 5. 异步脚本报 awaitable 类型错误：检查是否漏了 `await`，或脚本里混用了同步与异步调用（不确定就改回同步逐次调用）；

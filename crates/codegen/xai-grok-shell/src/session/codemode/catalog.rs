@@ -8,7 +8,9 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
-use xai_grok_codemode::{Catalog, CatalogTool, render_catalog_prompt, render_help};
+use xai_grok_codemode::{
+    Catalog, CatalogTool, render_catalog_prompt, render_help, tool_signature,
+};
 use xai_grok_tools::implementations::grok_build::codemode::{
     CODEMODE_TOOL_NAME, CodemodeExposure, CodemodeRuntimeConfig, is_scriptable_tool,
 };
@@ -76,6 +78,7 @@ impl SessionCatalog {
                     json!({
                         "name": tool.wire_name,
                         "py_name": tool.python_name,
+                        "signature": tool_signature(tool),
                         "description": short_description(&tool.description),
                     })
                 })
@@ -153,6 +156,10 @@ mod tests {
             ToolKind::Delete,
             ToolKind::Move,
             ToolKind::Execute,
+            ToolKind::Skill,
+            ToolKind::BackgroundTaskAction,
+            ToolKind::WaitTasksAction,
+            ToolKind::KillTaskAction,
         ] {
             assert!(
                 is_scriptable("tool", Some(&identity(kind, false))),

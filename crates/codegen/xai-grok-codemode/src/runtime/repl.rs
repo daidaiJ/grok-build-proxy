@@ -329,6 +329,7 @@ impl ReplSession {
                             };
                             let wire_name = tool.wire_name.clone();
                             let parameters = tool.parameters.clone();
+                            let keyword_aliases = tool.keyword_aliases.clone();
 
                             if seq == u32::MAX {
                                 let error = MontyException::new(
@@ -373,7 +374,7 @@ impl ReplSession {
                                 };
                             }
 
-                            let args = call_args_to_json(&call.args, &parameters);
+                            let args = call_args_to_json(&call.args, &parameters, &keyword_aliases);
                             if call.allow_eager_await {
                                 let call_started = Instant::now();
                                 let response = host.call(&wire_name, args.clone());

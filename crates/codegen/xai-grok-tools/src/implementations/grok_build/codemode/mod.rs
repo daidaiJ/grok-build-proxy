@@ -211,6 +211,10 @@ const SCRIPTABLE_KINDS: &[ToolKind] = &[
     ToolKind::Execute,
     ToolKind::ListDir,
     ToolKind::List,
+    ToolKind::Skill,
+    ToolKind::BackgroundTaskAction,
+    ToolKind::WaitTasksAction,
+    ToolKind::KillTaskAction,
     ToolKind::MemorySearch,
     ToolKind::MemoryGet,
     ToolKind::WebSearch,
@@ -312,7 +316,7 @@ impl CodeModeAction {
 pub struct CodeModeToolInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Python (Monty subset) script. Call tools by their catalog names (the signatures are listed below), use `help(topic)`/`search(query)` for details and `ALL_TOOLS` for wire names, and `return` a JSON-serializable value. `print()` output is captured. Nested tool calls pass through the same permission, plan-mode, and hook checks as direct calls. A bare script string is also accepted as the whole input."
+        description = "Python (Monty subset) script. Call tools by their catalog names (the signatures are listed below), use `help(\"name\")` for full parameter docs, `help(topic)`/`search(query, limit=10)` for ranked discovery, and `ALL_TOOLS` for wire names plus signatures, then `return` a JSON-serializable value. `print()` output is captured. Nested tool calls pass through the same permission, plan-mode, and hook checks as direct calls. A bare script string is also accepted as the whole input."
     )]
     pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -479,10 +483,10 @@ impl crate::types::tool_metadata::ToolMetadata for CodeModeTool {
     fn description_template(&self) -> &str {
         r#"Run a Python (Monty subset) script that calls this session's read/write/edit/search/terminal/MCP tools as functions. Use it when a task needs **2+ tool calls**, batch reads/searches, MCP pagination, or code-side filtering/aggregation before returning a small result to the conversation. For a single read, edit, or shell command, call the direct tool instead.
 
-The tool signatures available in this session are listed below (pinned tools first; the full list can be fetched at runtime with `help(topic)` or `search("keyword")`, and `ALL_TOOLS` lists wire names). Call tools with the same names and parameters as the direct tools; each returns `{"text": "...", "output": ...}`. Nested calls pass through the same permission, plan-mode, and hook gates as direct calls. Write/edit/terminal tools are available inside scripts too; orchestration tools (task/workflow/plan/ask/monitor/scheduler) stay direct-only and an unknown name error tells you to call them directly.
+The tool signatures available in this session are listed below (pinned tools first; the full list can be fetched at runtime with `help("name")` for full parameter details or `search("query", limit=10)` for ranked matches, and `ALL_TOOLS` lists wire names plus signatures). Parameter names that are not valid Python identifiers are exposed as normalized aliases (for example `-i` becomes `_i`); pass aliases as normal keyword arguments or pass raw wire keys with `**{"-i": true}`. Call tools with the same names and parameters as the direct tools; each returns `{"text": "...", "output": ...}`. Nested calls pass through the same permission, plan-mode, and hook gates as direct calls. Write/edit/terminal/Skill/background-task tools are available inside scripts too; orchestration tools (task/workflow/plan/ask/monitor/scheduler) stay direct-only, and `search`/`help` report them with `callable: false` or a direct-tool hint.
 
 Helpers (no tool-call cost):
-- `help(topic?)`, `search(query)`, `ALL_TOOLS`
+- `help("name")` full parameter docs; `help(topic)` ranked matches; `search(query, limit=10)` ranked tools with `signature` and `callable`; `ALL_TOOLS`
 - `text(value)` append to output and return the string
 - `image(data_uri)` attach a base64 image (up to 5)
 - `exit(value)` end the script early with a result
@@ -771,6 +775,10 @@ mod tests {
             ToolKind::Execute,
             ToolKind::ListDir,
             ToolKind::List,
+            ToolKind::Skill,
+            ToolKind::BackgroundTaskAction,
+            ToolKind::WaitTasksAction,
+            ToolKind::KillTaskAction,
             ToolKind::MemorySearch,
             ToolKind::MemoryGet,
             ToolKind::WebSearch,
