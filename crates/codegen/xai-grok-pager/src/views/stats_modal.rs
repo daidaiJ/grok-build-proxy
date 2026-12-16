@@ -557,7 +557,7 @@ pub(crate) fn codemode_summary_text(
         return None;
     }
     Some(format!(
-        "{} {} \u{00b7} {} {} \u{00b7} {} {} \u{00b7} {} {:.1} {} \u{00b7} {} {} ms",
+        "{} {} \u{00b7} {} {} \u{00b7} {} {} \u{00b7} {} {:.1} \u{00b7} {} {} ms",
         tr("codemode runs"),
         agg.runs,
         tr("failed"),
@@ -1305,6 +1305,34 @@ mod tests {
         assert!(text.contains("aborted 1"), "{text}");
         assert!(text.contains("recorded only 2"), "{text}");
         assert!(loop_detect_summary_text(&rows, 2_000).is_none());
+    }
+
+    #[test]
+    fn codemode_summary_counts_runs_and_nested_calls() {
+        use xai_grok_tools::codemode_usage_ledger::CodemodeRunRecord;
+        let rows = vec![
+            CodemodeRunRecord {
+                ts_unix_ms: 1_000,
+                nested_calls: 4,
+                ok: true,
+                duration_ms: 100,
+                ..Default::default()
+            },
+            CodemodeRunRecord {
+                ts_unix_ms: 1_500,
+                nested_calls: 2,
+                ok: false,
+                duration_ms: 200,
+                ..Default::default()
+            },
+        ];
+        let text = codemode_summary_text(&rows, 0).expect("summary");
+        assert!(text.contains("codemode runs 2"), "{text}");
+        assert!(text.contains("failed 1"), "{text}");
+        assert!(text.contains("nested calls 6"), "{text}");
+        assert!(text.contains("avg nested/run 3.0"), "{text}");
+        assert!(text.contains("avg duration 150 ms"), "{text}");
+        assert!(codemode_summary_text(&rows, 2_000).is_none());
     }
 
     #[test]
