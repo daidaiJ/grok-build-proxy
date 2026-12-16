@@ -5931,3 +5931,65 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 重启 TUI 后跑带 `timeout_ms`/`max_output_bytes` 的长任务，检查 `/stats`
   codemode 汇总行、cell 超限（`codemode_cell_limit`）与空闲回收，并确认
   `~/.grok/cache/codemode-usage.jsonl` 落盘。
+
+## v1.0.98 — 2026-12-16（Code Mode：BM25 检索、声明字节上限、首行 pragma 限额）
+
+### 变更
+
+- 记录采用/成本分析：`docs-local/codemode-port/cost-benefit-2026-12-16.md`
+  （v1.0.96 单会话 23 次 codemode、87 嵌套调用全成功；注入 token -71%、
+  粗估净省 $0.15–0.20；样本仅 1/4 暴露会话，编辑仍走直接工具）。
+- 借 Codex/pi 的检索与限额设计：
+  - `declarations.rs::bm25_search`（`SearchDoc`）：名称词权重×2、参数/描述 BM25，
+    保留多词 AND 选择性，精确名 +1000、前缀 +300；`search()` 与 `help(topic)`
+    改用 BM25 排序，结果字段（`name`/`py_name`/`signature`/`description`/
+    `read_only`/`callable`）不变，direct-only 条目沿用旧评分并减 1。
+  - 单工具签名声明上限 `MAX_DECLARATION_BYTES=1024`（Codex
+    `tool_input_schema_max_bytes` 类比）：超大 schema 截断为 `... # truncated;
+    `help("name")`，catalog prompt、`ALL_TOOLS`、`help()` 与 `search` 共用；`RENDERER_VERSION` 升 `v4`（前缀缓存失效一次）。
+- 首行 pragma（Codex `// @exec: {...}` / pi `// @options:` 的 Python 写法）：
+  `# @codemode: {"timeout_ms": 60000, "max_output_bytes": 65536}`，别名
+  `# @options:`；只在 `action=run` 且首行生效，显式输入字段优先；非法 JSON、
+  非对象、未知字段、0 或超范围返回 `codemode_invalid_input`；仅解析不改写
+  脚本文本，行号保持稳定。schema/描述模板/`codemode-usage` skill 同步。
+- 未纳入本轮：Codex 的按模型 `CodeModeOnly` 默认曝光、延迟声明 + `tool_search`
+  隐藏声明、`yield_time_ms`/`wait` 增量输出、独立 worker 进程隔离。
+- CI 工作流 `.github/workflows/build.yml` Linux 增加
+  `cargo test --locked -p xai-grok-tools --lib codemode` 步骤；新增
+  `bm25_search`/`oversized_tool_signature`（codemode crate）与
+  `code_pragma_parses_limits_and_rejects_invalid_values`（tools）测试。
+
+### CI / release / 部署
+
+- 首轮 main build `49789498339`（`73e7ed18`）windows 绿 / linux 红：新增
+  `search_prefers_exact_names_over_description_hits` 测试漏 `let mut runtime`；
+  `39da6f01` 修正后 build `49794206273` 双绿（linux
+  12:15:15–12:47:12Z，windows 12:15:15–12:27:20Z）。
+- tag `v1.0.98` → `39da6f0171a175554c2be5c432d1936b8b32d42a`；release run
+  `49800336197` 双绿（windows 12:48:43–13:03:21Z，linux 12:48:43–13:06:19Z），
+  4 资产。
+- 资产：Windows zip 67,424,787 B，sha256
+  `53b1f63533c100c68f5f2c64d7ab7d11051c2f9aee4ddb3f53180598f385b4ae`；
+  Linux tar.gz 85,948,523 B，sha256
+  `6cc66e09cc8e43ca6c33f57de7b2b0908129925d6ae93c157386c15235ed2789`；
+  两个 `.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `f9ee85a8bc8b1b102428ae4c2b8aa76dddba9bf461b26f76d7505adb92fbab33`，
+  `--version` = `grok2 1.0.98 (39da6f0171a1)`。
+- 本机三处部署同 hash `f9ee85a8…`：`D:\tool\cli\grok2.exe`、
+  `C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`；argv0 输出
+  `grok2`/`grok`/`agent 1.0.98 (39da6f0171a1)`。运行中的 TUI（PID 10572）仍
+  映射旧 v1.0.97 二进制（已改名 `grok2.exe.running-1.0.97-fd48be13`），重启后
+  加载 v1.0.98。回滚备份（旧 v1.0.97，hash `fd48be13…`）：
+  `grok2.exe.running-1.0.97-fd48be13`、`grok.exe.bak-1.0.97-fd48be13`、
+  `agent.exe.bak-1.0.97-fd48be13`；更早备份保留。
+
+### 待活体验收
+
+- 重启 TUI 后验证 `search()`/`help(topic)` 的 BM25 排序（如
+  `search("read_file")` 精确名居首）、超大 schema 签名单条 ≤1 KiB 并提示
+  `help("name")`；
+- 跑一次首行 pragma `# @codemode: {"timeout_ms": 60000}` 与 `# @options:`，
+  确认延迟生效、显式输入字段优先、非法 pragma 返回 `codemode_invalid_input`；
+- 续验 v1.0.97 的 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes`
+  长任务、cell 上限/空闲回收与 `~/.grok/cache/codemode-usage.jsonl` 落盘。

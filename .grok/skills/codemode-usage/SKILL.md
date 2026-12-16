@@ -16,7 +16,7 @@ when-to-use: A turn needs 2+ tool calls (read/write/edit/search/terminal/MCP), b
 - 需要对多个 `read_file`/`grep`/`list_dir`/MCP 结果做合并、去重、排序、统计，或只回传筛选后的片段；
 - 需要循环/分页调用同一个工具（按页拉取 MCP、按路径列表逐个处理）；
 - 多步编码动作有中间状态（先搜再改再验证），脚本变量或持久 cell 串起来比多轮模型调用省 step；
-- 单个构建/测试命令超过默认 30 s 限制时，按次传 `timeout_ms` 延长（上限 600000，见限制说明）；
+- 单个构建/测试命令超过默认 30 s 限制时，按次传 `timeout_ms` 延长（上限 600000，见限制说明），或在脚本首行写 `# @codemode: {"timeout_ms": 600000}`（`# @options:` 同义）；显式输入字段优先；
 - 多个只读调用相互独立，可用 `await asyncio.gather(...)` 并发执行（受 `max_parallel` 限制，默认 4）。
 
 ## 何时不要用
@@ -28,7 +28,7 @@ when-to-use: A turn needs 2+ tool calls (read/write/edit/search/terminal/MCP), b
 
 ## 工具契约与静态目录
 
-- 工具签名已静态注入在 `codemode` 工具描述里（pinned 工具优先：`read_file`、`search_replace`、`run_terminal_command`、`grep`、`list_dir`），无需先猜；被预算截断的其余工具名会列在 footer，可用 `help("name")` 看完整参数说明，用 `search("keyword", limit=10)` 做按名称/描述/参数排序的检索（结果含 `signature` 和 `callable`），`ALL_TOOLS` 列出 wire 名、签名和简述。
+- 工具签名已静态注入在 `codemode` 工具描述里（pinned 工具优先：`read_file`、`search_replace`、`run_terminal_command`、`grep`、`list_dir`），无需先猜；被预算截断的其余工具名会列在 footer，可用 `help("name")` 看完整参数说明，用 `search("keyword", limit=10)` 做 BM25 排序（名称/参数/描述）的检索（结果含 `signature` 和 `callable`；超大 schema 的签名单条上限 1 KiB 并提示 `help("name")`），`ALL_TOOLS` 列出 wire 名、签名和简述。
 - 调用方式与直接工具同名同参数：`read_file(target_file="Cargo.toml", limit=80)`；
 - 如果 schema 参数名不是合法 Python 标识符（如 grep 的 `-i`/`-A`），会生成归一化别名并在签名/`help("name")` 中标注（如 `-i` → `_i`）；可以直接用别名调用 `grep(pattern="x", _i=True)`，也可以用 `**{"-i": True}` 传原始 key；
 - 每个工具返回 `{"text": "...", "output": ...}`：`["text"]` 是模型可见文本，`["output"]` 是结构化输出；
@@ -92,7 +92,7 @@ return {"files": len(files), "last": load("last_count")}
 
 ## 辅助函数（不计工具调用次数）
 
-- `help("name")` 返回完整参数文档；`help(topic)` 返回排序后的匹配项；`search(query, limit=10)` 按名称/描述/参数检索并返回 `signature`、`callable`；`ALL_TOOLS` 列出 wire 名、签名与简述；
+- `help("name")` 返回完整参数文档；`help(topic)` 返回 BM25 排序后的匹配项；`search(query, limit=10)` 按 BM25（名称/参数/描述，精确名与前缀加权）检索并返回 `signature`、`callable`；`ALL_TOOLS` 列出 wire 名、签名与简述；
 - `text(value)`：把文本追加到 `output` 并返回字符串；
 - `image(data_uri)`：登记 base64 图片 data URI（每次最多 5 张，追加在结果文本末尾）；
 - `exit(value)`：提前结束脚本并返回 value；
@@ -103,7 +103,7 @@ return {"files": len(files), "last": load("last_count")}
 
 - 结果头：`code_mode: ok|error (<kind>) in N ms; N tool call(s)`；成功且只有单次嵌套调用时不打印 trace，多调用或失败时附简短调用 trace（最多 20 行）；
 - `result:` 为 `return` 值（字符串直接原样输出），`output:` 为 `print`/`text()`，有截断/暂停时显示 `warnings:`；
-- 默认限制：30 s 墙钟、50 次嵌套调用、32 KiB 返回文本、64 KiB 代码、4 并发；可在 `[codemode]` 配置。长任务按次传 `timeout_ms`（clamp 到配置上限，默认 600000），需要更多输出按次传 `max_output_bytes`（默认 32768，clamp 到上限 262144）；配置项为 `timeout_ms` / `max_timeout_ms` / `max_output_bytes` / `max_output_bytes_cap`；
+- 默认限制：30 s 墙钟、50 次嵌套调用、32 KiB 返回文本、64 KiB 代码、4 并发；可在 `[codemode]` 配置。长任务按次传 `timeout_ms`（clamp 到配置上限，默认 600000），需要更多输出按次传 `max_output_bytes`（默认 32768，clamp 到上限 262144）；也可在脚本首行写 `# @codemode: {"timeout_ms": ..., "max_output_bytes": ...}`（`# @options:` 同义，显式字段优先，非法 JSON、未知字段或 0 会报 `codemode_invalid_input`）；配置项为 `timeout_ms` / `max_timeout_ms` / `max_output_bytes` / `max_output_bytes_cap`；
 - 持久 cell：每会话默认最多 16 个活跃 cell（`max_cells`），空闲超过 30 分钟（`cell_idle_timeout_ms`）会在后续调用前回收；超限返回 `codemode_cell_limit`。用完及时 `action="terminate"` 释放；
 - 嵌套调用为进度会发合成 ACP tool-call 更新（id `codemode:<parent>:<seq>`，meta 带 `codemode: true`），不写入会话历史；
 - 观测日志：`shell.codemode.started` / `completed` / `failed` / `nested_call`；`/stats` 与 `~/.grok/cache/codemode-usage.jsonl` 提供近 30 天 codemode 汇总（runs/failed/nested calls/avg duration/tool 分布）。

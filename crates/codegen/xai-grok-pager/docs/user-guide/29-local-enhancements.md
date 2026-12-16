@@ -376,9 +376,11 @@ lsp_tools = false   # or GROK_LSP_TOOLS=0, or /lsp off for this workspace only
 enabled = true   # default off; takes precedence over GROK_CODEMODE
 ```
 
-**Requirements.** Top-level sessions only (subagents do not get the tool) on a binary built with the `codemode-monty` feature (Rust 1.98); standard release builds do not include it. `GROK_CODEMODE=1` is the environment fallback when `codemode.enabled` is unset.
+**Requirements.** Top-level sessions only (subagents do not get the tool) on a binary built with the `codemode-monty` feature; standard release builds include it. `GROK_CODEMODE=1` is the environment fallback when `codemode.enabled` is unset.
 
-**When to configure it:** when a model benefits from chaining several read-only or MCP lookups in a single step and you are running a feature-enabled build. Leave it off on standard builds or when you want each tool call visible in the transcript.
+`search()`/`help(topic)` use BM25 ranking, oversized schemas are capped per declaration (1 KiB, `help("name")` keeps full detail), and scripts can set per-call limits on the first line with `# @codemode: {"timeout_ms": 60000, "max_output_bytes": 65536}` (alias `# @options:`); explicit `timeout_ms`/`max_output_bytes` fields win.
+
+**When to configure it:** when a model benefits from chaining several read-only or MCP lookups in a single step and you are running a feature-enabled build. Leave it off when you want each tool call visible in the transcript.
 
 ---
 

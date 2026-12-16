@@ -22,12 +22,12 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
-### codemode-m3 — active（v1.0.97 已发并部署，待活体验收）
-- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2 随 v1.0.95 与 v1.0.96 声明发现/参数别名/详细 help/排序 search、Skill/后台任务脚本化；v1.0.97 账本+/stats 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 上限/空闲回收已部署（标准 release 含 `codemode-monty`）；运行中 TUI 重启后生效 v1.0.97；用户级 `GROK_CODEMODE=1` 仍在。
-- **关键证据：** v1.0.97 build `49765745438` 双绿、release `49771370194` 双绿 4 资产，zip sha256 `f222a7fd…`、exe sha256 `fd48be13…`；v1.0.96 build `49681989392` 双绿（Linux codemode 64 passed / Windows 52 passed）、release `49686825051` 双绿、zip sha256 `40be5d45…`、exe sha256 `0af9e398…`；v1.0.95 build `49587046109` / release `49594166233`、exe `3a4e48f6…`；PATCHES v1.0.96/v1.0.97 节。
-- **验收标准：** 脚本可读/写/编辑/终端/MCP、取消不悬挂；hook/permission/plan 拒绝可见；`grep` 别名与 `**{"-i":...}`、`help("name")`/`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化、合成 ACP 进度行、exposure/model gating、cells/store、同步/异步互操作待活体验收。
+### codemode-m3 — active（v1.0.98 已发并部署，待活体验收）
+- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2 随 v1.0.95 与 v1.0.96 声明发现/参数别名/详细 help/排序 search、Skill/后台任务脚本化；v1.0.97 账本+/stats 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 上限/空闲回收已部署（标准 release 含 `codemode-monty`）；v1.0.98 BM25 搜索排序、单工具声明 1 KiB 上限、首行 pragma 限额（`39da6f01`）已部署；运行中 TUI 重启后生效 v1.0.98；用户级 `GROK_CODEMODE=1` 仍在。
+- **关键证据：** v1.0.98 build `49794206273` 双绿（首轮 `49789498339` linux 红，`39da6f01` 修复测试）、release `49800336197` 双绿 4 资产，zip sha256 `53b1f635…`、exe sha256 `f9ee85a8…`；v1.0.97 build `49765745438` 双绿、release `49771370194` 双绿 4 资产，zip `f222a7fd…`、exe `fd48be13…`；PATCHES v1.0.97/v1.0.98 节。
+- **验收标准：** 脚本可读/写/编辑/终端/MCP、取消不悬挂；hook/permission/plan 拒绝可见；`grep` 别名与 `**{"-i":...}`、`help("name")`/`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化、合成 ACP 进度行、exposure/model gating、cells/store、同步/异步互操作待活体验收；v1.0.98 BM25 排序、单工具声明 ≤1 KiB 截断提示、首行 `# @codemode:`/`# @options:` 限额与非法 pragma 报错待活体验收。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
-- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)、`docs-local/codemode-port/adoption-2026-12-15.md` §6（未完成：worker 子进程、image 多模态、freeform wire、async 启发式）、§7（v1.0.96 增补）、§8（v1.0.97 账本/限额/cell 治理）。
+- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)、`docs-local/codemode-port/adoption-2026-12-15.md` §6（未完成：worker 子进程、image 多模态、freeform wire、async 启发式）、§7（v1.0.96 增补）、§8（v1.0.97 账本/限额/cell 治理）、`docs-local/codemode-port/cost-benefit-2026-12-16.md`、PATCHES v1.0.98 节。
 
 ### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
 - **状态：** 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽随 v1.0.91 发版并部署（binary `3e264af5…`）；输入裁剪按缓存净收益暂不做。详情：`docs-local/compaction-handoff-2026-12-13.md`。
@@ -89,7 +89,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）；运行中 TUI 重启后生效 v1.0.97；余活体验收、worker 子进程隔离、成本账本 codemode 字段；`codemode-port/adoption-2026-12-15.md` §6/§7/§8。
+- codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）、BM25/1 KiB 声明上限/首行 pragma 随 v1.0.98（`39da6f01`）；运行中 TUI 重启后生效 v1.0.98；余活体验收、worker 子进程隔离、成本账本 codemode 字段；`codemode-port/adoption-2026-12-15.md` §6/§7/§8。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
 - 客户端循环检测后续 — MiMo 跨 turn `ignored` 裁剪、请求级修复持久化等 dump；B/C 组未开工；PATCHES 75、`agent-cli-tracking/TODO.md` ①。
@@ -109,6 +109,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/loop` 墙钟日程 — v1.0.90 已发、v1.0.94 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器设计已定稿（`scheduled-headless-runner.md`），实现待排期。
 - codemode v1.0.96：重启 TUI 后验 grep 别名（`_i` / `**{"-i":...}`）、`help("name")` 详情、`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化；并续验 v1.0.95 的读写/终端/MCP、`[codemode]` exposure/models、cells/store、asyncio、`shell.codemode.*` 日志与合成 ACP 进度行。
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
+- codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -122,8 +123,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.97 `fd48be13…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.97 (c2b586068bb3)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 4548）仍映射旧 v1.0.96 二进制（已改名 `grok2.exe.running-1.0.96-0af9e398`），重启后加载 v1.0.97。回滚 v1.0.96（hash `0af9e398…`）：`grok2.exe.running-1.0.96-0af9e398`、`grok.exe.bak-1.0.96-0af9e398`、`agent.exe.bak-1.0.96-0af9e398`；v1.0.95（`3a4e48f6…`）与 v1.0.94 feature `7270532d…` 备份仍保留。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.97」节）。最近：v1.0.97 Code Mode 账本+`/stats`、按次限额、cell 治理、v1.0.96 Code Mode 声明/别名/help/search + Skill/后台任务脚本化、v1.0.95 Code Mode P0/P1/P2、默认构建纳入 Code Mode（1.98 工具链 + pager default feature）、v1.0.94 定时任务 immediate fire 修复 + list 只读/gate 字符上限。
+- 本机标准 v1.0.98 `f9ee85a8…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.98 (39da6f0171a1)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 10572）仍映射旧 v1.0.97 二进制（已改名 `grok2.exe.running-1.0.97-fd48be13`），重启后加载 v1.0.98。回滚备份（旧 v1.0.97，hash `fd48be13…`）：`grok2.exe.running-1.0.97-fd48be13`、`grok.exe.bak-1.0.97-fd48be13`、`agent.exe.bak-1.0.97-fd48be13`；更早备份保留。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.98」节）。最近：v1.0.98 Code Mode BM25 检索、声明 1 KiB 上限、首行 pragma 限额、v1.0.97 Code Mode 账本+`/stats`、按次限额、cell 治理、v1.0.96 Code Mode 声明/别名/help/search + Skill/后台任务脚本化、v1.0.95 Code Mode P0/P1/P2、默认构建纳入 Code Mode（1.98 工具链 + pager default feature）、v1.0.94 定时任务 immediate fire 修复 + list 只读/gate 字符上限。
 
 ## 文档地图（docs-local）
 
