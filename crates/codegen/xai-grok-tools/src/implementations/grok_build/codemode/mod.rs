@@ -334,11 +334,72 @@ impl CodeModeAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CodeModePragma {
+    timeout_ms: Option<u64>,
+    max_output_bytes: Option<usize>,
+}
+
+const CODEMODE_PRAGMA_PREFIXES: [&str; 2] = ["# @codemode:", "# @options:"];
+
+fn parse_code_pragma(code: &str) -> Result<CodeModePragma, String> {
+    let Some(first_line) = code.lines().next() else {
+        return Ok(CodeModePragma::default());
+    };
+    let trimmed = first_line.trim_start();
+    let Some(rest) = CODEMODE_PRAGMA_PREFIXES
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(*prefix))
+    else {
+        return Ok(CodeModePragma::default());
+    };
+    let body = rest.trim();
+    if body.is_empty() {
+        return Err(
+            "codemode pragma needs a JSON object, for example `# @codemode: {\"timeout_ms\": 60000}`"
+                .to_string(),
+        );
+    }
+    let value: Value = serde_json::from_str(body)
+        .map_err(|error| format!("invalid codemode pragma JSON: {error}"))?;
+    let Some(map) = value.as_object() else {
+        return Err("codemode pragma must be a JSON object".to_string());
+    };
+    let mut pragma = CodeModePragma::default();
+    for (key, value) in map {
+        match key.as_str() {
+            "timeout_ms" => pragma.timeout_ms = Some(pragma_u64(value, key)?),
+            "max_output_bytes" => {
+                let raw = pragma_u64(value, key)?;
+                pragma.max_output_bytes = Some(usize::try_from(raw).map_err(|_| {
+                    format!("codemode pragma `{key}` is out of range")
+                })?);
+            }
+            other => {
+                return Err(format!(
+                    "unknown codemode pragma field `{other}`; supported fields: `timeout_ms`, `max_output_bytes`"
+                ));
+            }
+        }
+    }
+    Ok(pragma)
+}
+
+fn pragma_u64(value: &Value, key: &str) -> Result<u64, String> {
+    match value.as_u64() {
+        Some(number) if number > 0 => Ok(number),
+        Some(_) => Err(format!(
+            "codemode pragma `{key}` must be greater than zero"
+        )),
+        None => Err(format!("codemode pragma `{key}` must be a positive integer")),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema, Default)]
 pub struct CodeModeToolInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Python (Monty subset) script. Call tools by their catalog names (the signatures are listed below), use `help(\"name\")` for full parameter docs, `help(topic)`/`search(query, limit=10)` for ranked discovery, and `ALL_TOOLS` for wire names plus signatures, then `return` a JSON-serializable value. `print()` output is captured. Nested tool calls pass through the same permission, plan-mode, and hook checks as direct calls. A bare script string is also accepted as the whole input."
+        description = "Python (Monty subset) script. Call tools by their catalog names (the signatures are listed below), use `help(\"name\")` for full parameter docs, `help(topic)`/`search(query, limit=10)` for ranked discovery, and `ALL_TOOLS` for wire names plus signatures, then `return` a JSON-serializable value. `print()` output is captured. Nested tool calls pass through the same permission, plan-mode, and hook checks as direct calls. A bare script string is also accepted as the whole input. Optional first-line pragma `# @codemode: {\"timeout_ms\": 60000, \"max_output_bytes\": 65536}` (alias `# @options:`) sets per-call limits from inside the script; explicit input fields win."
     )]
     pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -353,12 +414,12 @@ pub struct CodeModeToolInput {
     pub action: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Optional wall-clock budget for this call in milliseconds, clamped to the session maximum (default 600000). Use for builds/tests that exceed the default 30 s."
+        description = "Optional wall-clock budget for this call in milliseconds, clamped to the session maximum (default 600000). Use for builds/tests that exceed the default 30 s. Can also be set from the script's first-line pragma `# @codemode: {\"timeout_ms\": ...}`; this field wins over the pragma."
     )]
     pub timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Optional model-visible output byte cap for this call, clamped to the session maximum (default cap 262144). The default output budget is 32768 bytes."
+        description = "Optional model-visible output byte cap for this call, clamped to the session maximum (default cap 262144). The default output budget is 32768 bytes. Can also be set from the script's first-line pragma `# @codemode: {\"max_output_bytes\": ...}`; this field wins over the pragma."
     )]
     pub max_output_bytes: Option<usize>,
 }
@@ -558,7 +619,7 @@ impl crate::types::tool_metadata::ToolMetadata for CodeModeTool {
     fn description_template(&self) -> &str {
         r#"Run a Python (Monty subset) script that calls this session's read/write/edit/search/terminal/MCP tools as functions. Use it when a task needs **2+ tool calls**, batch reads/searches, MCP pagination, or code-side filtering/aggregation before returning a small result to the conversation. For a single read, edit, or shell command, call the direct tool instead.
 
-The tool signatures available in this session are listed below (pinned tools first; the full list can be fetched at runtime with `help("name")` for full parameter details or `search("query", limit=10)` for ranked matches, and `ALL_TOOLS` lists wire names plus signatures). Parameter names that are not valid Python identifiers are exposed as normalized aliases (for example `-i` becomes `_i`); pass aliases as normal keyword arguments or pass raw wire keys with `**{"-i": true}`. Call tools with the same names and parameters as the direct tools; each returns `{"text": "...", "output": ...}`. Nested calls pass through the same permission, plan-mode, and hook gates as direct calls. Write/edit/terminal/Skill/background-task tools are available inside scripts too; orchestration tools (task/workflow/plan/ask/monitor/scheduler) stay direct-only, and `search`/`help` report them with `callable: false` or a direct-tool hint.
+The tool signatures available in this session are listed below (pinned tools first; the full list can be fetched at runtime with `help("name")` for full parameter details or `search("query", limit=10)` for BM25-ranked matches, and `ALL_TOOLS` lists wire names plus signatures). Parameter names that are not valid Python identifiers are exposed as normalized aliases (for example `-i` becomes `_i`); pass aliases as normal keyword arguments or pass raw wire keys with `**{"-i": true}`. Call tools with the same names and parameters as the direct tools; each returns `{"text": "...", "output": ...}`. Nested calls pass through the same permission, plan-mode, and hook gates as direct calls. Write/edit/terminal/Skill/background-task tools are available inside scripts too; orchestration tools (task/workflow/plan/ask/monitor/scheduler) stay direct-only, and `search`/`help` report them with `callable: false` or a direct-tool hint.
 
 Helpers (no tool-call cost):
 - `help("name")` full parameter docs; `help(topic)` ranked matches; `search(query, limit=10)` ranked tools with `signature` and `callable`; `ALL_TOOLS`
@@ -570,7 +631,7 @@ Helpers (no tool-call cost):
 
 Cells: pass `cell="<id>"` to keep variables/imports across calls; `action="wait"` resumes after `yield_control`; `action="terminate"` deletes the cell. Omit `cell` for a one-shot script. Async scripts may use `asyncio.gather(...)` to run up to the configured concurrency limit.
 
-Limits: 30 s wall clock, 50 tool calls, 32 KiB returned text (configurable). Optional per-call `timeout_ms` / `max_output_bytes` overrides are clamped to session maxima; active cells and idle cells are capped per session. Errors raised by denied/failing tools are Python exceptions you can catch and fall back on.
+Limits: 30 s wall clock, 50 tool calls, 32 KiB returned text (configurable). Optional per-call `timeout_ms` / `max_output_bytes` overrides are clamped to session maxima; a first-line pragma `# @codemode: {"timeout_ms": 60000, "max_output_bytes": 65536}` (alias `# @options:`) sets them from inside the script, with explicit input fields winning. Active cells and idle cells capped per session. Errors raised by denied/failing tools are Python exceptions you can catch and fall back on.
 
 Example (batch read + filter):
 ```python
@@ -632,8 +693,8 @@ impl xai_tool_runtime::Tool for CodeModeTool {
             .cell
             .map(|cell| cell.trim().to_string())
             .filter(|cell| !cell.is_empty());
-        let timeout_ms = input.timeout_ms;
-        let max_output_bytes = input.max_output_bytes;
+        let mut timeout_ms = input.timeout_ms;
+        let mut max_output_bytes = input.max_output_bytes;
         if timeout_ms == Some(0) {
             return Err(xai_tool_runtime::ToolError::custom(
                 "codemode_invalid_input",
@@ -667,6 +728,11 @@ impl xai_tool_runtime::Tool for CodeModeTool {
                 if let Some(cell) = cell.as_deref() {
                     validate_cell_name(cell)?;
                 }
+                let pragma = parse_code_pragma(&code).map_err(|message| {
+                    xai_tool_runtime::ToolError::custom("codemode_invalid_input", message)
+                })?;
+                timeout_ms = timeout_ms.or(pragma.timeout_ms);
+                max_output_bytes = max_output_bytes.or(pragma.max_output_bytes);
             }
         }
 
@@ -802,6 +868,27 @@ mod tests {
         assert!(
             serde_json::from_value::<CodeModeToolInput>(json!({"timeout_ms": "slow"})).is_err()
         );
+    }
+
+    #[test]
+    fn code_pragma_parses_limits_and_rejects_invalid_values() {
+        let pragma = parse_code_pragma(
+            "# @codemode: {\"timeout_ms\": 120000, \"max_output_bytes\": 65536}\nreturn 1",
+        )
+        .expect("valid pragma");
+        assert_eq!(pragma.timeout_ms, Some(120_000));
+        assert_eq!(pragma.max_output_bytes, Some(65_536));
+        let alias = parse_code_pragma("# @options: {\"timeout_ms\": 5000}\nreturn 1")
+            .expect("alias pragma");
+        assert_eq!(alias.timeout_ms, Some(5_000));
+        assert_eq!(parse_code_pragma("return 1").expect("no pragma"), CodeModePragma::default());
+        let ignored_later = parse_code_pragma("x = 1\n# @codemode: {\"timeout_ms\": 5}\nreturn x")
+            .expect("later pragma ignored");
+        assert_eq!(ignored_later, CodeModePragma::default());
+        assert!(parse_code_pragma("# @codemode: []\nreturn 1").is_err());
+        assert!(parse_code_pragma("# @codemode: {\"timeout_ms\": 0}\nreturn 1").is_err());
+        assert!(parse_code_pragma("# @codemode: {\"bogus\": 1}\nreturn 1").is_err());
+        assert!(parse_code_pragma("# @codemode: {bad}\nreturn 1").is_err());
     }
 
     #[test]
