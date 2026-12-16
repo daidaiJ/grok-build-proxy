@@ -1506,7 +1506,7 @@ mod tests {
         read.description = "Read a file from the workspace.".to_string();
         let mut grep = MontyTool::new("grep", "grep", ["pattern".to_string()]);
         grep.description = "Search file contents; read metadata for context.".to_string();
-        let runtime = MontyRuntime::new(vec![grep, read]).with_help("help", json!([]));
+        let mut runtime = MontyRuntime::new(vec![grep, read]).with_help("help", json!([]));
         let mut bridge = RecordingBridge::default();
         let result = run_request(
             &mut runtime,
