@@ -188,8 +188,14 @@ pub struct CodemodeConfig {
     pub max_tool_calls: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Cap for per-call `timeout_ms` overrides (default 600000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_bytes: Option<usize>,
+    /// Cap for per-call `max_output_bytes` overrides (default 262144).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes_cap: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_code_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +204,12 @@ pub struct CodemodeConfig {
     pub max_store_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_store_entries: Option<usize>,
+    /// Maximum concurrent persistent cells per session (default 16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cells: Option<usize>,
+    /// Idle cells older than this are pruned before a new cell is created (default 1800000).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_idle_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_max_bytes: Option<usize>,
 }
@@ -2182,11 +2194,19 @@ impl Config {
             max_parallel: c.max_parallel.unwrap_or(defaults.max_parallel),
             max_tool_calls: c.max_tool_calls.unwrap_or(defaults.max_tool_calls),
             timeout_ms: c.timeout_ms.unwrap_or(defaults.timeout_ms),
+            max_timeout_ms: c.max_timeout_ms.unwrap_or(defaults.max_timeout_ms),
             max_output_bytes: c.max_output_bytes.unwrap_or(defaults.max_output_bytes),
+            max_output_bytes_cap: c
+                .max_output_bytes_cap
+                .unwrap_or(defaults.max_output_bytes_cap),
             max_code_bytes: c.max_code_bytes.unwrap_or(defaults.max_code_bytes),
             max_heap_bytes: c.max_heap_bytes.or(defaults.max_heap_bytes),
             max_store_bytes: c.max_store_bytes.unwrap_or(defaults.max_store_bytes),
             max_store_entries: c.max_store_entries.unwrap_or(defaults.max_store_entries),
+            max_cells: c.max_cells.unwrap_or(defaults.max_cells),
+            cell_idle_timeout_ms: c
+                .cell_idle_timeout_ms
+                .unwrap_or(defaults.cell_idle_timeout_ms),
             prompt_max_bytes: c.prompt_max_bytes.unwrap_or(defaults.prompt_max_bytes),
         }
     }

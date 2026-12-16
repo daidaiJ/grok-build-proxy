@@ -23,12 +23,16 @@ pub const CODEMODE_TOOL_NAME: &str = "codemode";
 // Defaults mirror `xai_grok_codemode::types` without adding a crate dependency
 // to the tools crate (which is checked in configurations without the runtime).
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_MAX_TIMEOUT_MS: u64 = 600_000;
 const DEFAULT_MAX_TOOL_CALLS: u32 = 50;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+const DEFAULT_MAX_OUTPUT_BYTES_CAP: usize = 256 * 1024;
 const DEFAULT_MAX_CODE_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_PARALLEL: u32 = 4;
 const DEFAULT_MAX_STORE_BYTES: usize = 1024 * 1024;
 const DEFAULT_MAX_STORE_ENTRIES: usize = 200;
+const DEFAULT_MAX_CELLS: usize = 16;
+const DEFAULT_CELL_IDLE_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 const DEFAULT_PROMPT_MAX_BYTES: usize = 4096;
 
 /// How a tool is exposed to the model's direct tool list and to scripts.
@@ -75,11 +79,15 @@ pub struct CodemodeRuntimeConfig {
     pub max_parallel: u32,
     pub max_tool_calls: u32,
     pub timeout_ms: u64,
+    pub max_timeout_ms: u64,
     pub max_output_bytes: usize,
+    pub max_output_bytes_cap: usize,
     pub max_code_bytes: usize,
     pub max_heap_bytes: Option<usize>,
     pub max_store_bytes: usize,
     pub max_store_entries: usize,
+    pub max_cells: usize,
+    pub cell_idle_timeout_ms: u64,
     /// Byte budget for the catalog snippet appended to the tool description.
     pub prompt_max_bytes: usize,
 }
@@ -102,11 +110,15 @@ impl Default for CodemodeRuntimeConfig {
             max_parallel: DEFAULT_MAX_PARALLEL,
             max_tool_calls: DEFAULT_MAX_TOOL_CALLS,
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_timeout_ms: DEFAULT_MAX_TIMEOUT_MS,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_output_bytes_cap: DEFAULT_MAX_OUTPUT_BYTES_CAP,
             max_code_bytes: DEFAULT_MAX_CODE_BYTES,
             max_heap_bytes: None,
             max_store_bytes: DEFAULT_MAX_STORE_BYTES,
             max_store_entries: DEFAULT_MAX_STORE_ENTRIES,
+            max_cells: DEFAULT_MAX_CELLS,
+            cell_idle_timeout_ms: DEFAULT_CELL_IDLE_TIMEOUT_MS,
             prompt_max_bytes: DEFAULT_PROMPT_MAX_BYTES,
         }
     }
@@ -172,15 +184,21 @@ impl CodemodeRuntimeConfig {
     }
 
     pub fn config_limits(&self) -> CodeModeConfigLimits {
+        let max_timeout_ms = self.max_timeout_ms.max(1);
+        let max_output_bytes_cap = self.max_output_bytes_cap.max(self.max_output_bytes).max(256);
         CodeModeConfigLimits {
             max_parallel: self.max_parallel.clamp(1, 16),
             max_tool_calls: self.max_tool_calls.max(1),
-            timeout_ms: self.timeout_ms.max(1),
-            max_output_bytes: self.max_output_bytes.max(256),
+            timeout_ms: self.timeout_ms.max(1).min(max_timeout_ms),
+            max_timeout_ms,
+            max_output_bytes: self.max_output_bytes.max(256).min(max_output_bytes_cap),
+            max_output_bytes_cap,
             max_code_bytes: self.max_code_bytes.max(256),
             max_heap_bytes: self.max_heap_bytes,
             max_store_bytes: self.max_store_bytes,
             max_store_entries: self.max_store_entries.max(1),
+            max_cells: self.max_cells.max(1),
+            cell_idle_timeout_ms: self.cell_idle_timeout_ms.max(max_timeout_ms).max(1_000),
         }
     }
 }
@@ -191,11 +209,15 @@ pub struct CodeModeConfigLimits {
     pub max_parallel: u32,
     pub max_tool_calls: u32,
     pub timeout_ms: u64,
+    pub max_timeout_ms: u64,
     pub max_output_bytes: usize,
+    pub max_output_bytes_cap: usize,
     pub max_code_bytes: usize,
     pub max_heap_bytes: Option<usize>,
     pub max_store_bytes: usize,
     pub max_store_entries: usize,
+    pub max_cells: usize,
+    pub cell_idle_timeout_ms: u64,
 }
 
 /// Built-in kinds a script may call. Orchestration, planning, media, and
@@ -329,6 +351,16 @@ pub struct CodeModeToolInput {
         description = "Cell action: `run` (default: create/feed the cell and run `code`), `wait` (resume after `yield_control`), or `terminate` (delete the cell)."
     )]
     pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional wall-clock budget for this call in milliseconds, clamped to the session maximum (default 600000). Use for builds/tests that exceed the default 30 s."
+    )]
+    pub timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional model-visible output byte cap for this call, clamped to the session maximum (default cap 262144). The default output budget is 32768 bytes."
+    )]
+    pub max_output_bytes: Option<usize>,
 }
 
 impl CodeModeToolInput {
@@ -340,20 +372,59 @@ impl CodeModeToolInput {
                 code: Some(code),
                 cell: None,
                 action: None,
+                timeout_ms: None,
+                max_output_bytes: None,
             }),
             Value::Object(mut map) => {
                 let code = take_string(&mut map, "code")?;
                 let cell = take_string(&mut map, "cell")?;
                 let action = take_string(&mut map, "action")?;
+                let timeout_ms = take_u64(&mut map, "timeout_ms")?;
+                let max_output_bytes = take_usize(&mut map, "max_output_bytes")?;
                 let raw = take_string(&mut map, "raw")?;
                 let code = code.or(raw);
-                Ok(Self { code, cell, action })
+                Ok(Self {
+                    code,
+                    cell,
+                    action,
+                    timeout_ms,
+                    max_output_bytes,
+                })
             }
             other => Err(format!(
                 "expected a JSON object or a script string, got {}",
                 json_kind(&other)
             )),
         }
+    }
+}
+
+fn take_u64(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, String> {
+    match map.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be a non-negative integer")),
+        Some(other) => Err(format!(
+            "`{key}` must be a non-negative integer, got {}",
+            json_kind(&other)
+        )),
+    }
+}
+
+fn take_usize(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<usize>, String> {
+    match take_u64(map, key)? {
+        None => Ok(None),
+        Some(value) => usize::try_from(value)
+            .map(Some)
+            .map_err(|_| format!("`{key}` is out of range")),
     }
 }
 
@@ -405,6 +476,10 @@ pub struct CodeModeRunRequest {
     /// Persistent cell id; `None` runs a one-shot script.
     pub cell: Option<String>,
     pub action: CodeModeAction,
+    /// Optional per-call wall-clock override; clamped to the configured cap.
+    pub timeout_ms: Option<u64>,
+    /// Optional per-call output byte cap; clamped to the configured cap.
+    pub max_output_bytes: Option<usize>,
     /// Outer `codemode` tool call id; synthetic nested ids derive from it.
     pub parent_call_id: String,
     /// Set when the outer tool future is dropped (turn cancel / abort).
@@ -495,7 +570,7 @@ Helpers (no tool-call cost):
 
 Cells: pass `cell="<id>"` to keep variables/imports across calls; `action="wait"` resumes after `yield_control`; `action="terminate"` deletes the cell. Omit `cell` for a one-shot script. Async scripts may use `asyncio.gather(...)` to run up to the configured concurrency limit.
 
-Limits: 30 s wall clock, 50 tool calls, 32 KiB returned text (configurable). Errors raised by denied/failing tools are Python exceptions you can catch and fall back on.
+Limits: 30 s wall clock, 50 tool calls, 32 KiB returned text (configurable). Optional per-call `timeout_ms` / `max_output_bytes` overrides are clamped to session maxima; active cells and idle cells are capped per session. Errors raised by denied/failing tools are Python exceptions you can catch and fall back on.
 
 Example (batch read + filter):
 ```python
@@ -557,6 +632,20 @@ impl xai_tool_runtime::Tool for CodeModeTool {
             .cell
             .map(|cell| cell.trim().to_string())
             .filter(|cell| !cell.is_empty());
+        let timeout_ms = input.timeout_ms;
+        let max_output_bytes = input.max_output_bytes;
+        if timeout_ms == Some(0) {
+            return Err(xai_tool_runtime::ToolError::custom(
+                "codemode_invalid_input",
+                "`timeout_ms` must be greater than zero",
+            ));
+        }
+        if max_output_bytes == Some(0) {
+            return Err(xai_tool_runtime::ToolError::custom(
+                "codemode_invalid_input",
+                "`max_output_bytes` must be greater than zero",
+            ));
+        }
         let code = input.code.unwrap_or_default();
         match action {
             CodeModeAction::Wait | CodeModeAction::Terminate => {
@@ -622,6 +711,8 @@ impl xai_tool_runtime::Tool for CodeModeTool {
                     code,
                     cell,
                     action,
+                    timeout_ms,
+                    max_output_bytes,
                     parent_call_id,
                     cancelled,
                     cancel_notify,
@@ -670,6 +761,8 @@ mod tests {
             code: Some("return 1".to_string()),
             cell: None,
             action: None,
+            timeout_ms: None,
+            max_output_bytes: None,
         };
         let tool_input: ToolInput = input.clone().into();
         let ToolInput::Dynamic(value) = tool_input else {
@@ -696,7 +789,19 @@ mod tests {
         assert_eq!(object.cell.as_deref(), Some("c1"));
         assert_eq!(object.action.as_deref(), Some("wait"));
 
+        let limited: CodeModeToolInput = serde_json::from_value(json!({
+            "code": "return 1",
+            "timeout_ms": 120000,
+            "max_output_bytes": 65536
+        }))
+        .expect("limits");
+        assert_eq!(limited.timeout_ms, Some(120_000));
+        assert_eq!(limited.max_output_bytes, Some(65_536));
+
         assert!(serde_json::from_value::<CodeModeToolInput>(json!({"cell": 3})).is_err());
+        assert!(
+            serde_json::from_value::<CodeModeToolInput>(json!({"timeout_ms": "slow"})).is_err()
+        );
     }
 
     #[test]
@@ -823,5 +928,31 @@ mod tests {
         }
         assert!(is_scriptable_tool("github__search", None, true));
         assert!(!is_scriptable_tool(CODEMODE_TOOL_NAME, None, false));
+    }
+
+    #[test]
+    fn config_limits_clamp_defaults_and_overrides() {
+        let defaults = CodemodeRuntimeConfig::default().config_limits();
+        assert_eq!(defaults.timeout_ms, DEFAULT_TIMEOUT_MS);
+        assert_eq!(defaults.max_timeout_ms, DEFAULT_MAX_TIMEOUT_MS);
+        assert_eq!(defaults.max_output_bytes, DEFAULT_MAX_OUTPUT_BYTES);
+        assert_eq!(defaults.max_output_bytes_cap, DEFAULT_MAX_OUTPUT_BYTES_CAP);
+        assert_eq!(defaults.max_cells, DEFAULT_MAX_CELLS);
+        assert_eq!(defaults.cell_idle_timeout_ms, DEFAULT_CELL_IDLE_TIMEOUT_MS);
+
+        let mut config = CodemodeRuntimeConfig::default();
+        config.timeout_ms = 500_000;
+        config.max_timeout_ms = 120_000;
+        config.max_output_bytes = 64_000;
+        config.max_output_bytes_cap = 131_072;
+        config.max_cells = 0;
+        config.cell_idle_timeout_ms = 1;
+        let limits = config.config_limits();
+        assert_eq!(limits.timeout_ms, 120_000);
+        assert_eq!(limits.max_timeout_ms, 120_000);
+        assert_eq!(limits.max_output_bytes, 64_000);
+        assert_eq!(limits.max_output_bytes_cap, 131_072);
+        assert_eq!(limits.max_cells, 1);
+        assert_eq!(limits.cell_idle_timeout_ms, 120_000);
     }
 }

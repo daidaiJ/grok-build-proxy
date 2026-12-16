@@ -1266,7 +1266,12 @@ fn codemode_runtime_config_parses_exposure_rules_and_limits() {
         models = ["grok-*"]
         exclude_models = ["*preview*"]
         timeout_ms = 15000
+        max_timeout_ms = 120000
+        max_output_bytes = 16384
+        max_output_bytes_cap = 131072
         max_parallel = 3
+        max_cells = 6
+        cell_idle_timeout_ms = 600000
 
         [[codemode.rules]]
         pattern = "mcp__*"
@@ -1288,7 +1293,12 @@ fn codemode_runtime_config_parses_exposure_rules_and_limits() {
     assert_eq!(runtime.pinned, vec!["read_file".to_string()]);
     assert_eq!(runtime.models, vec!["grok-*".to_string()]);
     assert_eq!(runtime.timeout_ms, 15000);
+    assert_eq!(runtime.max_timeout_ms, 120000);
+    assert_eq!(runtime.max_output_bytes, 16384);
+    assert_eq!(runtime.max_output_bytes_cap, 131072);
     assert_eq!(runtime.max_parallel, 3);
+    assert_eq!(runtime.max_cells, 6);
+    assert_eq!(runtime.cell_idle_timeout_ms, 600000);
     assert!(!runtime.model_allowed("claude-4"));
     assert!(runtime.model_allowed("grok-4"));
 }

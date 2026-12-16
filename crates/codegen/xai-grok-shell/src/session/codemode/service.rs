@@ -8,7 +8,7 @@
 //! per-cell thread until terminated.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -16,11 +16,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use xai_grok_codemode::runtime::HostCallBridge;
 use xai_grok_codemode::types::{
-    CodeError, CodeErrorKind, CodeLanguage, CodeLimits, CodeRequest, CodeResult, HostCallError,
+    CallStatus, CodeError, CodeErrorKind, CodeLanguage, CodeLimits, CodeRequest, CodeResult,
+    HostCallError,
 };
 use xai_grok_codemode::{
     MontyRuntime, MontyTool, ReplSession, render_result_text, run_request,
 };
+use xai_grok_tools::codemode_usage_ledger::{self, CodemodeRunRecord};
 use xai_grok_tools::implementations::grok_build::codemode::{
     CodeModeAction, CodeModeEnvelope, CodeModeRunAck, CodeModeRunRequest, CodemodeRuntimeConfig,
 };
@@ -39,6 +41,13 @@ pub(super) struct CodeModeSessionState {
 
 struct CellHandle {
     tx: std::sync::mpsc::Sender<CellJob>,
+    last_used_ms: Arc<AtomicU64>,
+}
+
+impl CellHandle {
+    fn touch(&self, now_ms: u64) {
+        self.last_used_ms.store(now_ms, Ordering::Relaxed);
+    }
 }
 
 impl Drop for CellHandle {
@@ -83,6 +92,20 @@ impl CodeModeSessionState {
         self.store_bytes = projected;
         self.store.insert(key, value);
         Ok(())
+    }
+
+    fn prune_idle_cells(&mut self, idle_ms: u64, now_ms: u64) {
+        let stale: Vec<String> = self
+            .cells
+            .iter()
+            .filter(|(_, handle)| {
+                now_ms.saturating_sub(handle.last_used_ms.load(Ordering::Relaxed)) >= idle_ms
+            })
+            .map(|(cell, _)| cell.clone())
+            .collect();
+        for cell in stale {
+            self.cells.remove(&cell);
+        }
     }
 
     fn shutdown(&mut self) {
@@ -230,6 +253,33 @@ fn limits_from_config(config: &CodemodeRuntimeConfig) -> CodeLimits {
     }
 }
 
+fn apply_request_limits(
+    config: &CodemodeRuntimeConfig,
+    request: &CodeModeRunRequest,
+    mut limits: CodeLimits,
+) -> CodeLimits {
+    let clamped = config.config_limits();
+    limits.timeout_ms = request
+        .timeout_ms
+        .unwrap_or(limits.timeout_ms)
+        .clamp(1, clamped.max_timeout_ms);
+    limits.max_output_bytes = request
+        .max_output_bytes
+        .unwrap_or(limits.max_output_bytes)
+        .clamp(256, clamped.max_output_bytes_cap);
+    limits
+}
+
+struct CodemodeRunMeta<'a> {
+    session_id: &'a str,
+    parent_call_id: &'a str,
+    action: CodeModeAction,
+    cell: Option<&'a str>,
+    code_bytes: usize,
+    catalog_tools: usize,
+    turn_id: Option<u64>,
+}
+
 async fn run_one_inner(
     session: &SessionActor,
     state: &mut CodeModeSessionState,
@@ -237,6 +287,10 @@ async fn run_one_inner(
     config: &CodemodeRuntimeConfig,
     limits: CodeLimits,
 ) -> CodeModeRunAck {
+    let limits = apply_request_limits(config, &request, limits);
+    let clamped_config = config.config_limits();
+    let now_ms = codemode_usage_ledger::now_unix_ms();
+    state.prune_idle_cells(clamped_config.cell_idle_timeout_ms, now_ms);
     let session_id = session.session_info.id.0.to_string();
     let toolset = session.agent.borrow().tool_bridge().toolset();
     let session_catalog = match SessionCatalog::build(&toolset, config) {
@@ -261,6 +315,15 @@ async fn run_one_inner(
         session_catalog.all_tools.clone(),
     )
     .with_direct_only(session_catalog.direct_only.clone());
+    let run_meta = CodemodeRunMeta {
+        session_id: session_id.as_str(),
+        parent_call_id: request.parent_call_id.as_str(),
+        action: request.action,
+        cell: request.cell.as_deref(),
+        code_bytes: request.code.len(),
+        catalog_tools: session_catalog.catalog.len(),
+        turn_id: Some(session.current_turn_number.get()).filter(|turn| *turn > 0),
+    };
 
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(limits.timeout_ms);
@@ -272,6 +335,8 @@ async fn run_one_inner(
             "cell": request.cell.as_deref(),
             "action": request.action.as_str(),
             "code_bytes": request.code.len(),
+            "timeout_ms": limits.timeout_ms,
+            "max_output_bytes": limits.max_output_bytes,
             "catalog_tools": session_catalog.catalog.len(),
             "catalog_digest": session_catalog.catalog.digest(),
         })),
@@ -296,22 +361,25 @@ async fn run_one_inner(
                 ..CodeResult::default()
             };
             return finish_result(
-                &session_id,
+                &run_meta,
                 result,
                 false,
                 false,
                 &limits,
                 started,
                 0,
-                &request.parent_call_id,
             );
         }
         CodeModeAction::Wait => {
             let Some(cell) = cell_id else {
                 return rejected_cell_required();
             };
-            let Some(handle) = state.cells.get(&cell).map(|h| h.tx.clone()) else {
-                return cell_not_found(&cell);
+            let handle = match state.cells.get(&cell) {
+                Some(handle) => {
+                    handle.touch(now_ms);
+                    handle.tx.clone()
+                }
+                None => return cell_not_found(&cell),
             };
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             let job = CellJob::Wait {
@@ -334,7 +402,7 @@ async fn run_one_inner(
                 event_rx,
                 started,
                 deadline,
-                &session_id,
+                &run_meta,
             )
             .await;
         }
@@ -359,21 +427,30 @@ async fn run_one_inner(
                     ..CodeResult::default()
                 };
                 return finish_result(
-                    &session_id,
+                    &run_meta,
                     result,
                     false,
                     false,
                     &limits,
                     started,
                     0,
-                    &request.parent_call_id,
                 );
             }
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             if let Some(cell) = cell_id {
-                let handle = if let Some(handle) = state.cells.get(&cell).map(|h| h.tx.clone()) {
-                    handle
+                let handle = if let Some(handle) = state.cells.get(&cell) {
+                    handle.touch(now_ms);
+                    handle.tx.clone()
                 } else {
+                    if state.cells.len() >= clamped_config.max_cells {
+                        return CodeModeRunAck::Rejected {
+                            code: "codemode_cell_limit",
+                            detail: format!(
+                                "at most {} Code Mode cells may be active in a session; terminate an unused cell with action=\"terminate\" before creating another",
+                                clamped_config.max_cells
+                            ),
+                        };
+                    }
                     let (job_tx, job_rx) = std::sync::mpsc::channel::<CellJob>();
                     let thread_name = format!("codemode-cell-{}", cell.chars().take(16).collect::<String>());
                     let spawned = std::thread::Builder::new()
@@ -387,7 +464,13 @@ async fn run_one_inner(
                             ),
                         };
                     }
-                    state.cells.insert(cell.clone(), CellHandle { tx: job_tx.clone() });
+                    state.cells.insert(
+                        cell.clone(),
+                        CellHandle {
+                            tx: job_tx.clone(),
+                            last_used_ms: Arc::new(AtomicU64::new(now_ms)),
+                        },
+                    );
                     job_tx
                 };
                 let job = CellJob::Feed {
@@ -442,7 +525,7 @@ async fn run_one_inner(
                 event_rx,
                 started,
                 deadline,
-                &session_id,
+                &run_meta,
             )
             .await
         }
@@ -474,8 +557,9 @@ async fn pump_events(
     mut event_rx: mpsc::UnboundedReceiver<WorkerEvent>,
     started: Instant,
     deadline: tokio::time::Instant,
-    session_id: &str,
+    meta: &CodemodeRunMeta<'_>,
 ) -> CodeModeRunAck {
+    let session_id = meta.session_id;
     let mut calls = 0u32;
     let mut timed_out = false;
     let mut cancelled = false;
@@ -501,14 +585,13 @@ async fn pump_events(
                 match event {
                     Some(WorkerEvent::Done(result)) => {
                         return finish_result(
-                            session_id,
+                            meta,
                             *result,
                             timed_out,
                             cancelled,
                             limits,
                             started,
                             calls,
-                            &request.parent_call_id,
                         );
                     }
                     Some(WorkerEvent::Call { name, args, reply }) => {
@@ -658,14 +741,13 @@ async fn pump_events(
                             ..CodeResult::default()
                         };
                         return finish_result(
-                            session_id,
+                            meta,
                             result,
                             timed_out,
                             cancelled,
                             limits,
                             started,
                             calls,
-                            &request.parent_call_id,
                         );
                     }
                 }
@@ -678,14 +760,13 @@ async fn pump_events(
         ..CodeResult::default()
     };
     finish_result(
-        session_id,
+        meta,
         result,
         timed_out,
         cancelled,
         limits,
         started,
         calls,
-        &request.parent_call_id,
     )
 }
 
@@ -803,14 +884,13 @@ fn log_nested_call(
 
 #[allow(clippy::too_many_arguments)]
 fn finish_result(
-    session_id: &str,
+    meta: &CodemodeRunMeta<'_>,
     mut result: CodeResult,
     timed_out: bool,
     cancelled: bool,
     limits: &CodeLimits,
     started: Instant,
     calls: u32,
-    parent_call_id: &str,
 ) -> CodeModeRunAck {
     if timed_out {
         result.error = Some(CodeError::timeout(limits.timeout_ms));
@@ -821,34 +901,91 @@ fn finish_result(
         result.duration_ms = elapsed_ms(started);
     }
     let text = render_result_text(&result, limits.max_output_bytes);
+    let value_bytes = result
+        .value
+        .as_ref()
+        .and_then(|value| serde_json::to_vec(value).ok())
+        .map(|bytes| bytes.len())
+        .unwrap_or(0);
+    let failed_nested_calls = result
+        .tool_calls
+        .iter()
+        .filter(|trace| trace.status != CallStatus::Ok)
+        .count() as u32;
+    let mut tool_counts: BTreeMap<String, u32> = BTreeMap::new();
+    for trace in &result.tool_calls {
+        *tool_counts.entry(trace.name.clone()).or_insert(0) += 1;
+    }
     let ctx = json!({
-        "parent_call_id": parent_call_id,
+        "parent_call_id": meta.parent_call_id,
+        "action": meta.action.as_str(),
+        "cell": meta.cell,
+        "turn_id": meta.turn_id,
+        "code_bytes": meta.code_bytes,
+        "catalog_tools": meta.catalog_tools,
         "duration_ms": result.duration_ms,
         "nested_calls": calls,
+        "failed_nested_calls": failed_nested_calls,
         "tool_calls": result.tool_calls.len(),
         "output_bytes": result.output.len(),
-        "value_bytes": result
-            .value
-            .as_ref()
-            .and_then(|value| serde_json::to_vec(value).ok())
-            .map(|bytes| bytes.len())
-            .unwrap_or(0),
+        "value_bytes": value_bytes,
+        "rendered_bytes": text.len(),
         "images": result.images.len(),
         "warnings": result.warnings.len(),
         "logs_truncated": result.logs_truncated,
+        "code_truncated": result.code_truncated,
         "error_kind": result.error.as_ref().map(|error| error.kind.as_str()),
         "error": result.error.as_ref().map(|error| error.message.lines().next().unwrap_or("").to_string()),
     });
+    codemode_usage_ledger::record(
+        &xai_grok_config::grok_home(),
+        CodemodeRunRecord {
+            ts_unix_ms: 0,
+            session_id: Some(meta.session_id.to_string()),
+            turn_id: meta.turn_id,
+            action: meta.action.as_str().to_string(),
+            cell: meta.cell.map(str::to_string),
+            nested_calls: calls,
+            failed_nested_calls,
+            tool_calls: result.tool_calls.len() as u32,
+            duration_ms: result.duration_ms,
+            code_bytes: meta.code_bytes,
+            output_bytes: result.output.len(),
+            value_bytes,
+            rendered_bytes: text.len(),
+            catalog_tools: meta.catalog_tools,
+            images: result.images.len(),
+            warnings: result.warnings.len(),
+            logs_truncated: result.logs_truncated,
+            code_truncated: result.code_truncated,
+            ok: result.error.is_none(),
+            error_kind: result
+                .error
+                .as_ref()
+                .map(|error| error.kind.as_str().to_string()),
+            error: result.error.as_ref().map(|error| {
+                error
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(240)
+                    .collect()
+            }),
+            tools: tool_counts,
+        },
+    );
     if result.error.is_some() {
         xai_grok_telemetry::unified_log::warn(
             "shell.codemode.failed",
-            Some(session_id),
+            Some(meta.session_id),
             Some(ctx),
         );
     } else {
         xai_grok_telemetry::unified_log::info(
             "shell.codemode.completed",
-            Some(session_id),
+            Some(meta.session_id),
             Some(ctx),
         );
     }
@@ -1030,6 +1167,8 @@ mod tests {
             code: code.to_string(),
             cell: None,
             action: CodeModeAction::Run,
+            timeout_ms: None,
+            max_output_bytes: None,
             parent_call_id: "call-parent".to_string(),
             cancelled: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1041,6 +1180,8 @@ mod tests {
             code: code.to_string(),
             cell: Some(cell.to_string()),
             action,
+            timeout_ms: None,
+            max_output_bytes: None,
             parent_call_id: "call-cell".to_string(),
             cancelled: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1478,5 +1619,53 @@ mod tests {
                 assert!(text.contains("read_file"), "{text}");
             })
             .await;
+    }
+
+    #[test]
+    fn request_overrides_clamp_to_config_caps() {
+        let config = CodemodeRuntimeConfig::default();
+        let base = limits_from_config(&config);
+        let mut req = request("return 1");
+        req.timeout_ms = Some(u64::MAX);
+        req.max_output_bytes = Some(usize::MAX);
+        let limits = apply_request_limits(&config, &req, base.clone());
+        assert_eq!(limits.timeout_ms, config.max_timeout_ms);
+        assert_eq!(limits.max_output_bytes, config.max_output_bytes_cap);
+
+        req.timeout_ms = Some(5_000);
+        req.max_output_bytes = Some(1_000);
+        let limits = apply_request_limits(&config, &req, base.clone());
+        assert_eq!(limits.timeout_ms, 5_000);
+        assert_eq!(limits.max_output_bytes, 1_000);
+
+        req.timeout_ms = None;
+        req.max_output_bytes = None;
+        let limits = apply_request_limits(&config, &req, base.clone());
+        assert_eq!(limits.timeout_ms, base.timeout_ms);
+        assert_eq!(limits.max_output_bytes, base.max_output_bytes);
+    }
+
+    #[test]
+    fn prune_idle_cells_removes_stale_cells() {
+        let mut state = CodeModeSessionState::default();
+        let (fresh_tx, _fresh_rx) = std::sync::mpsc::channel();
+        let (stale_tx, _stale_rx) = std::sync::mpsc::channel();
+        state.cells.insert(
+            "fresh".to_string(),
+            CellHandle {
+                tx: fresh_tx,
+                last_used_ms: Arc::new(AtomicU64::new(900)),
+            },
+        );
+        state.cells.insert(
+            "stale".to_string(),
+            CellHandle {
+                tx: stale_tx,
+                last_used_ms: Arc::new(AtomicU64::new(100)),
+            },
+        );
+        state.prune_idle_cells(500, 1_000);
+        assert!(state.cells.contains_key("fresh"));
+        assert!(!state.cells.contains_key("stale"));
     }
 }
