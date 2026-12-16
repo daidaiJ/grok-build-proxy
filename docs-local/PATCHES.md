@@ -5817,3 +5817,64 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   同步与异步混用且不 await 的脚本需显式 await。
 - 合成 ACP 进度行的客户端呈现、`[codemode]` 曝光/model gating/cells/store/MCP/
   取消路径均待活体验收。
+
+## v1.0.96 — 2026-12-16（Code Mode：声明发现、参数别名、详细 help、排序 search）
+
+### 变更
+
+- 提交 `07f82d4d`（`fix(codemode): safe parameter aliases, detailed help, ranked
+  search`），7 个文件，+1063/-145。
+- `declarations.rs`：renderer v2→v3；新增 `ParamBinding`、`tool_param_bindings`、
+  `raw_kwarg_names`、`tool_signature`、`render_tool_help`、`tool_param_search_text`、
+  `search_score`；合法 Python 标识符参数原名保留，非法/关键字参数归一化为别名
+  （如 `-i`→`_i`、`-A`→`_A`），别名冲突时该 wire key 落入 raw `**kwargs`；
+  签名/`help("name")` 标注 wire name、类型、`@enum/@default/@minimum/...` 约束
+  与参数说明；compact 行/footer 给出别名与 raw kwargs 提示；catalog prompt 保持
+  pinned 优先与 4096 预算，超预算工具名列入 footer 并提示 `help("name")`/
+  `search("query")`；`ALL_TOOLS` 每项增加 `signature`；`search_score` 做 tokenized
+  排序（exact > name prefix > name/param/description token，支持简单前缀/复数
+  容错，所有 token 必须命中）。
+- `runtime/monty.rs`：`MontyTool` 增加 `keyword_aliases`/`signature`/`help_doc`/
+  `param_text`/`raw_kwargs`；`from_catalog` 按别名绑定生成 positional 参数顺序；
+  `call_args_to_json` 将别名 kwarg 映射回 wire key、raw kwarg 原样透传（`repl.rs`
+  同步）；`help("name")` 返回完整参数文档，`help(topic)` 走排序匹配，无命中给相近
+  工具建议；`search(query, limit=10)` 支持位置/关键字 limit（clamp 1..50），返回
+  `signature`/`callable`/`read_only` 等元数据并合并 direct-only 工具
+  （`callable: false`）。
+- 工具面：`SCRIPTABLE_KINDS` 新增 `Skill`、`BackgroundTaskAction`、
+  `WaitTasksAction`、`KillTaskAction`（shell catalog 与测试同步）；`codemode`
+  工具描述与 schemars 描述更新；`.grok/skills/codemode-usage/SKILL.md` 同步。
+- 行为变化：`search()` 默认 limit 10（上限 50）并按相关性排序；工具静态描述变更会令 codemode 前缀缓存失效一次。
+
+### CI / release / 部署
+
+- main build `49681989392`（`07f82d4d`）双绿（linux 00:17:44–00:47:24Z，windows
+  00:17:44–00:29:07Z）；Linux `xai-grok-codemode` 64 passed（含 Monty）、Windows
+  52 passed（无 feature）；新增声明别名/碰撞/help/search 与 Monty 别名映射/
+  direct-only 测试全部通过。
+- tag `v1.0.96` → `07f82d4d192ece15d52d0352b2d7c61f4c329313`；release run
+  `49686825051` 双绿（windows 00:48:12–01:03:02Z，linux 00:48:12–01:05:50Z），
+  4 资产。
+- 资产：Windows zip 67,364,106 B，sha256
+  `40be5d45b458ade05956fd03d68225290583d11b129e15561c0104b1090de5be`；
+  Linux tar.gz 85,890,255 B，sha256
+  `3270c289de00074098f02aeaa207df2c0359523b3c0f45319cfa190d715ee3dc`；
+  两个 `.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `0af9e398e0259683a4deb03394ac1f6772b9e517b9ecc73bf4383d088cae065d`，
+  `--version` = `grok2 1.0.96 (07f82d4d192e)`。
+- 本机（panda）三处部署标准 v1.0.96 同 hash `0af9e398…`：
+  `D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、
+  `agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.96 (07f82d4d192e)`；
+  用户级 `GROK_CODEMODE=1` 仍在。
+- 回滚备份（旧 v1.0.95，hash `3a4e48f6…`）：
+  `grok2.exe.1.0.95-3a4e48f6.bak`、`grok2.exe.running-1.0.95-3a4e48f6`、
+  `grok.exe.bak-1.0.95-3a4e48f6`、`agent.exe.bak-1.0.95-3a4e48f6`；v1.0.94
+  feature 备份 `7270532d…` 仍保留。运行中的 TUI（PID 13348）仍映射旧 v1.0.95
+  二进制，重启后加载 v1.0.96。
+
+### 待活体验收
+
+- 重启 TUI 后验证 `grep` 别名调用（`_i=True` / `**{"-i": true}`）、
+  `help("name")` 详情、`search(query, limit=10)` 排序与 direct-only 标记；
+- 验证 Skill / 后台任务工具在脚本目录可调用及合成 ACP 进度行、曝光策略。
