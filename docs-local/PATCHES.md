@@ -5993,3 +5993,75 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   确认延迟生效、显式输入字段优先、非法 pragma 返回 `codemode_invalid_input`；
 - 续验 v1.0.97 的 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes`
   长任务、cell 上限/空闲回收与 `~/.grok/cache/codemode-usage.jsonl` 落盘。
+
+## v1.0.99 — 2026-12-17（host 定时任务 S1–S3：`grok schedule`）
+
+### 变更
+
+- 按 `docs-local/scheduled-headless-runner.md` §10 落地 S1–S3：
+  - shell 新增 `schedule` 模块：job JSON schema/owner 校验、HMAC-SHA256
+    canonical JSON 签名（32 B owner-only 密钥文件
+    `~/.grok/schedules/keys/master.key`；`rekey` 轮换并归档旧密钥）、
+    cron（5 字段）/interval/once 计算、IANA 时区与 DST（jiff）、active hours
+    顺延、misfire 策略、SQLite run 台账（`scheduler.db`，`run_key` 主键去重、
+    并发上限、心跳/超时/退避/连续 3 次失败暂停、90 天/1000 条清理）、
+    `run-due` tick 与 detached `supervise`→`exec`、gate 执行与状态记账
+    （quiet skip、`<gate-output>` 转义、失败告警计数）、失败分类、三种
+    delivery 与 session lease/inbox。
+  - pager 新增 `schedule_cmd`：`grok schedule add/list/show/edit/pause/resume/
+    run-now/records/remove/install-timer/uninstall-timer/status/rekey` 及隐藏
+    `run-due/supervise/exec`；`add`/`edit`/`install-timer` 要求交互 TTY，
+    gate 变更二次确认，add 写 draft→preflight→确认安装 timer。
+  - timer：Windows 当前用户计划任务（schtasks）；Unix systemd/launchd 实现
+    （未冒烟）。
+  - 接线：`pager-bin` 把 `Command::Schedule(_)` 归入 unattended identity 并
+    跳过 pre-sandbox policy heal；`build.yml` pager 测试 filter 增加
+    `schedule_cmd`。
+- 已知偏差（相对定稿，留待 S4/后续）：
+  - DPAPI/OS keychain 未实现，改为 owner-only ACL/0600 32 B 密钥文件；
+  - `/schedule` TUI 页面、通知、TUI inbox 自动认领未实现（S4）：TUI 开着时
+    `existing` 交付会写 inbox/租约，但 TUI 尚不会自动执行该消息；无 TUI 时走
+    headless；
+  - trial run 未实现；preflight 未执行 exe `--version` 5 秒检查；
+  - gate 首错“向会话投递一次说明”未实现，仅记 run `failed: gate_failed`；
+  - `new_each` 的 `keep_sessions` 裁剪未实现；
+  - Linux/macOS timer 未冒烟；run-now 未做 existing 会话活跃预检；
+  - session lease 使用 `~/.grok/schedules/leases`，未接入会话目录 `session.lock`。
+
+### CI / release / 部署
+
+- 首轮 main build `49941794550`（`7fab7a1e`）windows 绿 / linux 红：
+  `schedule_cmd` 未 import `validate_schedule_for_create`；`03c53ca0` 修正
+  import 并去掉 `drop(&Connection)` 警告。build `49945289695` linux 红：
+  schedule 新测试 6 条失败（interval 秒/毫秒混用、db test 缺 `claimed_at`、
+  `PermissionDenied` 分类、gate-output 转义断言）→ `5b83c903` 修复。
+  build `49951185538` 余 1 条断言（`a&lt;b` 无空格）→ `4bbc1aed` 修正。
+- 最终 main build `49955621649`（`4bbc1aed`）双绿（linux/windows）。
+- tag `v1.0.99` → `4bbc1aed88e9acd0902da4bd9f3e7f246856750c`；release run
+  `49960097142` 双绿（windows 02:32:13–02:46:24Z，linux 02:32:13–02:46:15Z），
+  4 资产。
+- 资产：Windows zip 67,827,155 B，sha256
+  `a15456eefe0a42f16cbadd8eb3f0cec145a362287d0e0f04ca1a5b5bc1c38780`；
+  Linux tar.gz 86,408,270 B，sha256
+  `e0042f15589d5e3130fc93795c5750c7d69c8604cad2805d98562a40b5ff6188`；
+  两个 `.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `0341e6c8bc6cc6ad404c04cd4cf02f6e0d7348ed5ecbd4efb0c003a463e3fa26`，
+  `--version` = `grok2 1.0.99 (4bbc1aed88e9)`。
+- 本机三处部署同 hash `0341e6c8…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`；argv0 输出
+  `grok2`/`grok`/`agent 1.0.99 (4bbc1aed88e9)`。运行中的 TUI（PID 16140）仍
+  映射旧 v1.0.98 二进制（已改名 `grok2.exe.running-1.0.98-f9ee85a8`），重启后
+  加载 v1.0.99。回滚备份（旧 v1.0.98，hash `f9ee85a8…`）：
+  `grok2.exe.running-1.0.98-f9ee85a8`、`grok.exe.bak-1.0.98-f9ee85a8`、
+  `agent.exe.bak-1.0.98-f9ee85a8`。
+- 活体冒烟（隔离 `USERPROFILE`）：`schedule list --json` 返回 `[]` 并创建
+  `~/.grok/schedules/{jobs,inbox,keys,leases,scheduler.db}`；
+  `schedule status --json` 报告 `stale: true`；非 TTY `schedule add` 被拒
+  （`requires an interactive terminal`）。
+
+### 待活体验收 / S4
+
+- 重启 TUI 后验收 `schedule` CLI 与上述 S1–S3 偏差项；
+- S4：`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟、trial
+  run、gate 首错会话投递、`keep_sessions` 裁剪、DPAPI/OS keychain。

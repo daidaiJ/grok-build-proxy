@@ -22,8 +22,13 @@
 - **验收标准：** 未知非终止帧不再终止回合；换可用 key 后复跑 `apikey.casa/v1`。
 - **详情指针：** [`.handoff/llm-protocol-compat.md`](.handoff/llm-protocol-compat.md)
 
-### codemode-m3 — active（v1.0.98 已发并部署，待活体验收）
-- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2 随 v1.0.95 与 v1.0.96 声明发现/参数别名/详细 help/排序 search、Skill/后台任务脚本化；v1.0.97 账本+/stats 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 上限/空闲回收已部署（标准 release 含 `codemode-monty`）；v1.0.98 BM25 搜索排序、单工具声明 1 KiB 上限、首行 pragma 限额（`39da6f01`）已部署；运行中 TUI 重启后生效 v1.0.98；用户级 `GROK_CODEMODE=1` 仍在。
+### scheduled-headless-runner — active（S1–S3 随 v1.0.99 发版部署，S4/偏差待续）
+- **当前状态：** `grok schedule` S1–S3 随 v1.0.99（`4bbc1aed`）发版并部署；S4（`/schedule` 页面、通知、TUI inbox 认领、三平台 timer 冒烟）与偏差（DPAPI、trial run、gate 首错投递、`keep_sessions` 裁剪）待续。
+- **关键证据：** build `49955621649` 双绿；release `49960097142` 4 资产；exe sha256 `0341e6c8…`；PATCHES v1.0.99 节。
+- **详情指针：** `docs-local/scheduled-headless-runner.md` §13、`docs-local/PATCHES.md` v1.0.99 节。
+
+### codemode-m3 — active（v1.0.99 已发并部署，含 v1.0.98 内容，待活体验收）
+- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2 随 v1.0.95 与 v1.0.96 声明发现/参数别名/详细 help/排序 search、Skill/后台任务脚本化；v1.0.97 账本+/stats 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 上限/空闲回收已部署（标准 release 含 `codemode-monty`）；v1.0.98 BM25 搜索排序、单工具声明 1 KiB 上限、首行 pragma 限额（`39da6f01`）已部署；v1.0.99 已部署，重启后生效；用户级 `GROK_CODEMODE=1` 仍在。
 - **关键证据：** v1.0.98 build `49794206273` 双绿（首轮 `49789498339` linux 红，`39da6f01` 修复测试）、release `49800336197` 双绿 4 资产，zip sha256 `53b1f635…`、exe sha256 `f9ee85a8…`；v1.0.97 build `49765745438` 双绿、release `49771370194` 双绿 4 资产，zip `f222a7fd…`、exe `fd48be13…`；PATCHES v1.0.97/v1.0.98 节。
 - **验收标准：** 脚本可读/写/编辑/终端/MCP、取消不悬挂；hook/permission/plan 拒绝可见；`grep` 别名与 `**{"-i":...}`、`help("name")`/`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化、合成 ACP 进度行、exposure/model gating、cells/store、同步/异步互操作待活体验收；v1.0.98 BM25 排序、单工具声明 ≤1 KiB 截断提示、首行 `# @codemode:`/`# @options:` 限额与非法 pragma 报错待活体验收。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
@@ -106,7 +111,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - `/compact <instructions>`（v1.0.75 已部署）。
 - 压缩完成行修复（issue `2026-12-14-compaction-post-handoff-94k`）随 v1.0.93 发版、v1.0.94 已部署：deferred 完成行改用 shell `tokens_after`；待重启后活体复核。
 - 定时任务 immediate fire 修复 — v1.0.94 已部署：重启后新建带 `fire_immediately` 的任务验一次触发且 pending 清零（当前无任务）。
-- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.94 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器设计已定稿（`scheduled-headless-runner.md`），实现待排期。
+- `/loop` 墙钟日程 — v1.0.90 已发、v1.0.94 已部署，重启 TUI 后验收 `weekdays 19:00`；host 定时器 S1–S3 随 v1.0.99 发版部署（见 `scheduled-headless-runner.md` §13）。
+- 定时任务 host S1–S3（v1.0.99）：重启 TUI 后验 `grok schedule add/list/status/run-now`、timer 状态与 headless/inbox 路径；偏差与 S4 清单见 PATCHES v1.0.99 节。
 - codemode v1.0.96：重启 TUI 后验 grep 别名（`_i` / `**{"-i":...}`）、`help("name")` 详情、`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化；并续验 v1.0.95 的读写/终端/MCP、`[codemode]` exposure/models、cells/store、asyncio、`shell.codemode.*` 日志与合成 ACP 进度行。
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
 - codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
@@ -123,8 +129,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.98 `f9ee85a8…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.98 (39da6f0171a1)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 10572）仍映射旧 v1.0.97 二进制（已改名 `grok2.exe.running-1.0.97-fd48be13`），重启后加载 v1.0.98。回滚备份（旧 v1.0.97，hash `fd48be13…`）：`grok2.exe.running-1.0.97-fd48be13`、`grok.exe.bak-1.0.97-fd48be13`、`agent.exe.bak-1.0.97-fd48be13`；更早备份保留。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.98」节）。最近：v1.0.98 Code Mode BM25 检索、声明 1 KiB 上限、首行 pragma 限额、v1.0.97 Code Mode 账本+`/stats`、按次限额、cell 治理、v1.0.96 Code Mode 声明/别名/help/search + Skill/后台任务脚本化、v1.0.95 Code Mode P0/P1/P2、默认构建纳入 Code Mode（1.98 工具链 + pager default feature）、v1.0.94 定时任务 immediate fire 修复 + list 只读/gate 字符上限。
+- 本机标准 v1.0.99 `0341e6c8…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.99 (4bbc1aed88e9)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 16140）仍映射旧 v1.0.98 二进制（已改名 `grok2.exe.running-1.0.98-f9ee85a8`），重启后加载 v1.0.99。回滚备份（旧 v1.0.98，hash `f9ee85a8…`）：`grok2.exe.running-1.0.98-f9ee85a8`、`grok.exe.bak-1.0.98-f9ee85a8`、`agent.exe.bak-1.0.98-f9ee85a8`；更早备份保留。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.99」节）。最近：v1.0.99 host 定时任务 S1–S3（`grok schedule`）、v1.0.98 Code Mode BM25 检索、声明 1 KiB 上限、首行 pragma 限额、v1.0.97 Code Mode 账本+`/stats`、按次限额、cell 治理、v1.0.96 Code Mode 声明/别名/help/search + Skill/后台任务脚本化、v1.0.95 Code Mode P0/P1/P2。
 
 ## 文档地图（docs-local）
 

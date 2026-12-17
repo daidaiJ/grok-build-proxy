@@ -812,6 +812,21 @@ Tier A 的衔接点，优先级高于 S4 的 UI。
 
 实现顺序按 §10；本文不附带代码改动。
 
+## 13. 实施状态（v1.0.99，2026-12-17）
+
+S1–S3 代码随 v1.0.99（`4bbc1aed`）发版并部署，新增：
+`crates/codegen/xai-grok-shell/src/schedule/{mod,cron,job,db,engine,timer}.rs`
+与 `crates/codegen/xai-grok-pager/src/schedule_cmd.rs`。
+
+- 已实现：§10.1 S1–S3 主体（签名 job、SQLite 台账、run-due/监督/执行、gate、
+  三种 delivery、lease/inbox、active hours、run-now、records、Windows timer）；
+  CLI 隐藏子命令 `run-due/supervise/exec`。
+- 偏差／未完成（转 S4 或后续）：DPAPI 未接、`/schedule` TUI 页面/通知/TUI
+  inbox 认领未做、trial run 未做、preflight 未跑 exe `--version`、gate 首错
+  会话投递未做、`keep_sessions` 裁剪未做、Linux/macOS timer 未冒烟、run-now
+  未做 existing 活跃预检、session lease 位于 `schedules/leases`。
+- 发版证据与验证记录见 `docs-local/PATCHES.md` v1.0.99 节。
+
 ## 附录 A：Job 示例
 
 ```json
