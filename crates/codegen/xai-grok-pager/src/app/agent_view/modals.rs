@@ -2244,7 +2244,11 @@ impl AgentView {
                     self.selected_marketplace_plugin_for_action(ActionVerb::Uninstall)
                 {
                     return self.prompt_extensions_confirm(
-                        format!("{}\"{}\"?", tr("Uninstall marketplace plugin "), plugin.name),
+                        format!(
+                            "{}\"{}\"?",
+                            tr("Uninstall marketplace plugin "),
+                            plugin.name
+                        ),
                         crate::views::extensions_modal::ConfirmationAction::Marketplace(
                             xai_hooks_plugins_types::MarketplaceAction::Uninstall {
                                 source_url_or_path: plugin.source_url_or_path,

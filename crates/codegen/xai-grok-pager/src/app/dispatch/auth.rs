@@ -218,7 +218,14 @@ pub(super) fn dispatch_open_auth_panel(app: &mut AppView) -> Vec<Effect> {
     let existing_ids: std::collections::BTreeSet<String> = app
         .agents
         .values()
-        .flat_map(|agent| agent.session.models.available.keys().map(|id| id.to_string()))
+        .flat_map(|agent| {
+            agent
+                .session
+                .models
+                .available
+                .keys()
+                .map(|id| id.to_string())
+        })
         .collect();
     let state = Box::new(crate::views::auth_modal::AuthModalState::new(existing_ids));
     if let ActiveView::Agent(id) = &app.active_view

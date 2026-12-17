@@ -232,7 +232,14 @@ impl MvpAgent {
             None => (None, None),
         };
         let project_trusted = crate::agent::folder_trust::project_scope_allowed(&parent_cwd);
-        let (base_roles, base_personas, subagent_model_overrides, subagent_group_bindings, subagent_effort_overrides, subagent_toggle) = {
+        let (
+            base_roles,
+            base_personas,
+            subagent_model_overrides,
+            subagent_group_bindings,
+            subagent_effort_overrides,
+            subagent_toggle,
+        ) = {
             let cfg = self.cfg.borrow();
             (
                 cfg.subagent_roles.clone(),

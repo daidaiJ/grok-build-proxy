@@ -193,14 +193,14 @@ pub fn merge_builtin_servers(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        LspServerConfig, detect_builtin_servers_in, merge_builtin_servers, probe_command,
-    };
+    use super::{LspServerConfig, detect_builtin_servers_in, merge_builtin_servers, probe_command};
     use crate::types::config_source::ConfigSource;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    fn sourced_from(entries: &[(&str, &[(&str, &str)])]) -> BTreeMap<String, (LspServerConfig, ConfigSource)> {
+    fn sourced_from(
+        entries: &[(&str, &[(&str, &str)])],
+    ) -> BTreeMap<String, (LspServerConfig, ConfigSource)> {
         let mut m = BTreeMap::new();
         for (name, exts) in entries {
             let cfg = LspServerConfig {
@@ -212,13 +212,20 @@ mod tests {
             };
             m.insert(
                 name.to_string(),
-                (cfg, ConfigSource::User { path: PathBuf::new() }),
+                (
+                    cfg,
+                    ConfigSource::User {
+                        path: PathBuf::new(),
+                    },
+                ),
             );
         }
         m
     }
 
-    fn builtin_map(entries: &[(&str, &[(&str, &str)])]) -> BTreeMap<String, (LspServerConfig, ConfigSource)> {
+    fn builtin_map(
+        entries: &[(&str, &[(&str, &str)])],
+    ) -> BTreeMap<String, (LspServerConfig, ConfigSource)> {
         let mut m = BTreeMap::new();
         for (name, exts) in entries {
             let cfg = LspServerConfig {
@@ -285,9 +292,17 @@ mod tests {
         // 只播种第二顺位候选：锁住 python 槽位的降级行为。
         probe_named(tmp.path(), "basedpyright-langserver");
         let detected = detect_builtin_servers_in(&[tmp.path().to_path_buf()]);
-        let (cfg, _) = detected.get("basedpyright").expect("python fallback detected");
-        assert_eq!(cfg.extensions.get(".py").map(String::as_str), Some("python"));
-        assert_eq!(cfg.extensions.get(".pyi").map(String::as_str), Some("python"));
+        let (cfg, _) = detected
+            .get("basedpyright")
+            .expect("python fallback detected");
+        assert_eq!(
+            cfg.extensions.get(".py").map(String::as_str),
+            Some("python")
+        );
+        assert_eq!(
+            cfg.extensions.get(".pyi").map(String::as_str),
+            Some("python")
+        );
     }
 
     #[test]
@@ -296,7 +311,10 @@ mod tests {
         probe_named(tmp.path(), "jdtls");
         let detected = detect_builtin_servers_in(&[tmp.path().to_path_buf()]);
         let (cfg, _) = detected.get("jdtls").expect("java slot detected");
-        assert_eq!(cfg.extensions.get(".java").map(String::as_str), Some("java"));
+        assert_eq!(
+            cfg.extensions.get(".java").map(String::as_str),
+            Some("java")
+        );
     }
 
     #[test]
@@ -328,7 +346,9 @@ mod tests {
         let dirs = [tmp.path().to_path_buf()];
         let found = probe_command(&dirs, "gopls").expect("gopls.exe found via PATHEXT");
         assert!(
-            found.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy()),
+            found
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&exe.to_string_lossy()),
             "found {}, expected {}",
             found.display(),
             exe.display()
@@ -367,9 +387,11 @@ mod tests {
         assert!(detected.contains_key("pyright"), "priority candidate wins");
         assert!(!detected.contains_key("pylsp"));
         assert!(!detected.contains_key("gopls"));
-        assert!(detected
-            .values()
-            .all(|(_, source)| matches!(source, ConfigSource::Builtin)));
+        assert!(
+            detected
+                .values()
+                .all(|(_, source)| matches!(source, ConfigSource::Builtin))
+        );
     }
 
     #[test]

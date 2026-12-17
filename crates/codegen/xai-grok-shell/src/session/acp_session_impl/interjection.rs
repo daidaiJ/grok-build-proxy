@@ -166,15 +166,16 @@ impl SessionActor {
                 // The `<image_files>` block is the only durable record of where these images live.
                 // An interjection still goes through when the assets dir cannot be written.
                 if !images.is_empty() {
-                    let persisted =
-                        crate::session::persistence::ensure_owner_only_session_dir(&self.session_info)
-                            .and_then(|session_dir| {
-                                crate::session::image_describe::persist_and_prepend_image_files(
-                                    &session_dir,
-                                    &images,
-                                    wrapped.as_str(),
-                                )
-                            });
+                    let persisted = crate::session::persistence::ensure_owner_only_session_dir(
+                        &self.session_info,
+                    )
+                    .and_then(|session_dir| {
+                        crate::session::image_describe::persist_and_prepend_image_files(
+                            &session_dir,
+                            &images,
+                            wrapped.as_str(),
+                        )
+                    });
                     match persisted {
                         Ok(with_files) => *wrapped = with_files,
                         Err(error) => tracing::warn!(

@@ -128,10 +128,10 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 transient_retry_enabled: true,
                 transient_retries_prompt_total: std::cell::Cell::new(0),
                 transient_episode_start: std::cell::Cell::new(None),
-        // LOCAL: phase-3 notifications + BeforeModelCall fail-open ledger.
-        notification_settings: Default::default(),
-        before_model_call_failures: std::cell::Cell::new(0),
-        before_model_call_disabled: std::cell::Cell::new(false),
+                // LOCAL: phase-3 notifications + BeforeModelCall fail-open ledger.
+                notification_settings: Default::default(),
+                before_model_call_failures: std::cell::Cell::new(0),
+                before_model_call_disabled: std::cell::Cell::new(false),
                 status_wake: Default::default(),
                 session_info: SessionInfo {
                     id: acp::SessionId::new("test-idle-resume"),
@@ -259,7 +259,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 git_head_enabled: false,
                 status_line_enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 last_turn_api_duration_ms: std::sync::atomic::AtomicU64::new(0),
-        session_transient_retries: std::sync::atomic::AtomicU64::new(0),
+                session_transient_retries: std::sync::atomic::AtomicU64::new(0),
                 models_manager: Default::default(),
                 display_cwd: std::sync::OnceLock::new(),
                 active_agent_type: parking_lot::Mutex::new(None),

@@ -92,7 +92,12 @@ pub fn estimate(
     let mut events: Vec<(u64, u64)> = rows
         .iter()
         .filter(|r| is_xai_direct(&r.model_id))
-        .map(|r| (r.ts_unix_ms, r.prompt_tokens.saturating_add(r.completion_tokens)))
+        .map(|r| {
+            (
+                r.ts_unix_ms,
+                r.prompt_tokens.saturating_add(r.completion_tokens),
+            )
+        })
         .collect();
     events.sort_by_key(|(ts, _)| *ts);
     let prefix: Vec<u64> = events
@@ -326,10 +331,7 @@ mod tests {
         ];
         // 可选对：(1→2) Δ=1 弃；(2→20) 400 tokens → Q̂=2_222；(1→20) 900 tokens →
         // Q̂=4_737（最大，胜出）。Δ=19 ≥ 10 → Tight。
-        let rows = vec![
-            row(t + 500, XAI, 500, 0),
-            row(t + 1_500, XAI, 400, 0),
-        ];
+        let rows = vec![row(t + 500, XAI, 500, 0), row(t + 1_500, XAI, 400, 0)];
         let est = estimate(&samples, &rows, &all_xai);
         assert_eq!(est.status, EstimateStatus::Tight);
         assert_eq!(est.basis_delta_pct, Some(19.0));
@@ -465,10 +467,16 @@ base_url = "https://ignored.example"
             m.get("ark-flash").unwrap().as_deref(),
             Some("https://ark.cn-beijing.volces.com/api/coding/v3")
         );
-        assert_eq!(m.get("local-default"), Some(&None), "缺 base_url = 默认后端");
+        assert_eq!(
+            m.get("local-default"),
+            Some(&None),
+            "缺 base_url = 默认后端"
+        );
         assert!(!m.contains_key("x"), "子表头不采信");
         assert!(!m.contains_key("models"), "[models] 不是 [model.<id>]");
-        assert!(!is_xai_direct(Some("https://api.commandcode.ai/provider/v1")));
+        assert!(!is_xai_direct(Some(
+            "https://api.commandcode.ai/provider/v1"
+        )));
         assert!(is_xai_direct(None));
         assert!(is_xai_direct(Some("https://api.x.ai/v1")));
         assert!(is_xai_direct(Some("https://API.X.AI:443/v1")));

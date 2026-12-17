@@ -28,7 +28,9 @@ impl From<LspRenameToolOutput> for ToolOutput {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LspRenameInput {
-    #[schemars(description = "Absolute path to a file containing the symbol (used to locate the server and position).")]
+    #[schemars(
+        description = "Absolute path to a file containing the symbol (used to locate the server and position)."
+    )]
     pub file_path: String,
     #[schemars(description = "0-indexed line of the symbol to rename.")]
     pub line: u32,
@@ -122,9 +124,15 @@ impl xai_tool_runtime::Tool for LspRenameTool {
         };
 
         if input.new_name.is_empty() {
-            return Ok(LspRenameToolOutput("Error: new_name must not be empty.".into()));
+            return Ok(LspRenameToolOutput(
+                "Error: new_name must not be empty.".into(),
+            ));
         }
-        if input.new_name.chars().any(|c| c.is_whitespace() || c == '/' || c == '\\') {
+        if input
+            .new_name
+            .chars()
+            .any(|c| c.is_whitespace() || c == '/' || c == '\\')
+        {
             return Ok(LspRenameToolOutput(format!(
                 "Error: new_name {:?} is not a valid symbol name.",
                 input.new_name
@@ -168,7 +176,11 @@ impl xai_tool_runtime::Tool for LspRenameTool {
         // 落盘即通知（读写触发点）：每个改动文件喂回 LSP，诊断回喂不漏。
         for (path, new_content) in &edited {
             backend
-                .notify_file_event(path, Some(new_content), crate::implementations::lsp::DiskChangeKind::Changed)
+                .notify_file_event(
+                    path,
+                    Some(new_content),
+                    crate::implementations::lsp::DiskChangeKind::Changed,
+                )
                 .await;
         }
 
@@ -197,10 +209,7 @@ mod tests {
     fn rename_tool_is_a_write_tool() {
         let caps = LspRenameTool.capabilities();
         assert!(!caps.is_read_only);
-        assert_eq!(
-            caps.tool_scope,
-            Some(xai_tool_protocol::ToolScope::Write)
-        );
+        assert_eq!(caps.tool_scope, Some(xai_tool_protocol::ToolScope::Write));
         assert_eq!(
             crate::types::tool_metadata::ToolMetadata::kind(&LspRenameTool),
             ToolKind::Edit

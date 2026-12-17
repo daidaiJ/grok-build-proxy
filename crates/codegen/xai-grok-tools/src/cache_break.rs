@@ -223,8 +223,15 @@ pub fn append(grok_home: &Path, record: &CacheBreakRecord) {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
-        writeln!(file, "{}", serde_json::to_string(record).unwrap_or_default())
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)?;
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(record).unwrap_or_default()
+        )
     };
     if write(&path).is_err() {
         return;

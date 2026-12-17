@@ -212,8 +212,12 @@ mod tests {
 
     #[test]
     fn relay_hosts_skip_turn_summary() {
-        assert!(!turn_summary_endpoint_allowed("https://openrouter.ai/api/v1"));
-        assert!(!turn_summary_endpoint_allowed("https://api.deepseek.com/v1"));
+        assert!(!turn_summary_endpoint_allowed(
+            "https://openrouter.ai/api/v1"
+        ));
+        assert!(!turn_summary_endpoint_allowed(
+            "https://api.deepseek.com/v1"
+        ));
         assert!(!turn_summary_endpoint_allowed("https://api.openai.com/v1"));
         assert!(!turn_summary_endpoint_allowed("https://notx.ai/v1"));
     }

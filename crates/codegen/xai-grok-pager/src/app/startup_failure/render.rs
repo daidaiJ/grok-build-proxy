@@ -152,9 +152,10 @@ impl NextStep {
                 Some(CONNECT_UI_TIMEOUT_TRY_COMMAND.to_owned())
             }
             // LOCAL: 命令示例跟随实际二进制名（发行名 grok2 / 用户任意改名）
-            Self::RestartSharedLeader => {
-                Some(format!("{} leader kill", crate::app::cli::current_binary_name()))
-            }
+            Self::RestartSharedLeader => Some(format!(
+                "{} leader kill",
+                crate::app::cli::current_binary_name()
+            )),
         }
     }
 }

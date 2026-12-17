@@ -88,9 +88,7 @@ fn position_to_offset(content: &str, line: u32, character: u32) -> Result<usize,
         utf16_units += ch.len_utf16() as u32;
     }
     if utf16_units < character {
-        return Err(format!(
-            "column {character} is past the end of line {line}"
-        ));
+        return Err(format!("column {character} is past the end of line {line}"));
     }
     Ok(line_start + line_end)
 }
@@ -146,11 +144,23 @@ mod tests {
     use super::*;
     use async_lsp::lsp_types::{Position, Range};
 
-    fn edit(start_line: u32, start_char: u32, end_line: u32, end_char: u32, new_text: &str) -> TextEdit {
+    fn edit(
+        start_line: u32,
+        start_char: u32,
+        end_line: u32,
+        end_char: u32,
+        new_text: &str,
+    ) -> TextEdit {
         TextEdit {
             range: Range {
-                start: Position { line: start_line, character: start_char },
-                end: Position { line: end_line, character: end_char },
+                start: Position {
+                    line: start_line,
+                    character: start_char,
+                },
+                end: Position {
+                    line: end_line,
+                    character: end_char,
+                },
             },
             new_text: new_text.to_string(),
         }

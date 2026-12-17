@@ -20,11 +20,14 @@ impl SlashCommand for LangCommand {
     fn run(&self, _ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
         let arg = args.trim().to_ascii_lowercase();
         let target = match arg.as_str() {
-            "" => // 无参数：在中英之间切换
+            "" =>
+            // 无参数：在中英之间切换
+            {
                 match i18n::current_lang() {
                     Lang::Zh => Lang::En,
                     Lang::En => Lang::Zh,
-                },
+                }
+            }
             "zh" | "中文" | "chinese" => Lang::Zh,
             "en" | "english" => Lang::En,
             other => {

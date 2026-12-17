@@ -82,8 +82,15 @@ pub fn append_sample(grok_home: &Path, sample: &BillingSample) {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
-        writeln!(file, "{}", serde_json::to_string(sample).unwrap_or_default())
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)?;
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(sample).unwrap_or_default()
+        )
     };
     if append(&path).is_err() {
         return;
@@ -159,7 +166,11 @@ mod tests {
         append_sample(&dir, &sample(t0 + 31_000, 79.0));
         assert_eq!(load_samples(Some(&dir)).len(), 2, "pct 变化必然落盘");
         append_sample(&dir, &sample(t0 + 31_000 + 61_000, 79.0));
-        assert_eq!(load_samples(Some(&dir)).len(), 3, "超 60s 的同 pct 作为时间锚点保留");
+        assert_eq!(
+            load_samples(Some(&dir)).len(),
+            3,
+            "超 60s 的同 pct 作为时间锚点保留"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -176,10 +187,18 @@ mod tests {
         append_sample(&dir, &old);
         append_sample(&dir, &sample(now, 2.0));
         let loaded = load_samples(Some(&dir));
-        assert_eq!(loaded, vec![old, sample(now, 2.0)], "未超限不剪裁，字段保真");
+        assert_eq!(
+            loaded,
+            vec![old, sample(now, 2.0)],
+            "未超限不剪裁，字段保真"
+        );
         // 触发剪裁路径
         let path = samples_path(&dir);
-        std::fs::write(&path, format!("{}\n", "x".repeat((MAX_FILE_BYTES + 1) as usize))).unwrap();
+        std::fs::write(
+            &path,
+            format!("{}\n", "x".repeat((MAX_FILE_BYTES + 1) as usize)),
+        )
+        .unwrap();
         append_sample(&dir, &sample(now + 1, 3.0));
         let kept = load_samples(Some(&dir));
         assert_eq!(kept.len(), 1, "垃圾行丢弃，旧样本剪掉");

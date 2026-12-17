@@ -2003,10 +2003,7 @@ pub(super) fn handle_memory_command_complete(
 pub(super) fn handle_compress_fast_complete(
     app: &mut AppView,
     agent_id: AgentId,
-    result: Result<
-        crate::slash::commands::compress_fast::CompressFastResponse,
-        String,
-    >,
+    result: Result<crate::slash::commands::compress_fast::CompressFastResponse, String>,
 ) -> Vec<Effect> {
     let Some(agent) = app.agents.get_mut(&agent_id) else {
         return vec![];
@@ -2020,16 +2017,14 @@ pub(super) fn handle_compress_fast_complete(
 
     match result {
         Ok(response) => {
-            agent
-                .scrollback
-                .push_block(RenderBlock::session_event(
-                    SessionEvent::CompressFastCompleted {
-                        cleared_tool_results: response.cleared_tool_results,
-                        bytes_freed: response.bytes_freed,
-                        skipped: response.skipped,
-                        elapsed,
-                    },
-                ));
+            agent.scrollback.push_block(RenderBlock::session_event(
+                SessionEvent::CompressFastCompleted {
+                    cleared_tool_results: response.cleared_tool_results,
+                    bytes_freed: response.bytes_freed,
+                    skipped: response.skipped,
+                    elapsed,
+                },
+            ));
         }
         Err(error) => {
             tracing::error!(agent = ?agent_id, %error, "compress-fast failed");

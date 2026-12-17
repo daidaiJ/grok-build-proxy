@@ -142,7 +142,9 @@ pub struct LspBackendStatus {
     pub running_servers: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum LspOperation {
     GoToDefinition,
@@ -186,9 +188,7 @@ pub struct LspToolInput {
     #[schemars(description = "Symbol name or partial name (workspaceSymbol only).")]
     #[serde(default)]
     pub query: Option<String>,
-    #[schemars(
-        description = "Max diagnostics returned (workspaceDiagnostics only, default 100)."
-    )]
+    #[schemars(description = "Max diagnostics returned (workspaceDiagnostics only, default 100).")]
     #[serde(default)]
     pub limit: Option<u32>,
 }

@@ -71,7 +71,10 @@ mod tests {
     fn rejects_option_subcommands() {
         // 面板化后不再保留 option 子命令：on/off/status/clear/select 一律拒。
         for args in ["on", "off", "status", "clear", "select", "maybe"] {
-            assert!(matches!(run_with(args), CommandResult::Error(_)), "args: {args}");
+            assert!(
+                matches!(run_with(args), CommandResult::Error(_)),
+                "args: {args}"
+            );
         }
     }
 }

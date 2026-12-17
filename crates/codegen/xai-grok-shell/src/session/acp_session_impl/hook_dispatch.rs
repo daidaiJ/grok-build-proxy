@@ -537,8 +537,7 @@ impl SessionActor {
                 return false;
             }
         };
-        let (messages, messages_truncated) =
-            xai_grok_hooks::event::truncate_payload(messages);
+        let (messages, messages_truncated) = xai_grok_hooks::event::truncate_payload(messages);
         let envelope = self.fire_hook(
             xai_grok_hooks::event::HookEventName::BeforeModelCall,
             None,
@@ -555,8 +554,12 @@ impl SessionActor {
             xai_grok_hooks::dispatcher::dispatch_before_model_call(&registry, &envelope, &ctx)
                 .await;
         self.send_hook_execution(&batch, &outcome.results).await;
-        self.emit_hook_executed_telemetry(&batch.event_name, batch.tool_name.as_deref(), &outcome.results)
-            .await;
+        self.emit_hook_executed_telemetry(
+            &batch.event_name,
+            batch.tool_name.as_deref(),
+            &outcome.results,
+        )
+        .await;
 
         // Fail-open ledger: broken hook dispatches accumulate, a fully healthy
         // dispatch resets the count; too many in a row trips the session breaker.
@@ -572,7 +575,10 @@ impl SessionActor {
             })
             .count();
         if broken > 0 {
-            let failures = self.before_model_call_failures.get().saturating_add(broken as u32);
+            let failures = self
+                .before_model_call_failures
+                .get()
+                .saturating_add(broken as u32);
             self.before_model_call_failures.set(failures);
             if failures >= BEFORE_MODEL_CALL_BREAKER_LIMIT {
                 self.trip_before_model_call_breaker("hook dispatches kept failing");
@@ -618,7 +624,10 @@ impl SessionActor {
             return;
         }
         self.before_model_call_disabled.set(true);
-        tracing::warn!(reason, "before_model_call disabled for this session (fail-open)");
+        tracing::warn!(
+            reason,
+            "before_model_call disabled for this session (fail-open)"
+        );
         xai_grok_telemetry::unified_log::warn(
             "shell.hooks.before_model_call_disabled",
             Some(self.session_info.id.0.as_ref()),
@@ -645,15 +654,16 @@ impl SessionActor {
         );
         let ctx = self.hook_run_ctx();
         let batch = self.announce_hook_run(&registry, &envelope, &ctx);
-        let outcome = xai_grok_hooks::dispatcher::dispatch_post_compact_context(
-            &registry,
-            &envelope,
-            &ctx,
+        let outcome =
+            xai_grok_hooks::dispatcher::dispatch_post_compact_context(&registry, &envelope, &ctx)
+                .await;
+        self.send_hook_execution(&batch, &outcome.results).await;
+        self.emit_hook_executed_telemetry(
+            &batch.event_name,
+            batch.tool_name.as_deref(),
+            &outcome.results,
         )
         .await;
-        self.send_hook_execution(&batch, &outcome.results).await;
-        self.emit_hook_executed_telemetry(&batch.event_name, batch.tool_name.as_deref(), &outcome.results)
-            .await;
         outcome
             .additional_context
             .into_iter()

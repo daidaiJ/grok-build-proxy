@@ -91,7 +91,10 @@ const _: () = assert!(MAX_TRANSIENT_TURN_RETRIES as usize == TRANSIENT_TURN_RETR
 /// One stable id per conversation, so gateways can pin routing and prompt cache
 /// to the session (e.g. OpenCode Go's `x-opencode-session`). Unmatched values
 /// pass through untouched; the placeholder may appear anywhere in the value.
-fn expand_session_header_templates(headers: &mut indexmap::IndexMap<String, String>, session_id: &str) {
+fn expand_session_header_templates(
+    headers: &mut indexmap::IndexMap<String, String>,
+    session_id: &str,
+) {
     for value in headers.values_mut() {
         if value.contains("${session_id}") {
             *value = value.replace("${session_id}", session_id);
@@ -106,7 +109,10 @@ mod session_header_template_tests {
     #[test]
     fn expands_session_id_placeholder() {
         let mut headers = indexmap::IndexMap::new();
-        headers.insert("x-opencode-session".to_string(), "${session_id}".to_string());
+        headers.insert(
+            "x-opencode-session".to_string(),
+            "${session_id}".to_string(),
+        );
         headers.insert("x-fixed".to_string(), "abc".to_string());
         expand_session_header_templates(&mut headers, "sess-42");
         assert_eq!(headers["x-opencode-session"], "sess-42");
@@ -124,7 +130,10 @@ mod session_header_template_tests {
     #[test]
     fn leaves_values_without_placeholder_alone() {
         let mut headers = indexmap::IndexMap::new();
-        headers.insert("x-plain".to_string(), "${session} ${SESSION_ID}".to_string());
+        headers.insert(
+            "x-plain".to_string(),
+            "${session} ${SESSION_ID}".to_string(),
+        );
         expand_session_header_templates(&mut headers, "s1");
         assert_eq!(headers["x-plain"], "${session} ${SESSION_ID}");
     }
@@ -853,7 +862,7 @@ impl SessionActor {
                 context_window: std::num::NonZeroU64::new(256_000).unwrap(),
                 max_request_bytes: None,
                 reasoning_effort: None,
-                                reasoning_summary: None,
+                reasoning_summary: None,
                 stream_tool_calls: None,
                 use_proxy: false,
                 system_prompt_update: xai_grok_sampling_types::SystemPromptUpdate::Off,
@@ -2422,8 +2431,10 @@ impl SessionActor {
             self.first_model_call_done
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             // LOCAL: last-call API duration for the status-line TPS window.
-            self.last_turn_api_duration_ms
-                .store(api_duration_ms.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+            self.last_turn_api_duration_ms.store(
+                api_duration_ms.unwrap_or(0),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             self.chat_state_handle
                 .record_token_usage(u64::from(u.total_tokens));
             self.chat_state_handle.record_last_turn_usage(u.clone());
@@ -2587,7 +2598,7 @@ mod stream_drain_tests {
 
 #[cfg(test)]
 mod hosted_search_vendor_tests {
-    use super::{hosted_search_vendor_for, vendor_filtered_hosted_tools, HostedSearchVendor};
+    use super::{HostedSearchVendor, hosted_search_vendor_for, vendor_filtered_hosted_tools};
     use xai_grok_sampling_types::HostedTool;
 
     #[test]

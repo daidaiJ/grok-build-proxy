@@ -3,7 +3,6 @@
 use super::*;
 use crate::session::helpers::rewind_preview::rewind_prompt_preview;
 
-
 impl SessionActor {
     pub(super) async fn close_rewind_window(&self) {
         let mut state = self.state.lock().await;
@@ -86,8 +85,7 @@ impl SessionActor {
                 slices.iter().map(|(b, _, _)| *b).collect();
 
             // Map each timeline point to its (branch, own index) coordinate.
-            let mut coords: Vec<(u64, usize)> =
-                vec![(0, 0); rewind_points.len().max(1)];
+            let mut coords: Vec<(u64, usize)> = vec![(0, 0); rewind_points.len().max(1)];
             for (branch, kept, base) in &slices {
                 for i in 0..*kept {
                     if let Some(c) = coords.get_mut(base + i) {
@@ -115,8 +113,7 @@ impl SessionActor {
                 }
                 // Boundary precompute (kimi ForkLineError): the point fails iff the
                 // innermost surviving checkpoint base at its target is unreadable.
-                if let Some((_, file)) =
-                    chain_ckpts.iter().filter(|(at, _)| *at <= i).last()
+                if let Some((_, file)) = chain_ckpts.iter().filter(|(at, _)| *at <= i).last()
                     && !session_dir.join(file).exists()
                 {
                     point.boundary = Some(format!(
@@ -136,7 +133,10 @@ impl SessionActor {
                         created_at: String::new(),
                         num_file_snapshots: 0,
                         has_file_changes: false,
-                        prompt_preview: node.prompts.get(own).and_then(|t| rewind_prompt_preview(t)),
+                        prompt_preview: node
+                            .prompts
+                            .get(own)
+                            .and_then(|t| rewind_prompt_preview(t)),
                         branch: b as u64,
                         boundary: None,
                     })
@@ -691,7 +691,10 @@ impl SessionActor {
         // Splice the rebuilt conversation, keeping the session preamble (same as the
         // cross-compaction path).
         let mut conversation = self.chat_state_handle.get_conversation().await;
-        if matches!(replay_result.conversation.first(), Some(ConversationItem::System(_))) {
+        if matches!(
+            replay_result.conversation.first(),
+            Some(ConversationItem::System(_))
+        ) {
             conversation = replay_result.conversation;
         } else {
             if let Some(ui0) = replay_result.original_user_info {
@@ -744,9 +747,8 @@ impl SessionActor {
             let post_rewind_turns = crate::session::helpers::session_recap::main_turn_count(
                 &self.chat_state_handle.get_conversation().await,
             );
-            let idx = crate::session::helpers::session_summary::checkpoints_reached(
-                post_rewind_turns,
-            );
+            let idx =
+                crate::session::helpers::session_summary::checkpoints_reached(post_rewind_turns);
             self.next_title_refresh_idx.set(idx);
             crate::session::helpers::session_summary::save_title_refresh_watermark(
                 &session_dir,

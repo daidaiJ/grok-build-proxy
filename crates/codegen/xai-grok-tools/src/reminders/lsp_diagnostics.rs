@@ -132,7 +132,9 @@ fn apply_patch_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::implementations::lsp::{DiagnosticsSummary, FileDiagnosticEntry, LspToolInput, LspToolResult};
+    use crate::implementations::lsp::{
+        DiagnosticsSummary, FileDiagnosticEntry, LspToolInput, LspToolResult,
+    };
     use crate::types::output::SearchReplaceEditsApplied;
     use crate::types::resources::Resources;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -180,22 +182,27 @@ mod tests {
         ) {
         }
 
-        async fn read_diagnostics(&self, _paths: &[std::path::PathBuf]) -> Vec<FileDiagnosticEntry> {
+        async fn read_diagnostics(
+            &self,
+            _paths: &[std::path::PathBuf],
+        ) -> Vec<FileDiagnosticEntry> {
             Vec::new()
         }
     }
 
     fn edit_output() -> ToolOutput {
-        ToolOutput::SearchReplace(SearchReplaceOutput::EditsApplied(SearchReplaceEditsApplied {
-            old_string: "a".into(),
-            new_string: "b".into(),
-            tool_output_for_prompt: String::new(),
-            tool_output_for_prompt_concise: None,
-            absolute_path: PathBuf::from("edited.ts"),
-            edits: Default::default(),
-            patch: None,
-            unicode_normalized: false,
-        }))
+        ToolOutput::SearchReplace(SearchReplaceOutput::EditsApplied(
+            SearchReplaceEditsApplied {
+                old_string: "a".into(),
+                new_string: "b".into(),
+                tool_output_for_prompt: String::new(),
+                tool_output_for_prompt_concise: None,
+                absolute_path: PathBuf::from("edited.ts"),
+                edits: Default::default(),
+                patch: None,
+                unicode_normalized: false,
+            },
+        ))
     }
 
     fn shared_resources() -> SharedResources {

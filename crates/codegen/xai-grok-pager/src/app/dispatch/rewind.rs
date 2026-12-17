@@ -172,8 +172,9 @@ pub(super) fn dispatch_rewind_picker_select(
 
     let point = agent.rewind_points.as_ref().and_then(
         |pts: &Vec<crate::views::rewind::RewindPointInfo>| {
-            pts.iter()
-                .find(|p| p.prompt_index == target.prompt_index && p.branch == target.to_branch.unwrap_or(0))
+            pts.iter().find(|p| {
+                p.prompt_index == target.prompt_index && p.branch == target.to_branch.unwrap_or(0)
+            })
         },
     );
     let preview = point.and_then(|p| p.prompt_preview.clone());

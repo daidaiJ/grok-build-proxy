@@ -1,5 +1,5 @@
-pub mod capabilities;
 pub mod builtin;
+pub mod capabilities;
 pub mod client;
 pub mod config;
 pub mod diagnostics;

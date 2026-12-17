@@ -2118,7 +2118,8 @@ async fn ext_method_reload_models_returns_model_count() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn ext_method_routes_auth_cleared_and_refreshes_resident_sessions() {    let local = tokio::task::LocalSet::new();
+async fn ext_method_routes_auth_cleared_and_refreshes_resident_sessions() {
+    let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
             let agent = build_agent_with_auth(xai_grok_login::GrokAuth {

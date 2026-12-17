@@ -1961,9 +1961,8 @@ async fn idle_compact_in_flight_suppresses_inline_presampling_check() {
         .run_until(async {
             let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
             let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
-            let actor = Arc::new(
-                create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await,
-            );
+            let actor =
+                Arc::new(create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await);
             actor
                 .compaction
                 .idle_compact_in_flight
@@ -1995,9 +1994,8 @@ async fn idle_compact_fires_when_idle_over_threshold() {
         .run_until(async {
             let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
             let (persistence_tx, mut persistence_rx) = mpsc::unbounded_channel();
-            let actor = Arc::new(
-                create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await,
-            );
+            let actor =
+                Arc::new(create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await);
             let _server =
                 route_compaction_to_mock_server(&actor, "Summary of prior work. ".repeat(30)).await;
             actor.chat_state_handle.replace_conversation(vec![
@@ -2012,10 +2010,7 @@ async fn idle_compact_fires_when_idle_over_threshold() {
             actor.chat_state_handle.record_token_usage(180_000);
             actor
                 .clone()
-                .maybe_run_idle_auto_compact_inner(
-                    true,
-                    std::time::Duration::ZERO,
-                )
+                .maybe_run_idle_auto_compact_inner(true, std::time::Duration::ZERO)
                 .await;
             assert!(
                 !idle_compact_in_flight(&actor),
@@ -2060,9 +2055,8 @@ async fn idle_compact_skips_below_threshold() {
         .run_until(async {
             let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
             let (persistence_tx, mut persistence_rx) = mpsc::unbounded_channel();
-            let actor = Arc::new(
-                create_test_actor(50_000, 200_000, 85, gateway_tx, persistence_tx).await,
-            );
+            let actor =
+                Arc::new(create_test_actor(50_000, 200_000, 85, gateway_tx, persistence_tx).await);
             let _server =
                 route_compaction_to_mock_server(&actor, "Summary of prior work. ".repeat(30)).await;
             actor
@@ -2073,10 +2067,7 @@ async fn idle_compact_skips_below_threshold() {
             let mut saw_started = false;
             while let Ok(msg) = persistence_rx.try_recv() {
                 if let PersistenceMsg::Update(SessionUpdate::Xai(notif)) = msg {
-                    if matches!(
-                        &notif.update,
-                        XaiSessionUpdate::AutoCompactStarted { .. }
-                    ) {
+                    if matches!(&notif.update, XaiSessionUpdate::AutoCompactStarted { .. }) {
                         saw_started = true;
                     }
                 }
@@ -2094,16 +2085,19 @@ async fn idle_compact_disabled_is_noop() {
         .run_until(async {
             let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
             let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
-            let actor = Arc::new(
-                create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await,
-            );
+            let actor =
+                Arc::new(create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await);
             actor
                 .clone()
                 .maybe_run_idle_auto_compact_inner(false, std::time::Duration::ZERO)
                 .await;
             assert!(!idle_compact_in_flight(&actor));
             let items = actor.chat_state_handle.get_conversation().await;
-            assert_eq!(items.len(), 0, "no conversation was pushed; nothing happened");
+            assert_eq!(
+                items.len(),
+                0,
+                "no conversation was pushed; nothing happened"
+            );
         })
         .await;
 }
@@ -2119,15 +2113,15 @@ async fn idle_compact_aborts_when_session_turns_busy_during_grace() {
         .run_until(async {
             let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
             let (persistence_tx, mut persistence_rx) = mpsc::unbounded_channel();
-            let actor = Arc::new(
-                create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await,
-            );
+            let actor =
+                Arc::new(create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await);
             let _server =
                 route_compaction_to_mock_server(&actor, "Summary of prior work. ".repeat(30)).await;
-            let task = tokio::task::spawn_local(actor.clone().maybe_run_idle_auto_compact_inner(
-                true,
-                std::time::Duration::from_secs(2),
-            ));
+            let task = tokio::task::spawn_local(
+                actor
+                    .clone()
+                    .maybe_run_idle_auto_compact_inner(true, std::time::Duration::from_secs(2)),
+            );
             // Turn the session "busy" mid-grace via `state_is_busy`'s cheapest
             // signal: a queued prompt waiting for promotion.
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -2140,14 +2134,14 @@ async fn idle_compact_aborts_when_session_turns_busy_during_grace() {
                 .await
                 .expect("idle compact task must abort promptly once busy")
                 .expect("task must not panic");
-            assert!(!idle_compact_in_flight(&actor), "flag must be released on abort");
+            assert!(
+                !idle_compact_in_flight(&actor),
+                "flag must be released on abort"
+            );
             let mut saw_started = false;
             while let Ok(msg) = persistence_rx.try_recv() {
                 if let PersistenceMsg::Update(SessionUpdate::Xai(notif)) = msg {
-                    if matches!(
-                        &notif.update,
-                        XaiSessionUpdate::AutoCompactStarted { .. }
-                    ) {
+                    if matches!(&notif.update, XaiSessionUpdate::AutoCompactStarted { .. }) {
                         saw_started = true;
                     }
                 }

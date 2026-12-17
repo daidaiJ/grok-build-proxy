@@ -617,12 +617,11 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             if let ActiveView::Agent(id) = app.active_view
                 && let Some(agent) = app.agents.get_mut(&id)
             {
-                agent.active_modal =
-                    Some(crate::views::modal::ActiveModal::LspPanel {
-                        state: Box::new(crate::views::lsp_panel::LspPanelState::new(
-                            cwd, session_id, response,
-                        )),
-                    });
+                agent.active_modal = Some(crate::views::modal::ActiveModal::LspPanel {
+                    state: Box::new(crate::views::lsp_panel::LspPanelState::new(
+                        cwd, session_id, response,
+                    )),
+                });
             }
             vec![]
         }
@@ -653,9 +652,10 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         } => {
             if let Some(agent) = app.agents.get_mut(&agent_id) {
                 let keep_previous = response.snapshot.is_none()
-                    && agent.provider_usage_cache.as_ref().is_some_and(|c| {
-                        c.model_id == model_id && c.response.snapshot.is_some()
-                    });
+                    && agent
+                        .provider_usage_cache
+                        .as_ref()
+                        .is_some_and(|c| c.model_id == model_id && c.response.snapshot.is_some());
                 if !keep_previous {
                     let fetched_at_ms = response
                         .snapshot
@@ -706,8 +706,9 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             let mut response = Some(response);
             for agent in app.agents.values_mut() {
                 let matches = match agent.active_modal.as_mut() {
-                    Some(crate::views::modal::ActiveModal::AuthPanel { state }) => state
-                        .accepts_provider_models_response(response.as_ref().expect("present")),
+                    Some(crate::views::modal::ActiveModal::AuthPanel { state }) => {
+                        state.accepts_provider_models_response(response.as_ref().expect("present"))
+                    }
                     _ => false,
                 };
                 if matches {
@@ -2384,9 +2385,11 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             },
             results,
         ),
-        TaskResult::RewindPointsLoaded { agent_id, points, abandoned } => {
-            handle_rewind_points_loaded(app, agent_id, points, abandoned)
-        }
+        TaskResult::RewindPointsLoaded {
+            agent_id,
+            points,
+            abandoned,
+        } => handle_rewind_points_loaded(app, agent_id, points, abandoned),
         TaskResult::RewindPointsFailed { agent_id, error } => {
             let Some(agent) = app.agents.get_mut(&agent_id) else {
                 return vec![];

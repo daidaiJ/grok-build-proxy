@@ -1187,25 +1187,29 @@ fn sampling_config_uses_model_api_key_over_fallback() {
 #[test]
 fn sampling_config_carries_per_model_use_proxy() {
     let mut model = test_model_entry("test-model", "https://test.api/v1", None, None, None);
-    assert!(!sampling_config_for_model(
-        &model,
-        resolve_credentials(&model, None),
-        None,
-        None,
-        None,
-        None,
-    )
-    .use_proxy);
+    assert!(
+        !sampling_config_for_model(
+            &model,
+            resolve_credentials(&model, None),
+            None,
+            None,
+            None,
+            None,
+        )
+        .use_proxy
+    );
     model.info.use_proxy = true;
-    assert!(sampling_config_for_model(
-        &model,
-        resolve_credentials(&model, None),
-        None,
-        None,
-        None,
-        None,
-    )
-    .use_proxy);
+    assert!(
+        sampling_config_for_model(
+            &model,
+            resolve_credentials(&model, None),
+            None,
+            None,
+            None,
+            None,
+        )
+        .use_proxy
+    );
 }
 // LOCAL(model-proxy): the `[model.<id>]` override applies like the other per-model fields.
 #[test]
@@ -7956,7 +7960,8 @@ fn explicit_supports_reasoning_effort_false_discards_inherited_menu() {
 /// A `/v1/models` row whose `capabilities` names no default keeps the menu but sends no effort, so the
 /// server applies its own instead of the lowest listed tier.
 #[test]
-fn capabilities_menu_without_default_resolves_to_no_reasoning_effort() {    let mut cfg = Config::default();
+fn capabilities_menu_without_default_resolves_to_no_reasoning_effort() {
+    let mut cfg = Config::default();
     cfg.endpoints.models_base_url = Some("https://test.example.com/v1".to_owned());
     let row = serde_json::json!({
         "id": "grok-4.6-build",
@@ -8723,7 +8728,9 @@ fn accepts_images_cfg(extra: &str) -> Config {
 /// 用户新建条目未写 `accepts_images` → 缺省 false（fallback 基座）。
 #[test]
 fn user_new_model_defaults_to_text_only() {
-    let cfg = accepts_images_cfg("[model.my-text]\nmodel = \"some-text\"\nbase_url = \"https://api.example.com/v1\"\ncontext_window = 128000\n");
+    let cfg = accepts_images_cfg(
+        "[model.my-text]\nmodel = \"some-text\"\nbase_url = \"https://api.example.com/v1\"\ncontext_window = 128000\n",
+    );
     let list = resolve_model_list(&cfg, None);
     let entry = list.get("my-text").expect("user-new entry exists");
     assert_eq!(entry.info.accepts_images, Some(false));
@@ -8766,16 +8773,19 @@ fn remote_row_input_modalities_override_builtin() {
         "id": "grok-4.6-build",
         "inputModalities": ["text"]
     });
-    let parsed = crate::remote::client::parse_remote_model_value(&row, "https://test.example.com/v1")
-        .expect("row parses");
+    let parsed =
+        crate::remote::client::parse_remote_model_value(&row, "https://test.example.com/v1")
+            .expect("row parses");
     assert_eq!(parsed.accepts_images, Some(false));
     let mut prefetched = IndexMap::new();
-    prefetched.insert("grok-4.6-build".to_owned(), ModelEntry::from_config_entry(&parsed));
+    prefetched.insert(
+        "grok-4.6-build".to_owned(),
+        ModelEntry::from_config_entry(&parsed),
+    );
     let entry = resolve_model_list(&cfg, Some(prefetched))
         .shift_remove("grok-4.6-build")
         .expect("prefetched key exists");
     assert_eq!(entry.info.accepts_images, Some(false));
-
 }
 
 #[test]

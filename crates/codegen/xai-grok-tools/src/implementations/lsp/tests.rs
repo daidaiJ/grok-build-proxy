@@ -800,7 +800,11 @@ async fn a_drain_merges_staggered_pushes_into_one_summary() {
         .expect("both pushes should land within the drain budget");
     let elapsed = started.elapsed();
 
-    assert_eq!(summary.file_count, 2, "one summary, both files: {}", summary.text);
+    assert_eq!(
+        summary.file_count, 2,
+        "one summary, both files: {}",
+        summary.text
+    );
     assert!(
         summary.text.contains("a problem in fast.ts")
             && summary.text.contains("a problem in slow_second.ts"),
@@ -2404,7 +2408,11 @@ async fn e2e_diagnostics_op_requires_file_path() {
         })
         .await;
     assert!(result.is_error);
-    assert!(result.text.contains("Required: file_path"), "{}", result.text);
+    assert!(
+        result.text.contains("Required: file_path"),
+        "{}",
+        result.text
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -2438,7 +2446,11 @@ async fn e2e_workspace_diagnostics_aggregates_and_limits() {
         })
         .await;
     assert!(!result.is_error, "{}", result.text);
-    assert!(result.text.contains("== server mock-ts =="), "{}", result.text);
+    assert!(
+        result.text.contains("== server mock-ts =="),
+        "{}",
+        result.text
+    );
     // Two tracked files, two diagnostics each — all counted, one shown.
     assert!(
         result.text.contains("Showing 1 of 4 diagnostics (limit 1)"),
@@ -2474,7 +2486,9 @@ async fn e2e_workspace_diagnostics_without_tracked_documents_is_not_clean() {
         .await;
     assert!(!result.is_error, "{}", result.text);
     assert!(
-        result.text.contains("no diagnostics reported yet (server=mock-ts)"),
+        result
+            .text
+            .contains("no diagnostics reported yet (server=mock-ts)"),
         "an empty store must not read as clean: {}",
         result.text
     );
@@ -2495,10 +2509,7 @@ fn lsp_operation_serialization_names() {
 
 // ── Lazy start (PATCHES 五十七期) ────────────────────────────────────────
 
-fn two_server_manager(
-    mock_script: &Path,
-    workspace: &tempfile::TempDir,
-) -> LspManager {
+fn two_server_manager(mock_script: &Path, workspace: &tempfile::TempDir) -> LspManager {
     let mut servers = BTreeMap::new();
     servers.insert("mock-ts".to_string(), mock_server_config(mock_script));
     // A server that can never spawn: exercises per-server failure isolation.
@@ -2507,7 +2518,9 @@ fn two_server_manager(
         extensions: HashMap::new(),
         ..Default::default()
     };
-    broken.extensions.insert(".rs".to_string(), "rust".to_string());
+    broken
+        .extensions
+        .insert(".rs".to_string(), "rust".to_string());
     servers.insert("broken-rs".to_string(), broken);
 
     LspManager::new(
@@ -2524,7 +2537,10 @@ fn two_server_manager(
 async fn e2e_lazy_start_starts_only_the_owning_server() {
     let (_dir, script_path) = write_mock_server();
     let workspace = tempfile::tempdir().unwrap();
-    let mgr = Arc::new(tokio::sync::Mutex::new(two_server_manager(&script_path, &workspace)));
+    let mgr = Arc::new(tokio::sync::Mutex::new(two_server_manager(
+        &script_path,
+        &workspace,
+    )));
     let adapter = LspBackendAdapter::new(mgr.clone());
 
     // Nothing started at assembly: give any stray eager spawn time to show.
@@ -2561,7 +2577,10 @@ async fn e2e_lazy_start_starts_only_the_owning_server() {
 async fn e2e_lazy_edit_starts_the_owning_server() {
     let (_dir, script_path) = write_mock_server();
     let workspace = tempfile::tempdir().unwrap();
-    let mgr = Arc::new(tokio::sync::Mutex::new(two_server_manager(&script_path, &workspace)));
+    let mgr = Arc::new(tokio::sync::Mutex::new(two_server_manager(
+        &script_path,
+        &workspace,
+    )));
     let adapter = LspBackendAdapter::new(mgr.clone());
 
     let test_file = workspace.path().join("app.ts");
@@ -2612,7 +2631,10 @@ async fn e2e_lazy_edit_starts_the_owning_server() {
 async fn e2e_lazy_start_negative_cache() {
     let (_dir, script_path) = write_mock_server();
     let workspace = tempfile::tempdir().unwrap();
-    let mgr = Arc::new(tokio::sync::Mutex::new(two_server_manager(&script_path, &workspace)));
+    let mgr = Arc::new(tokio::sync::Mutex::new(two_server_manager(
+        &script_path,
+        &workspace,
+    )));
     let adapter = LspBackendAdapter::new(mgr.clone());
 
     let rs_file = workspace.path().join("lib.rs");

@@ -209,7 +209,9 @@ impl SessionActor {
         &self,
         explicit_describe: bool,
     ) -> Option<ImageBridgeHook> {
-        use crate::session::image_describe::{build_conversation_outline, strip_template_context_tags};
+        use crate::session::image_describe::{
+            build_conversation_outline, strip_template_context_tags,
+        };
         use xai_chat_state::compaction_utils::extract_user_query;
 
         let model_id = self.models_manager.current_model_id().0.to_string();
@@ -324,9 +326,7 @@ impl SessionActor {
                         described + failed
                     );
                     if failed > 0 {
-                        message.push_str(&format!(
-                            " {failed} image(s) could not be transcribed."
-                        ));
+                        message.push_str(&format!(" {failed} image(s) could not be transcribed."));
                     }
                     send_transient_bridge_notice(&gateway, &gateway_enabled, &session_id, message);
                 }
@@ -435,10 +435,7 @@ fn send_transient_bridge_notice(
     let params = serde_json::to_value(&notification)
         .and_then(|v| serde_json::value::to_raw_value(&v))
         .ok();
-    if let (Some(params), true) = (
-        params,
-        gateway_enabled.load(Ordering::Relaxed),
-    ) {
+    if let (Some(params), true) = (params, gateway_enabled.load(Ordering::Relaxed)) {
         gateway.forward_fire_and_forget(acp::ExtNotification::new(
             "x.ai/session_notification",
             params.into(),
@@ -461,10 +458,14 @@ pub(crate) fn render_vision_bridge_notice(
          pixels were not sent to the main model."
     )];
     if failed > 0 {
-        parts.push(format!("{failed} image(s) could not be described and were omitted."));
+        parts.push(format!(
+            "{failed} image(s) could not be described and were omitted."
+        ));
     }
     if skipped > 0 {
-        parts.push(format!("{skipped} image(s) past the per-turn limit were skipped."));
+        parts.push(format!(
+            "{skipped} image(s) past the per-turn limit were skipped."
+        ));
     }
     parts.join(" ")
 }
@@ -521,9 +522,9 @@ mod tests {
                 .await;
                 let main_id = "main-model";
                 actor.models_manager.insert_test_entry(main_id, main);
-                actor.models_manager.set_current_model_id(acp::ModelId::new(
-                    std::sync::Arc::<str>::from(main_id),
-                ));
+                actor
+                    .models_manager
+                    .set_current_model_id(acp::ModelId::new(std::sync::Arc::<str>::from(main_id)));
                 if let Some(describe) = describe {
                     actor.models_manager.insert_test_entry(TEST_MODEL, describe);
                 }
@@ -590,12 +591,8 @@ mod tests {
             decision,
             ImageBridgeDecision::Blocked(VisionBridgeBlockedReason::NoVisionModel)
         );
-        let decision = decision_for(
-            vision_entry("text-model", Some(false), None),
-            None,
-            true,
-        )
-        .await;
+        let decision =
+            decision_for(vision_entry("text-model", Some(false), None), None, true).await;
         assert_eq!(
             decision,
             ImageBridgeDecision::Blocked(VisionBridgeBlockedReason::NoVisionModel)
@@ -644,9 +641,11 @@ mod tests {
                         TEST_MODEL,
                         vision_entry(TEST_MODEL, describe_accepts, None),
                     );
-                    actor.models_manager.set_current_model_id(acp::ModelId::new(
-                        std::sync::Arc::<str>::from("main-model"),
-                    ));
+                    actor
+                        .models_manager
+                        .set_current_model_id(acp::ModelId::new(std::sync::Arc::<str>::from(
+                            "main-model",
+                        )));
                     actor
                         .resolve_reactive_image_bridge_with(explicit_describe)
                         .await
@@ -696,14 +695,16 @@ mod tests {
         assert!(notice.contains("1 image(s) could not be described"));
         assert!(notice.contains("3 image(s) past the per-turn limit"));
         let notice = render_vision_bridge_notice(1, 0, 0, "grok-4.6", None);
-        assert!(notice.contains("(xAI)"), "missing host falls back to xAI: {notice}");
+        assert!(
+            notice.contains("(xAI)"),
+            "missing host falls back to xAI: {notice}"
+        );
         assert!(!notice.contains("could not be described"));
     }
 
     #[test]
     fn blocked_notices_name_the_reason() {
-        let notice =
-            render_vision_bridge_blocked_notice(VisionBridgeBlockedReason::Unauthorized);
+        let notice = render_vision_bridge_blocked_notice(VisionBridgeBlockedReason::Unauthorized);
         assert!(notice.contains("image_description"));
         let notice = render_vision_bridge_blocked_notice(VisionBridgeBlockedReason::NoVisionModel);
         assert!(notice.contains("unavailable or cannot read"));

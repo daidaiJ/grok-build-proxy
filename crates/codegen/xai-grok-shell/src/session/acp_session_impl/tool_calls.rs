@@ -3267,7 +3267,12 @@ impl SessionActor {
                 );
                 let acp_images: Vec<agent_client_protocol::ImageContent> = extracted_images
                     .iter()
-                    .map(|img| agent_client_protocol::ImageContent::new(img.data.clone(), img.mime_type.clone()))
+                    .map(|img| {
+                        agent_client_protocol::ImageContent::new(
+                            img.data.clone(),
+                            img.mime_type.clone(),
+                        )
+                    })
                     .collect();
                 let mut norm_result = crate::session::image_normalize::normalize_images(
                     acp_images,
@@ -3307,13 +3312,11 @@ impl SessionActor {
                     {
                         Ok(Some(description)) => {
                             described += 1;
-                            deferred_followups.push(ConversationItem::system_reminder(
-                                &format!(
-                                    "[Image {}/{} extracted from the tool result above]",
-                                    i + 1,
-                                    norm_result.images.len()
-                                ),
-                            ));
+                            deferred_followups.push(ConversationItem::system_reminder(&format!(
+                                "[Image {}/{} extracted from the tool result above]",
+                                i + 1,
+                                norm_result.images.len()
+                            )));
                             deferred_followups.push(ConversationItem::system_reminder(
                                 &crate::session::image_describe::render_image_description_block(
                                     &description,
@@ -3336,7 +3339,11 @@ impl SessionActor {
                         }
                     }
                 }
-                let skipped = norm_result.images.len().saturating_sub(described).saturating_sub(failed);
+                let skipped = norm_result
+                    .images
+                    .len()
+                    .saturating_sub(described)
+                    .saturating_sub(failed);
                 if is_bridge {
                     self.send_vision_bridge_notice(
                         super::vision_bridge::render_vision_bridge_notice(
@@ -3574,9 +3581,9 @@ impl SessionActor {
                             )
                         )
                     }
-                    Ok(None) => format!(
-                        "[Image from {path} skipped: tool-image describe budget exhausted]"
-                    ),
+                    Ok(None) => {
+                        format!("[Image from {path} skipped: tool-image describe budget exhausted]")
+                    }
                     Err(_) => format!(
                         "[Image from {path} unavailable: transcription failed, omitted from \
                          this request]"
@@ -4227,7 +4234,10 @@ mod unattended_denial_tests {
 
     #[test]
     fn continue_mode_leaves_everything_else_untouched() {
-        assert_eq!(resolve_unattended_denial(Decision::Allow, true), Decision::Allow);
+        assert_eq!(
+            resolve_unattended_denial(Decision::Allow, true),
+            Decision::Allow
+        );
         assert_eq!(
             resolve_unattended_denial(Decision::Reject("no".into()), true),
             Decision::Reject("no".into())

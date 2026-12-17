@@ -41,7 +41,10 @@ fn status_usage_scopes_to_the_current_model() {
     assert_eq!(usage.totals.output_tokens, 400);
     assert_eq!(usage.totals.cost_usd_ticks, Some(30));
     // The other model's spend must not leak into the row
-    assert_ne!(usage.totals.input_tokens, usage.model_usage["m-a"].input_tokens);
+    assert_ne!(
+        usage.totals.input_tokens,
+        usage.model_usage["m-a"].input_tokens
+    );
 }
 
 #[test]

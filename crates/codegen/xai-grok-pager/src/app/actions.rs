@@ -677,7 +677,9 @@ pub enum Action {
         entries: Vec<xai_grok_shell::util::config::ModelEntryDraft>,
     },
     /// LOCAL /auth: 确认步请求目录回填（只带本进程缺条目的 id；store 端去重 + 单飞）。
-    AuthFetchCatalogBackfill { model_ids: Vec<String> },
+    AuthFetchCatalogBackfill {
+        model_ids: Vec<String>,
+    },
     /// Cancel an in-progress login that was started from inside a session (`/grok` or a 401 re-auth prompt) and return to the previous view.
     /// Distinct from `Quit`: abandoning a mid-session re-auth must not exit the app or lose the open session.
     CancelLogin,

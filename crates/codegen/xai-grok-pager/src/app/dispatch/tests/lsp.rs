@@ -25,7 +25,10 @@ fn lsp_set_on_session_with_history_writes_and_applies() {
     // prompt_history 是跨会话召回历史，不是回合数——写入恒放行，热加载由
     // shell 侧 turn_count 权威裁决。
     let text = last_system_text(&app, id);
-    assert!(text.contains("已设置"), "expected the set confirmation, got: {text}");
+    assert!(
+        text.contains("已设置"),
+        "expected the set confirmation, got: {text}"
+    );
     assert!(
         effects.iter().any(
             |e| matches!(e, Effect::ApplyLspTools { session_id: sid, .. } if sid == "test-session")
@@ -56,7 +59,10 @@ fn lsp_clear_on_running_turn_still_writes() {
     );
 
     let text = last_system_text(&app, id);
-    assert!(text.contains("已清除"), "expected the clear confirmation, got: {text}");
+    assert!(
+        text.contains("已清除"),
+        "expected the clear confirmation, got: {text}"
+    );
 }
 
 #[test]
@@ -72,7 +78,10 @@ fn lsp_set_writes_override_on_fresh_session_and_clear_removes_it() {
         &mut app,
     );
     let text = last_system_text(&app, id);
-    assert!(text.contains("已设置"), "expected the set confirmation, got: {text}");
+    assert!(
+        text.contains("已设置"),
+        "expected the set confirmation, got: {text}"
+    );
     assert!(text.contains("启用"), "got: {text}");
 
     // 清除并自回收（覆盖文件删除，grok home 不留状态）。
@@ -117,9 +126,14 @@ fn lsp_panel_without_agent_session_reports_hint() {
         },
         &mut app,
     );
-    assert!(effects.is_empty(), "no effect outside a session, got: {effects:?}");
     assert!(
-        app.welcome_toast.as_ref().is_some_and(|(m, _)| m.contains("/lsp 面板")),
+        effects.is_empty(),
+        "no effect outside a session, got: {effects:?}"
+    );
+    assert!(
+        app.welcome_toast
+            .as_ref()
+            .is_some_and(|(m, _)| m.contains("/lsp 面板")),
         "expected an actionable hint toast, got: {:?}",
         app.welcome_toast
     );
@@ -165,7 +179,10 @@ fn lsp_status_fetch_opens_modal_with_checked_state() {
         }),
         &mut app,
     );
-    assert!(effects.is_empty(), "panel open has no effects, got: {effects:?}");
+    assert!(
+        effects.is_empty(),
+        "panel open has no effects, got: {effects:?}"
+    );
     let agent = test_agent(&app, AgentId(0));
     assert!(
         matches!(
@@ -197,7 +214,10 @@ fn lsp_servers_confirm_writes_deny_list_and_applies_then_clears() {
     );
     let text = last_system_text(&app, AgentId(0));
     assert!(text.contains("已保存"), "got: {text}");
-    assert!(text.contains("jdtls"), "deny list should be echoed, got: {text}");
+    assert!(
+        text.contains("jdtls"),
+        "deny list should be echoed, got: {text}"
+    );
 
     // 空确认 = 清除覆盖（与面板 `c` 重置同款「写后即清」自回收）。
     dispatch(

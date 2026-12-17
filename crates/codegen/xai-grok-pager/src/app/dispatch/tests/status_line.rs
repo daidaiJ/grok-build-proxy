@@ -606,9 +606,7 @@ fn model_name_falls_back_to_the_catalog_key_outside_the_catalog() {
     // catalog the client holds does not list: the key itself is then the only
     // honest name.
     let agent = app.agents.get_mut(&AgentId(0)).unwrap();
-    agent.session.models.current = Some(acp::ModelId::new(std::sync::Arc::from(
-        "sub2-gpt-6-sol",
-    )));
+    agent.session.models.current = Some(acp::ModelId::new(std::sync::Arc::from("sub2-gpt-6-sol")));
     let mut snapshot = test_context("/tmp");
     snapshot.model = xai_grok_status_line::StatusLineModel {
         id: Some("gpt-6-sol".into()),

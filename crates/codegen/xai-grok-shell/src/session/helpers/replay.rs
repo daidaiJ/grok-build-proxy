@@ -1374,10 +1374,7 @@ mod tests {
         let streaming = replay_to_prompt(&updates_path, tmp.path(), 1).unwrap();
         let two_phase =
             super::replay_to_prompt_pointer(&updates_path, tmp.path(), None, 1).unwrap();
-        pretty_assertions::assert_eq!(
-            two_phase.conversation.len(),
-            streaming.conversation.len()
-        );
+        pretty_assertions::assert_eq!(two_phase.conversation.len(), streaming.conversation.len());
         let texts_of = |r: &super::ReplayResult| -> Vec<String> {
             r.conversation
                 .iter()
@@ -1385,7 +1382,10 @@ mod tests {
                 .collect()
         };
         pretty_assertions::assert_eq!(texts_of(&two_phase), texts_of(&streaming));
-        assert_eq!(two_phase.prompt_index_reached, streaming.prompt_index_reached);
+        assert_eq!(
+            two_phase.prompt_index_reached,
+            streaming.prompt_index_reached
+        );
     }
 
     #[test]

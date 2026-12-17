@@ -1021,8 +1021,7 @@ impl SessionActor {
         if cfg.min_interval_secs > 0 {
             let last_emitted = super::types::LAST_NOTIFICATION_EMITTED_MS.load(Ordering::Relaxed);
             if last_emitted > 0
-                && now_ms.saturating_sub(last_emitted)
-                    < cfg.min_interval_secs.saturating_mul(1000)
+                && now_ms.saturating_sub(last_emitted) < cfg.min_interval_secs.saturating_mul(1000)
             {
                 return;
             }

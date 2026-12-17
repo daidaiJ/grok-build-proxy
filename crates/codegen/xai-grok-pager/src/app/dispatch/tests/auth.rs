@@ -892,7 +892,11 @@ fn auth_persist_err_skips_reload_and_keeps_confirm() {
         &mut app,
     );
 
-    assert!(!effects.iter().any(|e| matches!(e, Effect::ReloadAgentModels)));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ReloadAgentModels))
+    );
     let state = auth_panel_state(&mut app);
     assert_eq!(state.step, crate::views::auth_modal::AuthStep::Confirm);
     assert_eq!(state.persist_error.as_deref(), Some("id conflict"));

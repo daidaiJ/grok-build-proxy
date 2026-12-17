@@ -1,8 +1,7 @@
 //! Top-level action router: maps actions and action results to handlers.
 use super::auth::{
     dispatch_cancel_login, dispatch_login, dispatch_logout, dispatch_open_auth_panel,
-    dispatch_submit_auth_code,
-    dispatch_switch_account,
+    dispatch_submit_auth_code, dispatch_switch_account,
 };
 use super::billing::dispatch_open_supergrok_url;
 use super::ctx::{
@@ -194,9 +193,7 @@ fn dispatch_lsp_configure(
             }
         }
         LspConfigureRequest::Set(value) => {
-            match
-                workspace_overrides::write_workspace_override(&cwd, overrides_key, Some(value))
-            {
+            match workspace_overrides::write_workspace_override(&cwd, overrides_key, Some(value)) {
                 Err(e) => {
                     lsp_report(app, &format!("写入 LSP 工作区覆盖失败：{e}"));
                     vec![]
@@ -338,7 +335,11 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             disabled,
         } => {
             use xai_grok_shell::util::workspace_overrides;
-            let value = if disabled.is_empty() { None } else { Some(disabled) };
+            let value = if disabled.is_empty() {
+                None
+            } else {
+                Some(disabled)
+            };
             match workspace_overrides::write_lsp_disabled_servers(&cwd, value.clone()) {
                 Err(e) => {
                     lsp_report(app, &format!("写入 LSP server 选择失败：{e}"));
@@ -1840,9 +1841,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::Rewind => dispatch_rewind(app),
         Action::RewindShowPicker => dispatch_rewind_show_picker(app),
-        Action::RewindPickerSelect(target) => {
-            dispatch_rewind_picker_select(app, target)
-        }
+        Action::RewindPickerSelect(target) => dispatch_rewind_picker_select(app, target),
         Action::RewindConfirm(target) => dispatch_rewind_confirm(app, target),
         Action::RewindConfirmNeverAsk(target) => dispatch_rewind_confirm_never_ask(app, target),
         Action::RewindCancelOffer => dispatch_rewind_cancel_offer(app),

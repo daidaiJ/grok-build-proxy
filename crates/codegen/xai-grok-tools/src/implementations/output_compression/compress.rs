@@ -547,10 +547,7 @@ mod tests {
             (
                 "logs+json only",
                 ToolOutputCompressionRuntime {
-                    strategies: CompressionStrategiesSpec::List(vec![
-                        "logs".into(),
-                        "json".into(),
-                    ]),
+                    strategies: CompressionStrategiesSpec::List(vec!["logs".into(), "json".into()]),
                     ..enabled_rt(dir.path())
                 },
             ),
@@ -570,7 +567,10 @@ mod tests {
             ),
         ];
 
-        println!("\n{:<15} {:<18} {:>8} {:>8} {:>7}  note", "sample", "config", "orig", "new", "saved%");
+        println!(
+            "\n{:<15} {:<18} {:>8} {:>8} {:>7}  note",
+            "sample", "config", "orig", "new", "saved%"
+        );
         for (name, text) in &samples {
             let orig = estimate_tokens(text) as u64;
             for (cname, rt) in &configs {
@@ -646,7 +646,10 @@ mod tests {
             for h in 0..6 {
                 s.push_str(&format!("@@ -{},7 +{},8 @@\n", h * 10 + 1, h * 10 + 1));
                 for l in 0..8 {
-                    s.push_str(&format!(" ctx line {} in f{f} hunk{h} with some padding text\n", l));
+                    s.push_str(&format!(
+                        " ctx line {} in f{f} hunk{h} with some padding text\n",
+                        l
+                    ));
                     if l == 3 {
                         s.push_str(&format!("+added line {l} in f{f} hunk{h}\n"));
                     }
@@ -714,7 +717,10 @@ mod tests {
     fn item_fields(items: &[Value]) -> String {
         items
             .iter()
-            .find_map(|v| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")))
+            .find_map(|v| {
+                v.as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+            })
             .unwrap_or_else(|| "(mixed)".into())
     }
 
@@ -776,7 +782,8 @@ mod tests {
             return n;
         }
         let mut curve: Vec<usize> = Vec::with_capacity(n);
-        let mut uniq: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+        let mut uniq: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
         for item in items {
             let words: Vec<&str> = item.split_whitespace().collect();
             for w in words.windows(2) {
@@ -985,7 +992,9 @@ mod tests {
             for i in 0..100 {
                 s.push_str(&format!("INFO heartbeat worker {} ok\n", i % 7));
                 if i == 50 {
-                    s.push_str("FATAL db connection lost\n  at pool.rs:88\n  --> query timed out\n");
+                    s.push_str(
+                        "FATAL db connection lost\n  at pool.rs:88\n  --> query timed out\n",
+                    );
                     s.push_str("WARN retrying with backoff\n");
                 }
             }
@@ -1018,7 +1027,12 @@ mod tests {
             (
                 "logs_fatal_mid",
                 logs_fatal,
-                vec!["FATAL db connection lost", "pool.rs:88", "backoff", "exit: 1"],
+                vec![
+                    "FATAL db connection lost",
+                    "pool.rs:88",
+                    "backoff",
+                    "exit: 1",
+                ],
             ),
             (
                 "logs_repeated",
@@ -1030,11 +1044,7 @@ mod tests {
                 diff,
                 vec!["diff --git a/src/f0.rs", "+added line 3 in f0 hunk0", "+++"],
             ),
-            (
-                "search_big",
-                search,
-                vec!["mod.rs:10:", "mod.rs:69:"],
-            ),
+            ("search_big", search, vec!["mod.rs:10:", "mod.rs:69:"]),
         ];
 
         // mechanism roster, applied by content kind
@@ -1060,12 +1070,13 @@ mod tests {
                     ("baseline (current)", Box::new(|t| compress_text(t, &rt))),
                     ("M3 tiered-rank", Box::new(m3_tiered_logs)),
                     ("M4 template-collapse", Box::new(m4_template_collapse)),
-                    ("M3+M4 collapse+rank", Box::new(|t| m3_tiered_logs(&m4_template_collapse(t)))),
+                    (
+                        "M3+M4 collapse+rank",
+                        Box::new(|t| m3_tiered_logs(&m4_template_collapse(t))),
+                    ),
                 ]
             } else {
-                vec![
-                    ("baseline (current)", Box::new(|t| compress_text(t, &rt))),
-                ]
+                vec![("baseline (current)", Box::new(|t| compress_text(t, &rt)))]
             };
             for (mname, f) in &prods {
                 let out = f(text);

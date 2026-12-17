@@ -164,7 +164,7 @@ pub(crate) fn test_app() -> AppView {
         consent_answered: None,
         login_label: None,
         login_method_id: None,
-            byok_recommended: false,
+        byok_recommended: false,
         auth_start_mode: AuthMode::Pending,
         auth_code_input: LineEditor::default(),
         next_auth_request_seq: 1,
@@ -2265,7 +2265,10 @@ fn usage_command_stays_available_on_a_restricted_tier() {
     app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
     let reg = app.welcome_prompt.slash_controller.registry();
     assert!(reg.get("usage").is_some(), "/usage must stay executable");
-    assert!(reg.get("cost").is_some(), "/cost alias must stay executable");
+    assert!(
+        reg.get("cost").is_some(),
+        "/cost alias must stay executable"
+    );
     assert!(!reg.is_restricted("usage"));
     assert!(!reg.is_restricted("cost"));
     assert!(reg.is_restricted("imagine"), "media stays gated");
@@ -6147,7 +6150,7 @@ fn dashboard_picker_esc_after_search_click_restores_the_selection() {
         false,
         None,
         None,
-    None, // LOCAL(quota-estimate): 用量下限估计块
+        None, // LOCAL(quota-estimate): 用量下限估计块
     );
     let overlay = theme.selection_overlay();
     let row_text = |y: u16| {

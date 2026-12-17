@@ -2024,7 +2024,10 @@ fn show_context_info_detail_sets_the_modal_flag_without_refetching() {
     let mut app = test_app_with_agent();
     dispatch(Action::ShowUsage, &mut app);
     let effects = dispatch(Action::ShowContextInfo { detail: true }, &mut app);
-    assert!(effects.is_empty(), "re-tab must not refetch, got: {effects:?}");
+    assert!(
+        effects.is_empty(),
+        "re-tab must not refetch, got: {effects:?}"
+    );
     assert!(usage_modal_state(&app).context_detail);
 }
 

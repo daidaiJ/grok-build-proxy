@@ -265,13 +265,12 @@ impl LspManager {
             }
             Err(e) => {
                 tracing::warn!(server = %server_name, error = %e, "failed to start LSP server, skipping");
-                self.notification_handle.send_lsp_failed(
-                    crate::notification::LspServerFailed {
+                self.notification_handle
+                    .send_lsp_failed(crate::notification::LspServerFailed {
                         server_name: server_name.to_string(),
                         error: e.to_string(),
                         attempts: 0,
-                    },
-                );
+                    });
                 Err(e.to_string())
             }
         }
@@ -716,9 +715,10 @@ fn summary_from(mut collected: CollectedDiagnostics) -> DiagnosticsSummary {
         collected.lines.push(note);
     }
     DiagnosticsSummary {
-        text: format!("<lsp-diagnostics>\n{}\n</lsp-diagnostics>",
-                collected.lines.join("\n")
-            ),
+        text: format!(
+            "<lsp-diagnostics>\n{}\n</lsp-diagnostics>",
+            collected.lines.join("\n")
+        ),
         file_count: collected.file_count,
         diagnostic_count: collected.diagnostic_count,
     }

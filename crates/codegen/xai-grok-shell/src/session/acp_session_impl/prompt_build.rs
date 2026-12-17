@@ -823,7 +823,7 @@ impl SessionActor {
         original_user_message: String,
         images: &[agent_client_protocol::ImageContent],
     ) -> super::vision_bridge::UserImageTranscription {
-        use super::vision_bridge::{unavailable_marker, UserImageTranscription};
+        use super::vision_bridge::{UserImageTranscription, unavailable_marker};
         let degraded = |failed: usize, describe_model: String, describe_host: Option<String>| {
             UserImageTranscription {
                 text: original_user_message.clone(),
@@ -845,23 +845,17 @@ impl SessionActor {
             Ok(dir) => dir,
             Err(e) => {
                 tracing::warn!(error = %e, "vision bridge: session dir create failed; images omitted");
-                return degraded(
-                    images.len(),
-                    self.image_description_model.clone(),
-                    None,
-                );
+                return degraded(images.len(), self.image_description_model.clone(), None);
             }
         };
-        let persisted = match crate::session::image_describe::persist_user_images(&session_dir, images)
-        {
+        let persisted = match crate::session::image_describe::persist_user_images(
+            &session_dir,
+            images,
+        ) {
             Ok(persisted) => persisted,
             Err(e) => {
                 tracing::warn!(error = %e, "vision bridge: assets persist failed; images omitted");
-                return degraded(
-                    images.len(),
-                    self.image_description_model.clone(),
-                    None,
-                );
+                return degraded(images.len(), self.image_description_model.clone(), None);
             }
         };
         let image_paths: Vec<String> = persisted

@@ -1630,8 +1630,10 @@ impl FinalizedToolset {
         &self,
         tool_name: &str,
     ) -> Option<xai_tool_runtime::ToolError> {
+        use crate::implementations::grok_build::task::types::{
+            MaxSubagentDepth, SubagentDepthCounter,
+        };
         use crate::implementations::grok_build::task::{MAX_SUBAGENT_DEPTH, TASK_TOOL_NAME};
-        use crate::implementations::grok_build::task::types::{MaxSubagentDepth, SubagentDepthCounter};
         if !tool_name.eq_ignore_ascii_case(TASK_TOOL_NAME) {
             return None;
         }
@@ -5690,7 +5692,12 @@ mod tests {
     async fn unknown_non_task_name_keeps_generic_not_found_at_depth() {
         let toolset = empty_toolset_with_depth(1, 1).await;
         let err = toolset
-            .call("totally_unknown_tool", serde_json::json!({}), "call-x", None)
+            .call(
+                "totally_unknown_tool",
+                serde_json::json!({}),
+                "call-x",
+                None,
+            )
             .await
             .expect_err("unknown tool call must fail");
         let msg = err.to_string();

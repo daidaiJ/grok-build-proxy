@@ -57,7 +57,9 @@ impl Window {
     /// 解析 `/stats` 参数；大小写不敏感，首尾空白忽略。
     pub fn from_arg(arg: &str) -> Option<Self> {
         let arg = arg.trim();
-        Self::ALL.into_iter().find(|w| w.arg().eq_ignore_ascii_case(arg))
+        Self::ALL
+            .into_iter()
+            .find(|w| w.arg().eq_ignore_ascii_case(arg))
     }
 
     /// 窗口标题（i18n 表以英文原文为键）。
@@ -188,7 +190,10 @@ pub fn append_sample(grok_home: &Path, sample: &ModelCallSample) {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)?;
         writeln!(file, "{}", serde_json::to_string(s).unwrap_or_default())
     };
     if append(sample, &path).is_err() {
@@ -337,7 +342,9 @@ pub fn aggregate(
     window_ms: u64,
     now_unix_ms: u64,
 ) -> Vec<ModelUsageAggregate> {
-    aggregate_filtered(samples, window_ms, now_unix_ms, true, |s| s.model_id.clone())
+    aggregate_filtered(samples, window_ms, now_unix_ms, true, |s| {
+        s.model_id.clone()
+    })
 }
 
 /// 与 [`aggregate`] 相同，但包含 sidecar（recap / turn_summary / goal 等）调用。
@@ -346,7 +353,9 @@ pub fn aggregate_all(
     window_ms: u64,
     now_unix_ms: u64,
 ) -> Vec<ModelUsageAggregate> {
-    aggregate_filtered(samples, window_ms, now_unix_ms, false, |s| s.model_id.clone())
+    aggregate_filtered(samples, window_ms, now_unix_ms, false, |s| {
+        s.model_id.clone()
+    })
 }
 
 /// 按调用用途分组（含 sidecar；旧行没有 `purpose`，归入 `main`）。
@@ -369,7 +378,9 @@ pub fn aggregate_by_session(
     now_unix_ms: u64,
 ) -> Vec<ModelUsageAggregate> {
     aggregate_filtered(samples, window_ms, now_unix_ms, false, |s| {
-        s.session_id.clone().unwrap_or_else(|| "unknown".to_string())
+        s.session_id
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string())
     })
 }
 
@@ -393,8 +404,7 @@ fn aggregate_filtered(
             let sum = |f: fn(&ModelCallSample) -> u64| group.iter().map(|s| f(s)).sum();
             let prompt = sum(|s| s.prompt_tokens);
             let cached = sum(|s| s.cached_prompt_tokens);
-            let mut ttft: Vec<u64> =
-                group.iter().filter_map(|s| s.ttft_ms).collect();
+            let mut ttft: Vec<u64> = group.iter().filter_map(|s| s.ttft_ms).collect();
             ttft.sort_unstable();
             let mut tps: Vec<f64> = group.iter().filter_map(|s| s.tps).collect();
             tps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -429,8 +439,7 @@ fn percentile<T: Copy>(sorted: &[T], q: f64) -> Option<T> {
     if sorted.is_empty() {
         return None;
     }
-    let rank = ((q * sorted.len() as f64).ceil() as usize)
-        .clamp(1, sorted.len());
+    let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
     Some(sorted[rank - 1])
 }
 
@@ -438,7 +447,14 @@ fn percentile<T: Copy>(sorted: &[T], q: f64) -> Option<T> {
 mod tests {
     use super::*;
 
-    fn sample(ts_unix_ms: u64, model: &str, prompt: u64, cached: u64, ttft: u64, tps: f64) -> ModelCallSample {
+    fn sample(
+        ts_unix_ms: u64,
+        model: &str,
+        prompt: u64,
+        cached: u64,
+        ttft: u64,
+        tps: f64,
+    ) -> ModelCallSample {
         ModelCallSample {
             ts_unix_ms,
             model_id: model.to_string(),
@@ -703,10 +719,7 @@ mod tests {
 
     #[test]
     fn append_and_load_roundtrip_with_pruning() {
-        let dir = std::env::temp_dir().join(format!(
-            "model-usage-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("model-usage-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let now = ModelCallSample::now_unix_ms();
         // 一条远超保留窗口的旧样本 + 一条新样本
@@ -715,7 +728,11 @@ mod tests {
         assert_eq!(load_samples(Some(&dir)).len(), 2, "未超体积上限不剪裁");
         // 通过直接构造超限文件触发剪裁路径（垃圾行必须带换行，模拟真实损坏行）
         let path = ledger_path(&dir);
-        std::fs::write(&path, format!("{}\n", "x".repeat((MAX_FILE_BYTES + 1) as usize))).unwrap();
+        std::fs::write(
+            &path,
+            format!("{}\n", "x".repeat((MAX_FILE_BYTES + 1) as usize)),
+        )
+        .unwrap();
         append_sample(&dir, &sample(now + 1, "m-new", 3, 1, 3, 3.0));
         let samples = load_samples(Some(&dir));
         assert_eq!(samples.len(), 1, "垃圾行被丢弃，剪裁后只剩新样本");

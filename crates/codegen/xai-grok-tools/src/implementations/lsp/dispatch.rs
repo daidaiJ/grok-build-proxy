@@ -15,13 +15,13 @@ use async_lsp::lsp_types::{
     SymbolInformation, TextDocumentIdentifier, TextDocumentPositionParams, WorkspaceSymbolParams,
 };
 
-use super::{LspToolInput, LspToolResult, LspBackendStatus, LspStartupState};
+use super::{LspBackendStatus, LspStartupState, LspToolInput, LspToolResult};
 
 use super::config::REQUEST_TIMEOUT;
 use super::diagnostics::DiagnosticsStore;
 use super::documents::Documents;
 use super::format::{
-    format_diagnostic_entries, format_diagnostic_line, flatten_document_symbols,
+    flatten_document_symbols, format_diagnostic_entries, format_diagnostic_line,
     format_locations_labeled, format_symbols, markup_string_to_text,
 };
 use super::manager::LspManager;
@@ -170,7 +170,10 @@ pub(super) async fn read_file_diagnostics(
     let covers = handles.store.covers(&uri_str);
     let mut text = match (entries.is_empty(), covers.is_some()) {
         (true, true) => format!("clean (server={})", handles.server_name),
-        (true, false) => format!("no diagnostics reported yet (server={})", handles.server_name),
+        (true, false) => format!(
+            "no diagnostics reported yet (server={})",
+            handles.server_name
+        ),
         (false, _) => format!(
             "Diagnostics for {} ({}):",
             path.display(),
@@ -376,8 +379,7 @@ impl LspBackendAdapter {
     /// Trigger one server's start if it is not on its way already. A server
     /// inside its recently-unavailable TTL is left alone.
     async fn ensure_started_one(&self, server: &str) {
-        Self::ensure_started_one_with(self.lsp_manager.clone(), self.startup.clone(), server)
-            .await;
+        Self::ensure_started_one_with(self.lsp_manager.clone(), self.startup.clone(), server).await;
     }
 
     async fn ensure_started_one_with(
@@ -729,10 +731,7 @@ impl super::LspBackend for LspBackendAdapter {
                     super::config::resolve_server(&mgr.servers, &path).map(|(name, _)| name)
                 };
                 let Some(server) = owner else {
-                    return err_result(format!(
-                        "No LSP server configured for {}",
-                        path.display()
-                    ));
+                    return err_result(format!("No LSP server configured for {}", path.display()));
                 };
                 if let Err(error) = self.ensure_ready_for_server(&server).await {
                     return err_result(format!("LSP startup failed: {error}"));

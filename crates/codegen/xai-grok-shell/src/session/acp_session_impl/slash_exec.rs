@@ -75,10 +75,8 @@ impl SessionActor {
                     .load(std::sync::atomic::Ordering::Relaxed);
                 if before_first_model_call {
                     let base = self.agent.borrow().system_prompt().to_string();
-                    let prompt = xai_grok_agent::prompt::template::apply_minimal_style(
-                        &base,
-                        enabled,
-                    );
+                    let prompt =
+                        xai_grok_agent::prompt::template::apply_minimal_style(&base, enabled);
                     let _ = self.chat_state_handle.replace_system_head(&prompt).await;
                     self.output_style_applied
                         .store(enabled, std::sync::atomic::Ordering::Relaxed);

@@ -11,15 +11,15 @@ fn ctx() -> StatusLineContext {
 
 #[test]
 fn drive_colon_and_non_pe_files_retry_under_the_shell() {
-    assert!(should_retry_under_shell(&std::io::Error::from_raw_os_error(
-        123
-    )));
-    assert!(should_retry_under_shell(&std::io::Error::from_raw_os_error(
-        193
-    )));
-    assert!(should_retry_under_shell(&std::io::Error::from_raw_os_error(
-        2
-    )));
+    assert!(should_retry_under_shell(
+        &std::io::Error::from_raw_os_error(123)
+    ));
+    assert!(should_retry_under_shell(
+        &std::io::Error::from_raw_os_error(193)
+    ));
+    assert!(should_retry_under_shell(
+        &std::io::Error::from_raw_os_error(2)
+    ));
     assert!(!should_retry_under_shell(
         &std::io::Error::from_raw_os_error(5)
     ));

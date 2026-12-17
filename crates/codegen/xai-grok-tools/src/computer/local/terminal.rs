@@ -622,7 +622,7 @@ impl LocalTerminalActor {
         memory_monitor: MemoryMonitor,
         persistent_shell: bool,
         #[allow(dead_code)] // LOCAL: silences upstream warning; config flag kept for future use
-    login_shell_capture: bool,
+        login_shell_capture: bool,
         search_shadows: SearchShadowConfig,
         settings: ActorSettings,
         scope: crate::util::ProcessScope,
@@ -2432,7 +2432,7 @@ impl LocalTerminalBackend {
     pub fn new_local_with_login_shell_capture(
         search_shadows: SearchShadowConfig,
         #[allow(dead_code)] // LOCAL: silences upstream warning; config flag kept for future use
-    login_shell_capture: bool,
+        login_shell_capture: bool,
         shell_env_policy: Option<crate::util::ShellEnvironmentPolicy>,
         process_scope: Option<crate::util::ProcessScope>,
     ) -> Self {

@@ -259,13 +259,18 @@ fn description_is_free_of_the_session_folder() {
     )]);
     let params = std::collections::HashMap::from([(
         crate::types::tool::ToolKind::Feedback,
-        ["draft_id", "title", "details", "product_area", "failure_mode"]
-            .into_iter()
-            .map(|name| (name.to_owned(), name.to_owned()))
-            .collect(),
+        [
+            "draft_id",
+            "title",
+            "details",
+            "product_area",
+            "failure_mode",
+        ]
+        .into_iter()
+        .map(|name| (name.to_owned(), name.to_owned()))
+        .collect(),
     )]);
-    let renderer =
-        crate::types::template_renderer::TemplateRenderer::new(tools, params);
+    let renderer = crate::types::template_renderer::TemplateRenderer::new(tools, params);
     let template = build_description_template();
     let description = render_advertised_description(&renderer, &template);
 

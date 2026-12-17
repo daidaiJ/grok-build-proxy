@@ -195,7 +195,8 @@ pub fn prefetch_effect(
 
 /// 计算需要取数的 id：本进程没取过的（含空白 id 过滤 + 去重）；整体超过
 /// [`REFRESH_AFTER_MS`] 时全部重取。返回空 = 无需请求。
-pub fn ids_needing_fetch<'a>(model_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {    let now = now_unix_ms();
+pub fn ids_needing_fetch<'a>(model_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let now = now_unix_ms();
     let guard = store().lock().ok();
     let inner = guard.as_deref().and_then(Option::as_ref);
     let stale = match inner {
@@ -248,7 +249,7 @@ mod tests {
                     context_length: Some(256_000),
                     max_completion_tokens: Some(32_000),
                     reasoning: None,
-                accepts_images: None,
+                    accepts_images: None,
                 }),
             );
         }
@@ -283,7 +284,10 @@ mod tests {
         ));
         assert!(!is_loading(), "回包清除在途标志");
         assert!(get("x-ai/grok-4").is_some_and(|m| m.is_some()), "命中条目");
-        assert!(get("glm-5.3-flash").is_some_and(|m| m.is_none()), "无匹配 = 已知空");
+        assert!(
+            get("glm-5.3-flash").is_some_and(|m| m.is_none()),
+            "无匹配 = 已知空"
+        );
         assert!(get("never-asked").is_none(), "未请求过的 id 无记录");
         assert_eq!(snapshot().len(), 2);
 
@@ -325,7 +329,9 @@ mod tests {
         }
     }
 
-    fn meta_json(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
+    fn meta_json(
+        pairs: &[(&str, serde_json::Value)],
+    ) -> serde_json::Map<String, serde_json::Value> {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
@@ -337,11 +343,11 @@ mod tests {
         let matched = detail_fixture();
         let meta = meta_json(&[
             ("acceptsImages", serde_json::Value::Bool(false)),
-            ("totalContextTokens", serde_json::Value::Number(256_000.into())),
             (
-                "supportsReasoningEffort",
-                serde_json::Value::Bool(true),
+                "totalContextTokens",
+                serde_json::Value::Number(256_000.into()),
             ),
+            ("supportsReasoningEffort", serde_json::Value::Bool(true)),
         ]);
         assert_eq!(
             picker_detail_label(Some(&meta), Some(Some(&matched))),

@@ -14,12 +14,12 @@ pub mod agent;
 pub mod agent_view;
 pub mod app_view;
 pub mod bundle;
-pub(crate) mod model_catalog_store;
 pub(crate) mod cancel_latency;
 pub mod cli;
 pub(crate) mod command_catalog;
 pub mod consent;
 pub(crate) mod deferred_subagent_finishes;
+pub(crate) mod model_catalog_store;
 pub use crate::link_opener;
 use xai_grok_telemetry::region;
 use xai_grok_telemetry::region::Parent;
@@ -1345,7 +1345,8 @@ pub async fn run(
     }
 }
 /// LOCAL: the goodbye line printed on every graceful quit (see the quit tail in [`run`]).
-const FAREWELL: &str = "🐼 Code together, cola together — thanks for pairing with Panda! (/feedback)";
+const FAREWELL: &str =
+    "🐼 Code together, cola together — thanks for pairing with Panda! (/feedback)";
 /// Plain-quit "Resume this session with…" lines (after terminal restore).
 /// Best-effort: closed-pane EIO/BrokenPipe must not panic (`panic = "abort"`).
 /// TODO: extend beyond --minimal by rebuilding resume argv from launch flags (see screen_mode_relaunch)
