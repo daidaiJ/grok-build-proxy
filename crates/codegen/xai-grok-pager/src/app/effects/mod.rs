@@ -2109,6 +2109,45 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::PollScheduleInbox {
+            agent_id,
+            session_id,
+        } => {
+            let paths = xai_grok_shell::schedule::SchedulePaths::current();
+            tasks.spawn(async move {
+                let now = xai_grok_shell::schedule::now_ms();
+                let outcome = xai_grok_shell::schedule::poll_tui_inbox(&paths, &session_id, now)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                TaskResult::ScheduleInboxPrepared {
+                    agent_id,
+                    session_id,
+                    outcome,
+                }
+            });
+        }
+        Effect::FinalizeScheduleRun {
+            agent_id,
+            prepared,
+            outcome,
+        } => {
+            let paths = xai_grok_shell::schedule::SchedulePaths::current();
+            tasks.spawn(async move {
+                let error = xai_grok_shell::schedule::finalize_tui_run(
+                    &paths,
+                    &prepared,
+                    outcome,
+                    xai_grok_shell::schedule::now_ms(),
+                )
+                .err()
+                .map(|error| format!("{error:#}"));
+                TaskResult::ScheduleRunFinalized {
+                    agent_id,
+                    run_key: prepared.run_key().to_string(),
+                    error,
+                }
+            });
+        }
         Effect::FetchChangelog => {
             tasks
                 .spawn(async move {

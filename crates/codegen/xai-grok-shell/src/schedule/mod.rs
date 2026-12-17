@@ -15,6 +15,7 @@ pub mod db;
 pub mod engine;
 pub mod job;
 pub mod timer;
+pub mod tui;
 
 pub use cron::{
     active_hours_contains, count_due_occurrences, describe_schedule, forecast_occurrences,
@@ -24,9 +25,9 @@ pub use cron::{
     validate_active_hours_schema, validate_schedule_for_create, validate_schedule_schema,
 };
 pub use db::{
-    active_runner_count, another_running_run, claim_new_run, delete_job_data, gate_state_get,
-    gate_state_put, get_job_state, get_run, heartbeat_run, insert_job_state,
-    job_has_active_run, list_inflight_runs, list_queued_runs, list_runs_for_job,
+    active_runner_count, another_running_run, claim_new_run, claim_queued_tui_run,
+    delete_job_data, gate_state_get, gate_state_put, get_job_state, get_run, heartbeat_run,
+    insert_job_state, job_has_active_run, list_inflight_runs, list_queued_runs, list_runs_for_job,
     mark_queued_missed, mark_run_running, mark_run_terminal, open_db, promote_due_retries,
     record_terminal_run, reset_failures, retention_cleanup, set_consecutive_failures,
     set_job_last_run, set_job_lifecycle, set_job_next_run, set_job_target_session,
@@ -53,6 +54,10 @@ pub use job::{
     ScheduleSpec,
 };
 pub use timer::{install_timer, timer_spec, timer_task_name, uninstall_timer, TimerSpec};
+pub use tui::{
+    finalize_tui_run, poll_tui_inbox, prepare_tui_inbox_claim, scan_inbox_for_sessions,
+    TuiInboxCandidate, TuiInboxOutcome, TuiPreparedRun,
+};
 
 use std::io;
 use std::path::{Path, PathBuf};

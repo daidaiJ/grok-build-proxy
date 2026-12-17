@@ -374,6 +374,26 @@ pub fn set_run_queued_tui(
     Ok(changed > 0)
 }
 
+/// Atomically claim a run queued for TUI execution. The claim token from the
+/// original delivery is preserved so the existing terminal/heartbeat helpers
+/// keep validating ownership.
+pub fn claim_queued_tui_run(
+    conn: &Connection,
+    run_key: &str,
+    pid: i64,
+    now: i64,
+) -> Result<Option<RunRow>> {
+    let changed = conn.execute(
+        "UPDATE runs SET status = 'claimed', executor = 'tui', pid = ?2, started_at = ?3, \
+         heartbeat_at = ?3 WHERE run_key = ?1 AND status = 'queued'",
+        params![run_key, pid, now],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get_run(conn, run_key)
+}
+
 pub fn set_retry_wait(
     conn: &Connection,
     run_key: &str,

@@ -702,6 +702,8 @@ pub enum Action {
     OpenConsentLink(usize),
     /// A spawned task completed.
     TaskComplete(TaskResult),
+    /// Poll scheduled-job inboxes for open sessions and claim a queued run while idle.
+    PollScheduleInbox,
     /// Share the current session via URL.
     ShareSession,
     /// Show session info (auth, ID, cwd, model, context usage) instantly.
@@ -2377,6 +2379,17 @@ pub enum Effect {
     PreparePromptImagePreview {
         preparation: crate::prompt_images::PromptImagePreviewPreparation,
     },
+    /// Scan the scheduler inbox for one open session and prepare a queued run.
+    PollScheduleInbox {
+        agent_id: AgentId,
+        session_id: String,
+    },
+    /// Persist the terminal outcome of a TUI-claimed scheduled run.
+    FinalizeScheduleRun {
+        agent_id: AgentId,
+        prepared: xai_grok_shell::schedule::TuiPreparedRun,
+        outcome: xai_grok_shell::schedule::RunOutcome,
+    },
     PlanDoctorFix {
         target: DoctorFixTarget,
         report: Box<crate::diagnostics::DiagnosticReport>,
@@ -2721,6 +2734,18 @@ pub enum TaskResult {
     SessionRestoreProgress {
         agent_id: AgentId,
         message: String,
+    },
+    /// Result of scanning and preparing one session's scheduled-job inbox.
+    ScheduleInboxPrepared {
+        agent_id: AgentId,
+        session_id: String,
+        outcome: Result<xai_grok_shell::schedule::TuiInboxOutcome, String>,
+    },
+    /// A TUI-claimed scheduled run's terminal outcome was persisted.
+    ScheduleRunFinalized {
+        agent_id: AgentId,
+        run_key: String,
+        error: Option<String>,
     },
     /// Prompt response received (turn ended).
     PromptResponse {

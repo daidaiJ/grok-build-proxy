@@ -771,6 +771,12 @@ pub struct AgentView {
     /// (drive it, and drop a stale post-rewind chunk on a mismatch), while one that is absent is another client's (or a server-initiated) turn (adopt and render it as a viewer). Without this, the flag latched false after the first local prompt and the gate dropped every later turn a different pane drove. Bounded FIFO: only recent ids matter (a stale chunk arrives right after its turn ends).
     pub self_originated_prompt_ids: VecDeque<String>,
     pub rewound_prompt_ids: VecDeque<String>,
+    /// Scheduler inbox poll/prepare in flight for this agent.
+    pub(crate) schedule_claim_pending: bool,
+    /// Claimed scheduled run waiting for this agent to become idle.
+    pub(crate) pending_schedule_run: Option<xai_grok_shell::schedule::TuiPreparedRun>,
+    /// Scheduled run currently running as a scheduler-fired turn.
+    pub(crate) active_schedule_run: Option<crate::app::schedule_inbox::ActiveScheduleRun>,
     /// `session/update`s with a counter `<=` this are duplicates (replay/live overlap, a re-emit after the reconnect gate, or duplicate routing) and are dropped so each event renders exactly once. `None` until the first
     /// ACP stream only; the xAI stream keeps its own highwater
     /// ([`Self::last_applied_xai_event_seq`]) because the two streams are not delivered in one id order: ACP lines ride the agent's FIFO event pipeline while xAI lines are emitted direct-to-gateway, so a fresh xAI id arriving ahead of queued lower-id ACP chunks must not make the chunks look stale (silent live-text loss).

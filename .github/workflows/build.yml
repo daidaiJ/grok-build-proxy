@@ -108,7 +108,7 @@ jobs:
           slash_compact_with_trailing_text compact_completable_with_optional_args
           apply_compaction_completed deferred_compaction
           apply_auth_meta usage_command_stays billing_fetched subscription_watch
-          credit_bar commands::loop display_name_from_argv0 schedule_cmd
+          credit_bar commands::loop display_name_from_argv0 schedule_cmd schedule_inbox
 
   windows:
     runs-on: windows-latest

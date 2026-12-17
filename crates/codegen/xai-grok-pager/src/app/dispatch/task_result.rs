@@ -1040,13 +1040,42 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             }
             vec![]
         }
+        TaskResult::ScheduleInboxPrepared {
+            agent_id,
+            session_id,
+            outcome,
+        } => crate::app::schedule_inbox::handle_schedule_inbox_prepared(
+            app, agent_id, session_id, outcome,
+        ),
+        TaskResult::ScheduleRunFinalized {
+            agent_id,
+            run_key,
+            error,
+        } => crate::app::schedule_inbox::handle_schedule_run_finalized(agent_id, run_key, error),
         TaskResult::PromptResponse {
             agent_id,
             result,
             http_status,
             prompt_id,
         } => {
-            let effects = handle_prompt_response(app, agent_id, result, http_status, prompt_id);
+            let completed = crate::app::schedule_inbox::take_completed_schedule_run(
+                app,
+                agent_id,
+                &result,
+                prompt_id.as_deref(),
+            );
+            let mut effects =
+                handle_prompt_response(app, agent_id, result, http_status, prompt_id);
+            if let Some((prepared, outcome)) = completed {
+                effects.push(Effect::FinalizeScheduleRun {
+                    agent_id,
+                    prepared,
+                    outcome,
+                });
+            }
+            effects.extend(crate::app::schedule_inbox::start_pending_schedule_run(
+                app, agent_id,
+            ));
             app.refresh_status_line_for(agent_id);
             effects
         }

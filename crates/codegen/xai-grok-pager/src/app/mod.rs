@@ -28,6 +28,7 @@ pub mod edit_highlight_worker;
 /// Off-thread Mermaid diagram render worker (out of process) + per-session cache.
 pub mod mermaid_worker;
 pub(crate) mod prompt_ack;
+pub(crate) mod schedule_inbox;
 pub(crate) fn is_daemon_session_row(_source: &str) -> bool {
     false
 }

@@ -1815,6 +1815,9 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::DashboardPeekReply { row, text, attach } => {
             dispatch_dashboard_peek_reply(app, row, text, attach)
         }
+        Action::PollScheduleInbox => {
+            crate::app::schedule_inbox::dispatch_poll_schedule_inbox(app)
+        }
         Action::TaskComplete(result) => dispatch_task_result(result, app),
         Action::ToggleGoalDetail => {
             with_active_agent(app, |agent| {
