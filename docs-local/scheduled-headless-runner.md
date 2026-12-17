@@ -821,11 +821,23 @@ S1–S3 代码随 v1.0.99（`4bbc1aed`）发版并部署，新增：
 - 已实现：§10.1 S1–S3 主体（签名 job、SQLite 台账、run-due/监督/执行、gate、
   三种 delivery、lease/inbox、active hours、run-now、records、Windows timer）；
   CLI 隐藏子命令 `run-due/supervise/exec`。
-- 偏差／未完成（转 S4 或后续）：DPAPI 未接、`/schedule` TUI 页面/通知/TUI
-  inbox 认领未做、trial run 未做、preflight 未跑 exe `--version`、gate 首错
-  会话投递未做、`keep_sessions` 裁剪未做、Linux/macOS timer 未冒烟、run-now
-  未做 existing 活跃预检、session lease 位于 `schedules/leases`。
+- 偏差／未完成（转 S4 或后续）：DPAPI 未接、`/schedule` TUI 页面/通知未做、
+  trial run 未做、preflight 未跑 exe `--version`、gate 首错会话投递未做、
+  `keep_sessions` 裁剪未做、Linux/macOS timer 未冒烟、run-now 未做 existing
+  活跃预检、session lease 位于 `schedules/leases`。
 - 发版证据与验证记录见 `docs-local/PATCHES.md` v1.0.99 节。
+
+### TUI inbox 认领（v1.0.99 后，`c084fb2d`）
+
+- 新增 `xai-grok-shell/src/schedule/tui.rs`：按打开会话扫描 inbox、原子认领
+  `queued` run（保留 `claim_token`，记录 `executor=tui`/pid/会话）、30 秒心跳、
+  过期标 `missed: inbox_expired`、校验 job 签名/lifecycle/`skill_sha256`、
+  复用 exec gate 与 `finalize_run`。
+- pager 新增 `app/schedule_inbox.rs`：每 2 秒对 idle 会话轮询；认领后生成
+  `scheduler-fired-*` 本地 turn 并 `SendPrompt`，忙时挂起到会话空闲；
+  `PromptResponse` 按 prompt id 匹配后写回终态。
+- 验证：CI run `50063078758` Linux/Windows 双绿；shell 单测 6 个、pager
+  单测 5 个（`schedule_inbox` filter 已加入 `build.yml`）。仍未部署。
 
 ## 附录 A：Job 示例
 
