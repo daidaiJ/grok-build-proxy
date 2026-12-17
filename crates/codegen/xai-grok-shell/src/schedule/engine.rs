@@ -2453,7 +2453,7 @@ mod more_tests {
                 assert!(prompt.contains("<gate-output>"));
                 assert!(prompt.contains("&lt;"));
                 let (_, block) = prompt.split_once("<gate-output>").unwrap();
-                assert!(block.contains("a &lt;b"));
+                assert!(block.contains("a&lt;b"));
                 assert!(!block.contains("a<b"));
             }
             other => panic!("unexpected gate decision: {other:?}"),
