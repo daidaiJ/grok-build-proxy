@@ -74,6 +74,8 @@ pub enum Command {
     Usage(crate::usage_cmd::UsageArgs),
     /// Aggregate token and cost usage across sessions, days, and weeks
     Stats(crate::stats_cmd::StatsArgs),
+    /// Manage host scheduled jobs
+    Schedule(crate::schedule_cmd::ScheduleArgs),
     /// Fetch and install managed configuration
     Setup {
         /// Print the fetched configuration as JSON instead of installing it; writes nothing to ~/.grok.

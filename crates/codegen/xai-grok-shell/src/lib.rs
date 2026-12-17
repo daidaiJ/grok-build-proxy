@@ -46,6 +46,7 @@ pub mod plugin;
 pub mod relay;
 pub mod remote;
 pub mod sampling;
+pub mod schedule;
 pub mod session;
 pub use xai_grok_shell_terminal as terminal;
 #[cfg(test)]

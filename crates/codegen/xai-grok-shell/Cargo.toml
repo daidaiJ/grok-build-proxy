@@ -123,6 +123,9 @@ moka = { workspace = true, features = ["future"] }
 dhat = { workspace = true, optional = true }
 base64 = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
+jiff = "0.2.28"
+rusqlite = { version = "0.37", features = ["bundled"] }
 strum = { workspace = true }
 xai-fast-worktree = { path = "../xai-fast-worktree", features = ["metadata"] }
 
@@ -150,7 +153,8 @@ xai-grok-model-catalog = { workspace = true }
 # Leader lock: bounded flock polling behind the machine-local acquire slot.
 xai-grok-file-lock = { workspace = true }
 xai-grok-sampler = { path = "../xai-grok-sampler" }
-# Session FTS search; owns this crate's only rusqlite/bundled-SQLite use.
+# Session FTS search; this crate also uses rusqlite (bundled SQLite) directly for
+# the scheduled-job run ledger under `schedule::db`.
 xai-grok-session-search = { workspace = true }
 xai-token-estimation = { workspace = true }
 xai-grok-sampling-types = { path = "../xai-grok-sampling-types" }

@@ -68,6 +68,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Sessions(_)
             | Command::Usage(_)
             | Command::Stats(_)
+            | Command::Schedule(_)
             | Command::Setup { .. }
             | Command::Share(_)
             | Command::Wrap(_)
@@ -109,6 +110,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Sessions(_)
             | Command::Usage(_)
             | Command::Stats(_)
+            | Command::Schedule(_)
             | Command::Setup { .. }
             | Command::Share(_)
             | Command::Wrap(_)
@@ -2427,6 +2429,11 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
             Command::Completions { shell } => {
                 xai_grok_pager::completions_cmd::run(shell);
                 return Ok(());
+            }
+            Command::Schedule(schedule_args) => {
+                init_tracing_simple("cli");
+                let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
+                return xai_grok_pager::schedule_cmd::run(schedule_args).await;
             }
             Command::Dashboard => {
                 args.command = Some(Command::Dashboard);
