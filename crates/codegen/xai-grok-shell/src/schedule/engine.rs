@@ -1131,7 +1131,6 @@ fn deliver_claimed_run(
         let class = classify_spawn_error(&e);
         let current = get_run(conn, run_key)?;
         if let Some(run) = current {
-            drop(conn);
             let _ = finalize_run(
                 paths,
                 job,
