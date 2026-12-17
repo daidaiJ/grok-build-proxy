@@ -407,6 +407,8 @@ pub fn classify_error_text(text: &str, exit_code: Option<i32>) -> String {
         return "model_unavailable".to_string();
     }
     if lower.contains("permission denied")
+        || lower.contains("permissiondenied")
+        || lower.contains("permission_denied")
         || lower.contains("access is denied")
         || lower.contains("access denied")
         || lower.contains("access_denied")
@@ -2450,7 +2452,9 @@ mod more_tests {
             GateExecDecision::Prompt(prompt) => {
                 assert!(prompt.contains("<gate-output>"));
                 assert!(prompt.contains("&lt;"));
-                assert!(!prompt.contains("a<b"));
+                let (_, block) = prompt.split_once("<gate-output>").unwrap();
+                assert!(block.contains("a &lt;b"));
+                assert!(!block.contains("a<b"));
             }
             other => panic!("unexpected gate decision: {other:?}"),
         }

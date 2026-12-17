@@ -720,8 +720,8 @@ mod tests {
 
         for i in 0..5 {
             conn.execute(
-                "INSERT INTO runs (run_key, job_id, scheduled_at, trigger, status, prompt_sha256) \
-                 VALUES (?1, 'job', ?2, 'schedule', 'succeeded', 'x')",
+                "INSERT INTO runs (run_key, job_id, scheduled_at, trigger, status, claimed_at, prompt_sha256) \
+                 VALUES (?1, 'job', ?2, 'schedule', 'succeeded', ?2, 'x')",
                 params![format!("job:{i}"), i as i64 * 1000],
             )
             .unwrap();

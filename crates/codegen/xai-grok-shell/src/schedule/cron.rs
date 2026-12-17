@@ -472,10 +472,13 @@ pub fn next_occurrence_ms(spec: &ScheduleSpec, after_ms: i64) -> Result<Option<i
             if anchor_ms > after_ms {
                 return Ok(Some(anchor_ms));
             }
+            let step_ms = every_seconds
+                .checked_mul(1000)
+                .ok_or_else(|| anyhow!("interval step overflow"))?;
             let delta = after_ms.saturating_sub(anchor_ms);
-            let steps = delta / *every_seconds + 1;
+            let steps = delta / step_ms + 1;
             let offset = steps
-                .checked_mul(*every_seconds)
+                .checked_mul(step_ms)
                 .ok_or_else(|| anyhow!("interval overflow"))?;
             let next = anchor_ms
                 .checked_add(offset)
@@ -587,7 +590,10 @@ pub fn count_due_occurrences(
             if *every_seconds <= 0 {
                 return Ok(1);
             }
-            Ok((now_ms - first_scheduled_at) / *every_seconds + 1)
+            let step_ms = every_seconds
+                .checked_mul(1000)
+                .ok_or_else(|| anyhow!("interval step overflow"))?;
+            Ok((now_ms - first_scheduled_at) / step_ms + 1)
         }
         ScheduleSpec::Calendar { cron, timezone } => {
             let mut count = 0i64;
