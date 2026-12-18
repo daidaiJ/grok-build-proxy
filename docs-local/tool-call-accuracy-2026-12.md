@@ -47,6 +47,12 @@
 - `xai-grok-shell`: `prepare_tool_call` 归一 `run_command` 并验证 `x.ai/tool` meta canonical；`read_file` 接受 `path` 别名；已知工具截断 JSON 报语法错误且不含 `missing field`；未知工具返回大小写建议。
 - 本地按规则不执行 cargo；交给 GitHub Actions `build.yml` 验证。
 
+## 验证结果（v1.0.100，2026-12-18）
+
+- 修复迭代：build `50299753698`（registry 新测试 finalize 缺 `get_task_output`/`kill_task`，`7ed240da` 给测试补 `with_param("enabled_background", false)`）；build `50302529590`（shell 新测试 `early_meta` 双重 `Option` 编译错，且 fixture 的 noop chat state 不保存 tool_result，`c6660ed6` 修正类型并改从 ACP `ToolCallUpdate.content` 取文案）；最终 build `50308629248` 双绿（linux/windows）。
+- tag `v1.0.100` → `c6660ed6198d18f8dd89728bcf37036ac1bdc62f`；release `50314588911` 双绿 4 资产：Windows zip sha256 `2a6adb2e38afec44365176765fdd018a3ae7c9b2861b46fe85ef98f477d02380`（67,802,339 B），Linux tar.gz sha256 `c883612c414f969cf44295c99bd8bcbdb03fd9a5344a0d2774144f048f25a53b`（86,371,576 B），`.sha256` 与 GitHub digest 一致。
+- Windows `grok2.exe` sha256 `02cd43dcb92ab956c1ee4a1d62e1f01f995a6173308b784ec08398075f23e1c5`，`--version` = `grok2 1.0.100 (c6660ed6198d)`；三处部署同 hash（`D:\tool-cli\grok2\grok2.exe`、`~/.grok/bin/grok.exe`、`~/.grok/bin/agent.exe`）。
+
 ## 暂缓候选（需后续拍板）
 
 - `use_tool` 顶层平铺 MCP 参数自动包成 `tool_input`：需要同步改写 raw_input/raw_arguments、hook 输入与派发参数，改动面较大，单独评估。

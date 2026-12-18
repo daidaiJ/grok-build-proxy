@@ -5994,6 +5994,75 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 续验 v1.0.97 的 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes`
   长任务、cell 上限/空闲回收与 `~/.grok/cache/codemode-usage.jsonl` 落盘。
 
+## v1.0.100 — 2026-12-18（工具调用准确率加固：工具名别名 / 参数别名 / 未知工具建议 / 非法 JSON 归因）
+
+### 变更
+
+- 取证与设计：`docs-local/tool-call-accuracy-2026-12.md`（14 天 54 个会话：
+  `run_command` 10 次 `Tool not found`、`read_file` 9 次缺 `target_file`、`use_tool`
+  5 次顶层平铺 MCP 参数、`search_replace` 3 次非法 JSON 误报 missing field）。
+- `xai-grok-tools/src/registry/types.rs`：
+  - `TOOL_NAME_ALIASES` 静默解析 `run_command`、`run_terminal_cmd` →
+    `run_terminal_command`；exact-first（精确注册名优先）、仅 canonical 已注册时生效、
+    alias 不进入 `tool_definitions()`/schema、不新增 `ToolConfig` 字段；`FinalizedToolset`
+    查找统一走 `find_tool` / `find_tool_or_not_found`。
+  - 未知工具错误追加：唯一大小写不敏感匹配提示
+    `. Tool names are case-sensitive: call \`X\` instead.`；Levenshtein 近似拼写建议
+    （长度 ≤4/≤10/>10 阈值 1/2/3）`. Did you mean \`X\`?`。
+- `xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`：
+  - `execute_tool_calls` 与 `prepare_tool_call` 入口把 `call.function.name` 归一为
+    canonical（`resolved tool name alias` 日志）；ACP ToolCall/`x.ai/tool` meta、hooks、
+    权限、telemetry、proxy 派发均见 canonical，历史 provider 原始 tool call 保持原样。
+  - 已知工具 arguments 非法 JSON（非可恢复 concatenated JSON）直接返回
+    `arguments are not valid JSON: ... The tool was not executed; fix the JSON syntax and retry`，
+    不再 `{"raw":...}` 兜底成 missing field；未知工具仍走 `Tool not found`。
+- `xai-grok-tools/src/implementations/grok_build/read_file/mod.rs`：`ReadFileInput.path`
+  反序列化接受 `file_path`/`filePath`/`path`，schema/序列化仍只暴露 `target_file`。
+- 测试：`xai-grok-tools` 3 个单测（alias/exact 优先/canonical 缺失不命中/不广告、
+  大小写与近似拼写建议、`read_file` 路径别名）；`xai-grok-shell`
+  `tool_meta_stamp_tests` 2 个测试（别名归一化 + meta、path 别名 + 非法 JSON/未知工具文案）；
+  `build.yml` Linux job 新增 `Test tool resolution and argument aliases`。
+- 暂缓：`use_tool` 顶层平铺 MCP 参数自动重包、参数多问题全量分类、其他工具参数别名。
+
+### CI / release / 部署
+
+- 首轮 build `50299753698`（`09657bf2`）windows 绿 / linux 红：新 registry 测试
+  finalize 报 `enabled_background=true requires get_task_output and kill_task`；
+  `7ed240da` 给测试配置补 `with_param("enabled_background", false)`（registry 与 shell
+  别名测试）。
+- build `50302529590`（`7ed240da`）windows 绿 / linux 红：shell 新测试编译错
+  `Option<Option<Meta>>`（`early_meta` 双重包裹）；同时 fixture 的 noop chat state
+  不保存 tool_result，`c6660ed6` 修正 `early_meta` 类型并改为从 `event_rx` 的
+  `ToolCallUpdate.content` 读取错误文案。
+- 最终 build `50308629248`（`c6660ed6`）双绿（linux/windows）。
+- tag `v1.0.100` → `c6660ed6198d18f8dd89728bcf37036ac1bdc62f`；release run
+  `50314588911` 双绿（windows 14:22:55–14:36:50Z，linux 14:22:55–14:35:18Z），4 资产。
+- 资产：Windows zip 67,802,339 B，sha256
+  `2a6adb2e38afec44365176765fdd018a3ae7c9b2861b46fe85ef98f477d02380`；
+  Linux tar.gz 86,371,576 B，sha256
+  `c883612c414f969cf44295c99bd8bcbdb03fd9a5344a0d2774144f048f25a53b`；
+  两个 `.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `02cd43dcb92ab956c1ee4a1d62e1f01f995a6173308b784ec08398075f23e1c5`，
+  `--version` = `grok2 1.0.100 (c6660ed6198d)`。
+- 本机三处部署同 hash `02cd43dc…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`；argv0 输出
+  `grok2`/`grok`/`agent 1.0.100 (c6660ed6198d)`。运行中的两个 TUI 进程（PID 2276、
+  3248）仍映射旧 v1.0.99 二进制（已改名 `grok2.exe.running-1.0.99-0341e6c8`），
+  重启后加载 v1.0.100。回滚备份（旧 v1.0.99，hash `0341e6c8…`）：
+  `grok2.exe.running-1.0.99-0341e6c8`、`grok.exe.bak-1.0.99-0341e6c8`、
+  `agent.exe.bak-1.0.99-0341e6c8`。
+- 冗余备份清理（用户要求）：删除 v1.0.87–v1.0.98 旧 `.bak`/`.running-*`（升级后
+  1.0.98 亦清除），每处只保留当前版与上一版回滚各一份，释放约 7 GB。
+
+### 待活体验收
+
+- 重启 TUI 后观察：模型调用 `run_command` → 实际执行 `run_terminal_command` 并输出
+  `resolved tool name alias` 日志；`read_file` 传 `file_path`/`path` 可直接成功；
+  未知工具 `Read_File` 返回大小写提示；截断 JSON 返回 `arguments are not valid JSON`
+  而非 `missing field`。
+- 后续评估 `use_tool` 顶层平铺 MCP 参数自动重包。
+
 ## v1.0.99 — 2026-12-17（host 定时任务 S1–S3：`grok schedule`）
 
 ### 变更
