@@ -1439,6 +1439,31 @@ impl xai_tool_runtime::ToolDispatch for InnerDispatchForToolset {
         xai_tool_runtime::terminal_only(result)
     }
 }
+/// Model-facing tool-name aliases resolved against registered client names. Aliases are never
+/// advertised in tool definitions, and an exact registered name always takes precedence.
+const TOOL_NAME_ALIASES: &[(&str, &str)] = &[
+    ("run_command", "run_terminal_command"),
+    ("run_terminal_cmd", "run_terminal_command"),
+];
+
+fn levenshtein_distance(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0usize; right.len() + 1];
+    for (left_index, left_char) in left.iter().enumerate() {
+        current[0] = left_index + 1;
+        for (right_index, right_char) in right.iter().enumerate() {
+            let cost = usize::from(left_char != right_char);
+            current[right_index + 1] = (previous[right_index + 1] + 1)
+                .min(current[right_index] + 1)
+                .min(previous[right_index] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
 impl FinalizedToolset {
     /// Construct an empty toolset for tests. No tools, no background tasks.
     ///
@@ -1463,6 +1488,105 @@ impl FinalizedToolset {
     }
     pub fn local_registry(&self) -> &xai_computer_hub_sdk::LocalRegistry {
         &self.local_registry
+    }
+    /// Resolve a model-requested tool name to the registered client-facing name.
+    /// Exact registered names win; aliases resolve only when their canonical target is registered.
+    pub fn canonical_client_name(&self, requested_name: &str) -> Option<String> {
+        let tools = self.tools.read();
+        Self::find_tool(&tools, requested_name).map(|tool| tool.client_name.clone())
+    }
+    fn find_tool<'a>(
+        tools: &'a [FinalizedTool],
+        requested_name: &str,
+    ) -> Option<&'a FinalizedTool> {
+        if let Some(exact) = tools
+            .iter()
+            .find(|tool| tool.client_name == requested_name)
+        {
+            return Some(exact);
+        }
+        let canonical = Self::canonical_alias_target(requested_name)?;
+        tools.iter().find(|tool| tool.client_name == canonical)
+    }
+    fn canonical_alias_target(requested_name: &str) -> Option<&'static str> {
+        TOOL_NAME_ALIASES.iter().find_map(|&(alias, canonical)| {
+            (alias == requested_name).then_some(canonical)
+        })
+    }
+    fn find_tool_or_not_found<'a>(
+        tools: &'a [FinalizedTool],
+        requested_name: &str,
+    ) -> Result<&'a FinalizedTool, xai_tool_runtime::ToolError> {
+        Self::find_tool(tools, requested_name)
+            .ok_or_else(|| Self::tool_not_found_error_in(tools, requested_name))
+    }
+    fn tool_not_found_error_in(
+        tools: &[FinalizedTool],
+        tool_name: &str,
+    ) -> xai_tool_runtime::ToolError {
+        let tid = xai_tool_protocol::ToolId::new(tool_name)
+            .unwrap_or_else(|_| xai_tool_protocol::ToolId::new("unknown").expect("valid"));
+        let mut detail = format!("Tool not found: {tool_name}");
+        if let Some(suggestion) = Self::tool_name_suggestion(tools, tool_name) {
+            detail.push_str(&suggestion);
+        }
+        xai_tool_runtime::ToolError::not_found(tid, detail)
+    }
+    fn tool_name_suggestion(tools: &[FinalizedTool], requested_name: &str) -> Option<String> {
+        if requested_name.is_empty() {
+            return None;
+        }
+        let mut candidates: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool.client_name.as_str())
+            .collect();
+        for &(alias, canonical) in TOOL_NAME_ALIASES {
+            if tools
+                .iter()
+                .any(|tool| tool.client_name.as_str() == canonical)
+            {
+                candidates.push(alias);
+            }
+        }
+        let requested_lower = requested_name.to_ascii_lowercase();
+        let mut case_matches: Vec<&str> = candidates
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                *candidate != requested_name && candidate.to_ascii_lowercase() == requested_lower
+            })
+            .collect();
+        case_matches.sort_unstable();
+        case_matches.dedup();
+        if case_matches.len() == 1
+            && let Some(candidate) = case_matches.first().copied()
+        {
+            return Some(format!(
+                ". Tool names are case-sensitive: call `{candidate}` instead."
+            ));
+        }
+        let mut scored: Vec<(usize, &str)> = candidates
+            .into_iter()
+            .filter(|candidate| *candidate != requested_name)
+            .filter_map(|candidate| {
+                let distance =
+                    levenshtein_distance(&requested_lower, &candidate.to_ascii_lowercase());
+                let length = candidate.chars().count();
+                let threshold = if length <= 4 {
+                    1
+                } else if length <= 10 {
+                    2
+                } else {
+                    3
+                };
+                (distance <= threshold).then_some((distance, candidate))
+            })
+            .collect();
+        scored.sort_unstable_by(|left, right| {
+            left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1))
+        });
+        let (_, best) = scored.first().copied()?;
+        Some(format!(". Did you mean `{best}`?"))
     }
     /// Whether the server must await this tool's in-process cancellation cleanup.
     pub fn cooperative_cancellation(&self, tool_name: &str) -> bool {
@@ -1490,7 +1614,7 @@ impl FinalizedToolset {
     /// registrations return `None`; callers use one opaque class instead of the alias.
     pub fn registered_identity(&self, client_name: &str) -> Option<RegisteredToolIdentity> {
         let tools = self.tools.read();
-        let tool = tools.iter().find(|tool| tool.client_name == client_name)?;
+        let tool = Self::find_tool(&tools, client_name)?;
         if tool.namespace == ToolNamespace::MCP.to_string() {
             return None;
         }
@@ -1574,19 +1698,13 @@ impl FinalizedToolset {
     /// the tool is not found or is not version-managed. Returns an owned `String` because the
     /// internal `RwLock` read guard cannot outlive this call.
     pub fn get_contract_version(&self, tool_name: &str) -> Option<String> {
-        self.tools
-            .read()
-            .iter()
-            .find(|t| t.client_name == tool_name)
-            .and_then(|t| t.contract_version.clone())
+        let tools = self.tools.read();
+        Self::find_tool(&tools, tool_name).and_then(|t| t.contract_version.clone())
     }
     /// Look up a tool's metadata by its client-facing name. Returns `None` for unknown tools.
     pub fn get_tool_metadata(&self, tool_name: &str) -> Option<Arc<dyn ToolMetadata>> {
-        self.tools
-            .read()
-            .iter()
-            .find(|t| t.client_name == tool_name)
-            .map(|t| t.metadata.clone())
+        let tools = self.tools.read();
+        Self::find_tool(&tools, tool_name).map(|t| t.metadata.clone())
     }
     /// The client-facing name of the argument a tool's [`ToolMetadata::lock_path_param`] refers
     /// to, for a tool looked up by its client-facing name. The declaration names the canonical
@@ -1595,7 +1713,7 @@ impl FinalizedToolset {
     /// declare no path.
     pub fn lock_path_client_param(&self, tool_name: &str) -> Option<String> {
         let tools = self.tools.read();
-        let tool = tools.iter().find(|t| t.client_name == tool_name)?;
+        let tool = Self::find_tool(&tools, tool_name)?;
         let canonical = tool.metadata.lock_path_param()?;
         Some(
             tool.reverse_params
@@ -1608,16 +1726,9 @@ impl FinalizedToolset {
     /// Drives the first-party `x.ai/*` tool `_meta` contract (tool normalization). Returns `None` for unknown tools (e.g.
     /// uninitialized MCP, backend-only tools).
     pub fn tool_identity(&self, tool_name: &str) -> Option<crate::normalization::ToolIdentity> {
-        self.tools
-            .read()
-            .iter()
-            .find(|t| t.client_name == tool_name)
+        let tools = self.tools.read();
+        Self::find_tool(&tools, tool_name)
             .map(|t| crate::normalization::tool_identity_of(t.metadata.as_ref()))
-    }
-    fn tool_not_found_error(tool_name: &str) -> xai_tool_runtime::ToolError {
-        let tid = xai_tool_protocol::ToolId::new(tool_name)
-            .unwrap_or_else(|_| xai_tool_protocol::ToolId::new("unknown").expect("valid"));
-        xai_tool_runtime::ToolError::not_found(tid, format!("Tool not found: {tool_name}"))
     }
     /// A nested subagent whose task tool was stripped at the depth limit can still
     /// emit `task` calls (stale tool schemas carried in conversation history, or
@@ -1669,10 +1780,8 @@ impl FinalizedToolset {
     }
     /// Whether a registered target is an MCP tool; absence permits a managed-catalog lookup.
     pub fn is_mcp_target(&self, tool_name: &str) -> Option<bool> {
-        self.tools
-            .read()
-            .iter()
-            .find(|tool| tool.client_name == tool_name)
+        let tools = self.tools.read();
+        Self::find_tool(&tools, tool_name)
             .map(|tool| tool.metadata.tool_namespace() == ToolNamespace::MCP)
     }
     /// Parse an MCP wrapper from original JSON before key remapping loses duplicates.
@@ -1682,10 +1791,7 @@ impl FinalizedToolset {
         arguments: &str,
     ) -> Result<crate::implementations::UseToolInput, xai_tool_runtime::ToolError> {
         let tools = self.tools.read();
-        let tool = tools
-            .iter()
-            .find(|t| t.client_name == tool_name)
-            .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
+        let tool = Self::find_tool_or_not_found(&tools, tool_name)?;
         crate::implementations::UseToolInput::from_model_json(arguments, &tool.reverse_params)
             .map_err(|error| xai_tool_runtime::ToolError::invalid_arguments(error.to_string()))
     }
@@ -1708,10 +1814,7 @@ impl FinalizedToolset {
         canonical: serde_json::Value,
     ) -> Result<serde_json::Value, xai_tool_runtime::ToolError> {
         let tools = self.tools.read();
-        let tool = tools
-            .iter()
-            .find(|t| t.client_name == tool_name)
-            .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
+        let tool = Self::find_tool_or_not_found(&tools, tool_name)?;
         let forward: HashMap<_, _> = tool
             .reverse_params
             .iter()
@@ -1727,10 +1830,7 @@ impl FinalizedToolset {
     ) -> Result<ToolInput, xai_tool_runtime::ToolError> {
         let (reverse_params, parse_input, is_mcp_wrapper) = {
             let tools = self.tools.read();
-            let tool = tools
-                .iter()
-                .find(|t| t.client_name == tool_name)
-                .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
+            let tool = Self::find_tool_or_not_found(&tools, tool_name)?;
             (
                 tool.reverse_params.clone(),
                 tool.parse_input.clone(),
@@ -1758,10 +1858,7 @@ impl FinalizedToolset {
     ) -> Result<crate::types::output::ToolOutput, xai_tool_runtime::ToolError> {
         let (registry_id, output_converter, reverse_params) = {
             let tools = self.tools.read();
-            let entry = tools
-                .iter()
-                .find(|t| t.client_name == tool_name)
-                .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
+            let entry = Self::find_tool_or_not_found(&tools, tool_name)?;
             (
                 entry.registry_id.clone(),
                 entry.output_converter.clone(),
@@ -1944,10 +2041,7 @@ impl FinalizedToolset {
     ) -> Result<DispatchParts, xai_tool_runtime::ToolError> {
         let (registry_id, output_converter, reverse_params, is_mcp_wrapper) = {
             let tools = self.tools.read();
-            let entry = tools
-                .iter()
-                .find(|t| t.client_name == tool_name)
-                .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
+            let entry = Self::find_tool_or_not_found(&tools, tool_name)?;
             (
                 entry.registry_id.clone(),
                 entry.output_converter.clone(),
@@ -2072,9 +2166,7 @@ impl FinalizedToolset {
     pub fn remap_params(&self, tool_name: &str, tool_args: serde_json::Value) -> serde_json::Value {
         let reverse_params = {
             let tools = self.tools.read();
-            tools
-                .iter()
-                .find(|t| t.client_name == tool_name)
+            Self::find_tool(&tools, tool_name)
                 .map(|t| t.reverse_params.clone())
                 .unwrap_or_default()
         };
@@ -3682,6 +3774,132 @@ mod tests {
             )
             .expect("dynamic tool should register");
         assert_eq!(toolset.registered_identity("docs__search"), None);
+        assert_eq!(
+            toolset.registered_identity("run_command"),
+            None,
+            "alias lookup still returns None for unregistered canonical targets"
+        );
+    }
+    #[tokio::test]
+    async fn tool_name_alias_resolves_canonical_and_keeps_exact_precedence() {
+        use crate::implementations::grok_build::{BashTool, ReadFileTool, TodoWriteTool};
+        let tmp = TempDir::new().unwrap();
+        let config = ToolServerConfig {
+            tools: vec![
+                ToolConfig::from(&BashTool).with_name("run_terminal_command"),
+                ToolConfig::from(&ReadFileTool),
+            ],
+            behavior_preset: None,
+        };
+        let toolset = Arc::new(
+            ToolRegistryBuilder::new()
+                .finalize(config, test_session_context(&tmp))
+                .expect("alias test toolset should finalize"),
+        );
+        assert_eq!(
+            toolset.canonical_client_name("run_command").as_deref(),
+            Some("run_terminal_command")
+        );
+        assert_eq!(
+            toolset.canonical_client_name("run_terminal_cmd").as_deref(),
+            Some("run_terminal_command")
+        );
+        assert_eq!(
+            toolset.canonical_client_name("run_terminal_command").as_deref(),
+            Some("run_terminal_command")
+        );
+        assert!(
+            !toolset
+                .tool_definitions()
+                .iter()
+                .any(|definition| definition.function.name == "run_command"),
+            "aliases must stay out of advertised tool schemas"
+        );
+        let parsed = toolset
+            .try_parse(
+                "run_command",
+                &serde_json::json!({"command": "echo hi", "description": "alias parse"}),
+            )
+            .await
+            .expect("alias should parse through the canonical tool");
+        assert!(
+            matches!(&parsed, ToolInput::Bash(_)),
+            "expected Bash input, got {parsed:?}"
+        );
+        toolset
+            .prepare_dispatch(
+                "run_command",
+                serde_json::json!({"command": "echo alias-ok", "description": "alias call"}),
+                context_for_call("alias-call", None, None),
+            )
+            .expect("alias should prepare dispatch through the canonical tool");
+
+        let exact_config = ToolServerConfig {
+            tools: vec![
+                ToolConfig::from(&BashTool).with_name("run_terminal_command"),
+                ToolConfig::from(&TodoWriteTool).with_name("run_command"),
+            ],
+            behavior_preset: None,
+        };
+        let exact = ToolRegistryBuilder::new()
+            .finalize(exact_config, test_session_context(&tmp))
+            .expect("exact-name collision toolset should finalize");
+        assert_eq!(
+            exact.canonical_client_name("run_command").as_deref(),
+            Some("run_command"),
+            "an exact registered name must win over the alias"
+        );
+
+        let missing_canonical = ToolRegistryBuilder::new()
+            .finalize(
+                ToolServerConfig {
+                    tools: vec![ToolConfig::from(&ReadFileTool)],
+                    behavior_preset: None,
+                },
+                test_session_context(&tmp),
+            )
+            .expect("read-only toolset should finalize");
+        assert_eq!(missing_canonical.canonical_client_name("run_command"), None);
+        let err = missing_canonical
+            .try_parse("run_command", &serde_json::json!({"command": "echo hi"}))
+            .await
+            .expect_err("alias must not resolve without its canonical tool");
+        assert!(err.to_string().contains("Tool not found: run_command"), "{err}");
+    }
+    #[tokio::test]
+    async fn unknown_tool_error_suggests_case_and_near_names() {
+        use crate::implementations::grok_build::{BashTool, ReadFileTool};
+        let tmp = TempDir::new().unwrap();
+        let toolset = ToolRegistryBuilder::new()
+            .finalize(
+                ToolServerConfig {
+                    tools: vec![
+                        ToolConfig::from(&BashTool).with_name("run_terminal_command"),
+                        ToolConfig::from(&ReadFileTool),
+                    ],
+                    behavior_preset: None,
+                },
+                test_session_context(&tmp),
+            )
+            .expect("suggestion test toolset should finalize");
+        let case_error = toolset
+            .try_parse("Read_File", &serde_json::json!({"target_file": "x"}))
+            .await
+            .expect_err("case mismatch should miss");
+        let case_message = case_error.to_string();
+        assert!(
+            case_message.contains("Tool names are case-sensitive: call `read_file` instead."),
+            "got: {case_message}"
+        );
+        let fuzzy_error = toolset
+            .try_parse("read_fil", &serde_json::json!({"target_file": "x"}))
+            .await
+            .expect_err("typo should miss");
+        let fuzzy_message = fuzzy_error.to_string();
+        assert!(
+            fuzzy_message.contains("Did you mean `read_file`?"),
+            "got: {fuzzy_message}"
+        );
     }
     #[tokio::test]
     async fn call_sets_effective_tool_name_for_use_tool_dispatch() {
