@@ -130,7 +130,12 @@ fn schema_default_offset() -> Option<i64> {
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ReadFileInput {
-    #[serde(rename = "target_file")]
+    #[serde(
+        rename = "target_file",
+        alias = "file_path",
+        alias = "filePath",
+        alias = "path"
+    )]
     #[schemars(
         description = "The path of the file to read. You can use either a relative path in the workspace or an absolute path. If an absolute path is provided, it will be preserved as is."
     )]
@@ -3140,6 +3145,21 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
         let str_neg: ReadFileInput =
             serde_json::from_str(r#"{"target_file":"x","offset":"-3"}"#).unwrap();
         assert_eq!(str_neg.offset, Some(-3));
+    }
+    #[test]
+    fn read_file_input_accepts_path_aliases() {
+        for key in ["target_file", "file_path", "filePath", "path"] {
+            let input: ReadFileInput = serde_json::from_value(serde_json::json!({key: "x"}))
+                .unwrap_or_else(|error| panic!("alias {key} must parse: {error}"));
+            assert_eq!(input.path, "x");
+        }
+        let input: ReadFileInput = serde_json::from_str(r#"{"path":"x"}"#).unwrap();
+        let serialized = serde_json::to_value(&input).unwrap();
+        assert_eq!(
+            serialized.get("target_file").and_then(serde_json::Value::as_str),
+            Some("x")
+        );
+        assert!(serialized.get("path").is_none());
     }
     #[test]
     fn stored_read_offset_drops_negatives() {
