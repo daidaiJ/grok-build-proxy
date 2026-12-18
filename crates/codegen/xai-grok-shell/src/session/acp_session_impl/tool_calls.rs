@@ -366,6 +366,28 @@ impl SessionActor {
         )
         .and_then(|v| v.as_object().cloned())
     }
+    fn canonicalize_tool_call_name(
+        &self,
+        call: &mut crate::sampling::types::ToolCallResponse,
+    ) {
+        let Some(canonical) = self
+            .tool_bridge_handle()
+            .toolset()
+            .canonical_client_name(&call.function.name)
+        else {
+            return;
+        };
+        if canonical == call.function.name {
+            return;
+        }
+        tracing::info!(
+            requested_tool_name = %call.function.name,
+            canonical_tool_name = %canonical,
+            tool_call_id = %call.id,
+            "resolved tool name alias"
+        );
+        call.function.name = canonical;
+    }
     #[tracing::instrument(
         name = "tools.execute",
         skip_all,
@@ -377,11 +399,14 @@ impl SessionActor {
     )]
     pub(super) async fn execute_tool_calls(
         &self,
-        tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
+        mut tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
         requested_model: Option<String>,
     ) -> Result<ToolLoop, acp::Error> {
         if let Some(model) = requested_model.as_deref() {
             tracing::Span::current().record("model_id", model);
+        }
+        for call in &mut tool_calls {
+            self.canonicalize_tool_call_name(call);
         }
         let mut final_result: Option<ToolLoop> = None;
         let mut deferred_followups: Vec<ConversationItem> = Vec::new();
@@ -1549,10 +1574,11 @@ impl SessionActor {
     }
     pub(crate) async fn prepare_tool_call(
         &self,
-        call: crate::sampling::types::ToolCallResponse,
+        mut call: crate::sampling::types::ToolCallResponse,
         deferred_followups: &mut Vec<ConversationItem>,
         requested_model: Option<&str>,
     ) -> Result<Result<PreparedToolCall, ToolLoop>, acp::Error> {
+        self.canonicalize_tool_call_name(&mut call);
         let tool_call_id = acp::ToolCallId::new(Arc::from(call.id.clone()));
         let model_id = crate::session::telemetry::requested_model_snapshot(requested_model);
         let model_id_str = model_id.as_deref().unwrap_or("");
@@ -1624,6 +1650,7 @@ impl SessionActor {
         );
         let parse_result = serde_json::from_str::<serde_json::Value>(args_str);
         let mut concatenated_json_count: usize = 0;
+        let mut invalid_json_error: Option<String> = None;
         let mut raw_input = match &parse_result {
             Ok(value) => value.clone(),
             Err(e) => {
@@ -1670,13 +1697,36 @@ impl SessionActor {
                     }
                 } else {
                     tracing::warn!(
-                        "Failed to parse arguments as JSON ({}), wrapping in 'raw' field",
+                        tool_name = %call.function.name,
+                        call_id = %call.id,
+                        "Failed to parse arguments as JSON ({})",
                         e
                     );
+                    invalid_json_error = Some(e.to_string());
                     json!({ "raw": call.function.arguments.clone() })
                 }
             }
         };
+        if let Some(detail) = invalid_json_error
+            && self
+                .tool_bridge_handle()
+                .tool_kind(&call.function.name)
+                .is_some()
+        {
+            let err = xai_tool_runtime::ToolError::invalid_arguments(format!(
+                "arguments are not valid JSON: {detail}. The tool was not executed; fix the JSON syntax and retry"
+            ));
+            self.handle_tool_parse_error(
+                &tool_call_id,
+                &call.id,
+                &call.function.name,
+                err,
+                &call.function.arguments,
+                model_id_str,
+            )
+            .await?;
+            return Ok(Err(ToolLoop::ToolParsingError));
+        }
         let bridge = self.tool_bridge_handle();
         let parsed = match wrapper_parse {
             Some(Err(_)) if concatenated_json_count >= 2 => {

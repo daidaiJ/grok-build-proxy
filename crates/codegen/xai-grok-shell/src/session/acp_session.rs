@@ -1965,6 +1965,128 @@ mod tool_meta_stamp_tests {
             })
             .await;
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn prepare_tool_call_canonicalizes_terminal_alias() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let mut fixture = make_replay_send_update_fixture().await;
+                let agent = test_agent_with_tools(vec![
+                    ToolConfig::from(
+                        &xai_grok_tools::implementations::grok_build::BashTool,
+                    )
+                    .with_name("run_terminal_command"),
+                ])
+                .await;
+                *fixture.actor.agent.borrow_mut() = agent;
+                let call = crate::sampling::types::ToolCallResponse {
+                    id: "call-alias-1".to_string(),
+                    kind: "function".to_string(),
+                    function: crate::sampling::types::ToolCallFunction::new(
+                        "run_command",
+                        r#"{"command":"echo alias","description":"alias canonicalization test"}"#,
+                    ),
+                };
+                let prepared = fixture
+                    .actor
+                    .prepare_tool_call(call, &mut Vec::new(), None)
+                    .await
+                    .expect("prepare_tool_call should not error")
+                    .expect("alias call should prepare");
+                assert_eq!(prepared.tool_name, "run_terminal_command");
+                let mut early_meta = None;
+                while let Ok(event) = fixture.event_rx.try_recv() {
+                    let SessionEvent::Notification(SessionNotification::Acp(notification)) =
+                        event
+                    else {
+                        continue;
+                    };
+                    if let acp::SessionUpdate::ToolCall(tool_call) = &notification.update {
+                        early_meta = Some(tool_call.meta.clone());
+                        break;
+                    }
+                }
+                let t = tool_meta(early_meta.as_ref()).expect("early ToolCall carries x.ai/tool");
+                assert_eq!(
+                    t.pointer("/name").unwrap_or(&serde_json::Value::Null),
+                    "run_terminal_command"
+                );
+            })
+            .await;
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn prepare_tool_call_accepts_path_alias_and_reports_syntax_errors() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let mut fixture = make_replay_send_update_fixture().await;
+                let agent = test_agent_with_tools(vec![ToolConfig::from_id(
+                    "GrokBuild:read_file".to_string(),
+                )])
+                .await;
+                *fixture.actor.agent.borrow_mut() = agent;
+                let alias_call = crate::sampling::types::ToolCallResponse {
+                    id: "call-path-alias".to_string(),
+                    kind: "function".to_string(),
+                    function: crate::sampling::types::ToolCallFunction::new(
+                        "read_file",
+                        r#"{"path":"/tmp/stamp.txt"}"#,
+                    ),
+                };
+                let prepared = fixture
+                    .actor
+                    .prepare_tool_call(alias_call, &mut Vec::new(), None)
+                    .await
+                    .expect("prepare_tool_call should not error")
+                    .expect("read_file path alias should prepare");
+                assert_eq!(prepared.tool_name, "read_file");
+
+                let bad_call = crate::sampling::types::ToolCallResponse {
+                    id: "call-bad-json".to_string(),
+                    kind: "function".to_string(),
+                    function: crate::sampling::types::ToolCallFunction::new(
+                        "read_file",
+                        r#"{"target_file":"/tmp/stamp.txt""#,
+                    ),
+                };
+                let outcome = fixture
+                    .actor
+                    .prepare_tool_call(bad_call, &mut Vec::new(), None)
+                    .await
+                    .expect("prepare_tool_call should not error");
+                assert!(matches!(outcome, Err(ToolLoop::ToolParsingError)));
+                let text =
+                    super::support::tool_result_text(&fixture.actor, "call-bad-json").await;
+                assert!(text.contains("arguments are not valid JSON"), "{text}");
+                assert!(text.contains("The tool was not executed"), "{text}");
+                assert!(
+                    !text.contains("missing field"),
+                    "syntax errors must not be reported as missing fields: {text}"
+                );
+
+                let unknown_call = crate::sampling::types::ToolCallResponse {
+                    id: "call-unknown".to_string(),
+                    kind: "function".to_string(),
+                    function: crate::sampling::types::ToolCallFunction::new(
+                        "Read_File",
+                        r#"{"target_file":"/tmp/stamp.txt"}"#,
+                    ),
+                };
+                let outcome = fixture
+                    .actor
+                    .prepare_tool_call(unknown_call, &mut Vec::new(), None)
+                    .await
+                    .expect("prepare_tool_call should not error");
+                assert!(matches!(outcome, Err(ToolLoop::ToolParsingError)));
+                let text = super::support::tool_result_text(&fixture.actor, "call-unknown").await;
+                assert!(text.contains("Tool not found: Read_File"), "{text}");
+                assert!(
+                    text.contains("Tool names are case-sensitive: call `read_file` instead."),
+                    "{text}"
+                );
+            })
+            .await;
+    }
 }
 /// Drop guard that records aggregate turn metrics on the current tracing span
 struct TurnMetrics {
