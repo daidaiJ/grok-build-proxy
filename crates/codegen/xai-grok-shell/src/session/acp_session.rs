@@ -1835,6 +1835,33 @@ mod tool_meta_stamp_tests {
     fn tool_meta(meta: Option<&acp::Meta>) -> Option<&serde_json::Value> {
         meta.and_then(|m| m.get(TOOL_META_KEY))
     }
+    /// Drain queued ACP events until the update for `tool_call_id` arrives and return its text content.
+    fn tool_call_update_text(
+        event_rx: &mut mpsc::UnboundedReceiver<SessionEvent>,
+        tool_call_id: &str,
+    ) -> String {
+        while let Ok(event) = event_rx.try_recv() {
+            let SessionEvent::Notification(SessionNotification::Acp(notification)) = event else {
+                continue;
+            };
+            if let acp::SessionUpdate::ToolCallUpdate(update) = &notification.update
+                && update.tool_call_id.0.as_ref() == tool_call_id
+                && let Some(content) = &update.fields.content
+            {
+                return content
+                    .iter()
+                    .filter_map(|block| match block {
+                        acp::ToolCallContent::Content(content) => match &content.content {
+                            acp::ContentBlock::Text(text) => Some(text.text.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect();
+            }
+        }
+        panic!("no ToolCallUpdate content for {tool_call_id}");
+    }
     #[tokio::test(flavor = "current_thread")]
     async fn prepare_tool_call_stamps_early_tool_call_and_refinement() {
         let local = tokio::task::LocalSet::new();
@@ -2003,7 +2030,7 @@ mod tool_meta_stamp_tests {
                         continue;
                     };
                     if let acp::SessionUpdate::ToolCall(tool_call) = &notification.update {
-                        early_meta = Some(tool_call.meta.clone());
+                        early_meta = tool_call.meta.clone();
                         break;
                     }
                 }
@@ -2056,8 +2083,7 @@ mod tool_meta_stamp_tests {
                     .await
                     .expect("prepare_tool_call should not error");
                 assert!(matches!(outcome, Err(ToolLoop::ToolParsingError)));
-                let text =
-                    super::support::tool_result_text(&fixture.actor, "call-bad-json").await;
+                let text = tool_call_update_text(&mut fixture.event_rx, "call-bad-json");
                 assert!(text.contains("arguments are not valid JSON"), "{text}");
                 assert!(text.contains("The tool was not executed"), "{text}");
                 assert!(
@@ -2079,7 +2105,7 @@ mod tool_meta_stamp_tests {
                     .await
                     .expect("prepare_tool_call should not error");
                 assert!(matches!(outcome, Err(ToolLoop::ToolParsingError)));
-                let text = super::support::tool_result_text(&fixture.actor, "call-unknown").await;
+                let text = tool_call_update_text(&mut fixture.event_rx, "call-unknown");
                 assert!(text.contains("Tool not found: Read_File"), "{text}");
                 assert!(
                     text.contains("Tool names are case-sensitive: call `read_file` instead."),
