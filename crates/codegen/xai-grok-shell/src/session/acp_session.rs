@@ -1975,6 +1975,7 @@ mod tool_meta_stamp_tests {
                     ToolConfig::from(
                         &xai_grok_tools::implementations::grok_build::BashTool,
                     )
+                    .with_param("enabled_background", false)
                     .with_name("run_terminal_command"),
                 ])
                 .await;

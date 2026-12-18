@@ -3786,7 +3786,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let config = ToolServerConfig {
             tools: vec![
-                ToolConfig::from(&BashTool).with_name("run_terminal_command"),
+                ToolConfig::from(&BashTool)
+                    .with_param("enabled_background", false)
+                    .with_name("run_terminal_command"),
                 ToolConfig::from(&ReadFileTool),
             ],
             behavior_preset: None,
@@ -3836,7 +3838,9 @@ mod tests {
 
         let exact_config = ToolServerConfig {
             tools: vec![
-                ToolConfig::from(&BashTool).with_name("run_terminal_command"),
+                ToolConfig::from(&BashTool)
+                    .with_param("enabled_background", false)
+                    .with_name("run_terminal_command"),
                 ToolConfig::from(&TodoWriteTool).with_name("run_command"),
             ],
             behavior_preset: None,
@@ -3874,7 +3878,9 @@ mod tests {
             .finalize(
                 ToolServerConfig {
                     tools: vec![
-                        ToolConfig::from(&BashTool).with_name("run_terminal_command"),
+                        ToolConfig::from(&BashTool)
+                            .with_param("enabled_background", false)
+                            .with_name("run_terminal_command"),
                         ToolConfig::from(&ReadFileTool),
                     ],
                     behavior_preset: None,
