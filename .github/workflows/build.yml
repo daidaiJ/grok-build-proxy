@@ -70,6 +70,13 @@ jobs:
         run: cargo test --locked -p xai-grok-tools --lib scheduler
       - name: Test codemode tool input
         run: cargo test --locked -p xai-grok-tools --lib codemode
+      # Tool-name aliases, unknown-tool suggestions, and read_file argument aliases.
+      - name: Test tool resolution and argument aliases
+        run: >-
+          cargo test --locked -p xai-grok-tools --lib --
+          tool_name_alias
+          unknown_tool_error_suggests
+          read_file_input_accepts_path_aliases
       # One invocation on purpose: every cargo call resolves features over its
       # own -p set, so splitting shell / pager-bin / the touched crates into
       # separate steps re-resolved features and recompiled ~90% of the tree per
