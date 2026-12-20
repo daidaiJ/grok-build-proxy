@@ -32,7 +32,8 @@ fn card_body(card: &str) -> String {
         panic!("wrapper newline not a char boundary");
     };
     let formatted = after_open
-        .strip_suffix("\n</workspace_result>")
+        .split_once("\n</workspace_result>")
+        .map(|(body, _)| body)
         .expect("wrapper close");
     // Drop the summary (first line).
     let body_and_footer = formatted.split_once('\n').map_or("", |(_, rest)| rest);

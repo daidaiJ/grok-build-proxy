@@ -251,6 +251,8 @@ impl crate::types::tool_metadata::ToolMetadata for GrepTool {
 
 - Full regex syntax, so escape literal special characters: `functionCall\(`, or `interface\{\}` to find interface{} in Go.
 - Pass ${{ params.search.pattern }} as a raw regex string — no surrounding quotes.
+- Prefer a concrete substring or identifier; patterns that match every line (e.g. `.*`, `.`) are rejected. For multiple aliases or renamed symbols, use regex alternation `a|b`.
+- Lines already shown here do not need another read_file unless you need more context.
 - Respects .gitignore unless you pass a broad glob like '--glob *'.
 - Only filter by '${{ params.search.type }}' or '${{ params.search.glob }}' when you are sure of the file type; import paths may not match source file types (.js vs .ts).
 - Output is ripgrep-style: ':' marks match lines, '-' marks context lines, grouped by file. Large results are capped and report "at least" counts."#
@@ -603,12 +605,39 @@ enum GrepStep {
     Early(GrepSearchOutput),
 }
 
+/// Reject patterns that match every line (empty/whitespace or catch-all
+/// wildcards) before metadata checks, offers, or spawning `rg`. Kept
+/// conservative: patterns with any concrete literal, and `^$`, still run.
+fn reject_match_all_pattern(pattern: &str) -> Option<String> {
+    let trimmed = pattern.trim();
+    let is_match_all = trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "." | ".*" | ".+" | ".*?" | ".+?" | "^.*$" | "^.+$" | "*" | "?"
+        );
+    if !is_match_all {
+        return None;
+    }
+    Some(format!(
+        "Pattern '{trimmed}' matches every line. Pass a concrete substring or identifier (e.g. 'ReadFile'), or use read_file/list_dir to inspect a file."
+    ))
+}
+
 /// Resolve resources, then take the file system's offer or spawn ripgrep; `Early`
 /// for pre-read short-circuits. Shared by `run` and `execute`.
 async fn prepare_grep(
     ctx: &xai_tool_runtime::ToolCallContext,
     input: &GrepSearchInput,
 ) -> Result<GrepStep, xai_tool_runtime::ToolError> {
+    if let Some(message) = reject_match_all_pattern(&input.pattern) {
+        return Ok(GrepStep::Early(GrepSearchOutput {
+            stdout: message.into_bytes(),
+            stderr: Vec::new(),
+            exit_code: 2,
+            match_count: 0,
+            file_matches: Vec::new(),
+        }));
+    }
     use crate::types::tool_metadata::{resolve_cwd, shared_resources};
     let resources = shared_resources(ctx)?;
     let cwd = resolve_cwd(ctx, &resources).await?;
@@ -918,6 +947,116 @@ mod tests {
             !rendered.contains("'type'") && !rendered.contains("'glob'"),
             "canonical search param names must not remain after rename:\n{rendered}"
         );
+    }
+
+    #[test]
+    fn description_template_guides_pattern_choice_and_follow_up() {
+        use crate::types::tool_metadata::ToolMetadata;
+
+        let description = ToolMetadata::description_template(&GrepTool);
+        assert!(
+            description.contains("concrete substring or identifier"),
+            "{description}"
+        );
+        assert!(description.contains("`.*`"), "{description}");
+        assert!(description.contains("alternation `a|b`"), "{description}");
+        assert!(
+            description.contains("do not need another read_file"),
+            "{description}"
+        );
+    }
+
+    #[test]
+    fn reject_match_all_pattern_guards_only_catch_alls() {
+        for pattern in [
+            "", "   ", ".", ".*", ".+", ".*?", ".+?", "^.*$", "^.+$", "*", "?",
+        ] {
+            assert!(
+                reject_match_all_pattern(pattern).is_some(),
+                "pattern {pattern:?} must be rejected"
+            );
+        }
+        for pattern in [
+            "foo",
+            "foo.*bar",
+            "^$",
+            "a.*",
+            ".*foo",
+            "functionCall\\(",
+            "\\s*",
+        ] {
+            assert!(
+                reject_match_all_pattern(pattern).is_none(),
+                "pattern {pattern:?} must be allowed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wildcard_pattern_returns_guidance_before_path_checks() {
+        let tmp = TempDir::new().unwrap();
+        let mut resources = Resources::new();
+        resources.insert(Cwd(tmp.path().to_path_buf()));
+
+        let mut input = make_grep_input(".*");
+        input.path = Some("does/not/exist".to_string());
+
+        let output =
+            xai_tool_runtime::Tool::run(&GrepTool, test_ctx(resources.into_shared()), input)
+                .await
+                .unwrap();
+
+        assert_eq!(output.exit_code, 2);
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.match_count, 0);
+        assert!(output.file_matches.is_empty());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("Pattern '.*' matches every line."),
+            "stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("concrete substring or identifier"),
+            "stdout: {stdout}"
+        );
+        assert!(
+            !stdout.contains("does not exist"),
+            "path check must not run for rejected pattern: {stdout}"
+        );
+    }
+
+    #[tokio::test]
+    async fn wildcard_pattern_streams_only_terminal_guidance() {
+        use futures::StreamExt;
+
+        let tmp = TempDir::new().unwrap();
+        let mut resources = Resources::new();
+        resources.insert(Cwd(tmp.path().to_path_buf()));
+
+        let mut stream = xai_tool_runtime::Tool::execute(
+            &GrepTool,
+            test_ctx(resources.into_shared()),
+            make_grep_input(".*"),
+        )
+        .await;
+
+        let mut progress = 0usize;
+        let mut terminal = None;
+        while let Some(item) = stream.next().await {
+            match item {
+                xai_tool_runtime::ToolStreamItem::Progress(_) => progress += 1,
+                xai_tool_runtime::ToolStreamItem::Terminal(result) => {
+                    terminal = Some(result.unwrap());
+                }
+            }
+        }
+
+        assert_eq!(progress, 0, "rejected pattern must not stream match chunks");
+        let output = terminal.expect("stream ended without a Terminal");
+        assert_eq!(output.exit_code, 2);
+        assert!(output.stderr.is_empty());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("matches every line"), "stdout: {stdout}");
     }
 
     #[tokio::test]
@@ -1482,22 +1621,30 @@ mod tests {
             .expect("grep terminal ok");
         let card = String::from_utf8_lossy(&output.stdout);
 
-        // Terminal card = wrapper + summary + body (the full formatted output).
+        // Terminal card = wrapper + summary + body + closing tag, optionally
+        // followed by the terminal-only read-next footer line.
         assert!(card.starts_with("<workspace_result "), "card: {card}");
         assert!(card.contains("Found 3 matching lines"), "card: {card}");
+        assert!(card.contains("\n</workspace_result>"), "card: {card}");
         assert!(
-            card.trim_end().ends_with("</workspace_result>"),
-            "card: {card}"
+            card.trim_end()
+                .lines()
+                .last()
+                .is_some_and(|line| line.starts_with("→ Read ")),
+            "content results should end with the read-next footer: {card}"
         );
 
         // The streamed deltas are exactly the card body — the match lines between
-        // the summary (line 1) and the closing wrapper (last line) — with neither
-        // the wrapper nor the "Found N …" summary.
+        // the summary (line 1) and the closing wrapper — with neither the wrapper,
+        // the "Found N …" summary, nor the read-next footer.
         let card_lines: Vec<&str> = card.lines().collect();
-        let Some(end) = card_lines.len().checked_sub(1) else {
-            panic!("card too short: {card_lines:?}");
+        let Some(close_idx) = card_lines
+            .iter()
+            .position(|line| *line == "</workspace_result>")
+        else {
+            panic!("card missing closing wrapper: {card_lines:?}");
         };
-        let Some(body_lines) = card_lines.get(2..end) else {
+        let Some(body_lines) = card_lines.get(2..close_idx) else {
             panic!("card missing body: {card_lines:?}");
         };
         let body_from_card = body_lines.join("\n");
@@ -1606,10 +1753,13 @@ mod tests {
             .expect("grep terminal ok");
         let card = String::from_utf8_lossy(&output.stdout);
         let card_lines: Vec<&str> = card.lines().collect();
-        let Some(end) = card_lines.len().checked_sub(1) else {
-            panic!("card too short: {card_lines:?}");
+        let Some(close_idx) = card_lines
+            .iter()
+            .position(|line| *line == "</workspace_result>")
+        else {
+            panic!("card missing closing wrapper: {card_lines:?}");
         };
-        let Some(body_lines) = card_lines.get(2..end) else {
+        let Some(body_lines) = card_lines.get(2..close_idx) else {
             panic!("card missing body: {card_lines:?}");
         };
         let body_from_card = body_lines.join("\n");

@@ -44,6 +44,16 @@ fn similar_names(hint: &xai_grok_tools::util::path_suggestions::PathNotFoundHint
         .collect()
 }
 
+/// Extract repo-wide candidates as forward-slash relative strings.
+fn repo_similar_paths(
+    hint: &xai_grok_tools::util::path_suggestions::PathNotFoundHint,
+) -> Vec<String> {
+    hint.repo_similar
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect()
+}
+
 // Pattern 1: Hallucinated deep paths — model guesses plausible paths where the parent directory
 // exists but the leaf file doesn't.
 
@@ -163,6 +173,11 @@ async fn pattern2_absolute_path_completely_different_tree() {
 
     assert!(hint.suggestion.is_none());
     assert!(hint.similar.is_empty());
+    assert!(
+        hint.repo_similar.is_empty(),
+        "absolute paths outside cwd must not trigger repo-wide guesses: {:?}",
+        hint.repo_similar
+    );
     assert!(hint.cwd_note.contains(&cwd.display().to_string()));
 }
 
@@ -392,4 +407,148 @@ async fn format_dropped_folder_shows_display_path() {
         msg.contains("Note: your current working directory"),
         "msg: {msg}"
     );
+}
+
+// Pattern 6: Repo-wide fallback when the parent directory has no candidates.
+
+#[tokio::test]
+async fn repo_wide_typo_in_directory_component() {
+    let (_tmp, root) = setup_fs(
+        &["crates/app/src/right", "crates/other/src"],
+        &["crates/app/src/right/mod.rs", "crates/other/src/mod.rs"],
+    );
+    let cwd = root.clone();
+    let missing = root.join("crates/app/src/wrong/mod.rs");
+
+    let hint = path_not_found_hint(&missing, &cwd, &cwd).await;
+
+    assert!(hint.suggestion.is_none());
+    assert!(hint.similar.is_empty());
+    let paths = repo_similar_paths(&hint);
+    assert!(
+        paths
+            .iter()
+            .any(|path| path == "crates/app/src/right/mod.rs"),
+        "expected repo-wide suggestion for right/mod.rs, got: {paths:?}"
+    );
+    assert!(
+        paths.len() <= 3,
+        "repo-wide candidates must be capped at 3, got: {paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn repo_wide_wrong_subdirectory_exact_basename() {
+    let (_tmp, root) = setup_fs(
+        &["src/util", "src/other"],
+        &["src/util/helper.rs", "src/other/other.rs"],
+    );
+    let cwd = root.clone();
+    let missing = root.join("src/helper.rs");
+
+    let hint = path_not_found_hint(&missing, &cwd, &cwd).await;
+
+    assert!(hint.similar.is_empty());
+    let paths = repo_similar_paths(&hint);
+    assert_eq!(paths, vec!["src/util/helper.rs".to_string()]);
+}
+
+#[tokio::test]
+async fn repo_wide_respects_gitignore() {
+    let (_tmp, root) = setup_fs(
+        &["ignored", "src/deep"],
+        &["ignored/helper.rs", "src/deep/helper.rs"],
+    );
+    std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+    let cwd = root.clone();
+    let missing = root.join("src/helper.rs");
+
+    let hint = path_not_found_hint(&missing, &cwd, &cwd).await;
+
+    let paths = repo_similar_paths(&hint);
+    assert_eq!(paths, vec!["src/deep/helper.rs".to_string()]);
+}
+
+#[tokio::test]
+async fn repo_wide_uses_relative_display_paths_without_worktree_leak() {
+    let (_tmp, root) = setup_fs(
+        &["worktree/project/src/util"],
+        &["worktree/project/src/util/helper.rs"],
+    );
+    let resolved_cwd = root.join("worktree/project");
+    let display_cwd = PathBuf::from("/home/user/project");
+    let missing = resolved_cwd.join("src/helper.rs");
+
+    let hint = path_not_found_hint(&missing, &resolved_cwd, &display_cwd).await;
+
+    let paths = repo_similar_paths(&hint);
+    assert_eq!(paths, vec!["src/util/helper.rs".to_string()]);
+    let msg = hint.to_string();
+    assert!(msg.contains("Similar paths in repository:"), "msg: {msg}");
+    assert!(
+        !msg.contains("worktree"),
+        "msg must not leak worktree: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn repo_wide_ignores_short_reverse_substring_noise() {
+    let (_tmp, root) = setup_fs(&[], &["he", "rs"]);
+    let cwd = root.clone();
+    let missing = root.join("helpers_test");
+
+    let hint = path_not_found_hint(&missing, &cwd, &cwd).await;
+
+    assert!(hint.similar.is_empty());
+    assert!(
+        hint.repo_similar.is_empty(),
+        "short entries must not match long queries: {:?}",
+        hint.repo_similar
+    );
+}
+
+#[tokio::test]
+async fn repo_wide_hints_disabled_returns_bare_error() {
+    let (_tmp, root) = setup_fs(&["src/util"], &["src/util/helper.rs"]);
+    let cwd = root.clone();
+    let missing = root.join("src/helper.rs");
+
+    let msg = format_not_found_error(&missing, &missing, &cwd, &cwd, false).await;
+
+    assert_eq!(msg, format!("Error: {} does not exist.", missing.display()));
+    assert!(!msg.contains("Similar"), "msg: {msg}");
+}
+
+#[tokio::test]
+async fn repo_wide_caps_at_three_candidates() {
+    let (_tmp, root) = setup_fs(
+        &["a/b", "a/c", "a/d", "a/e", "a/f"],
+        &[
+            "a/b/mod.rs",
+            "a/c/mod.rs",
+            "a/d/mod.rs",
+            "a/e/mod.rs",
+            "a/f/mod.rs",
+        ],
+    );
+    let cwd = root.clone();
+    let missing = root.join("a/z/mod.rs");
+
+    let hint = path_not_found_hint(&missing, &cwd, &cwd).await;
+
+    assert_eq!(hint.repo_similar.len(), 3);
+}
+
+#[tokio::test]
+async fn repo_wide_missing_cwd_degrades_silently() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path().join("missing-cwd");
+    let missing = cwd.join("src/helper.rs");
+
+    let hint = path_not_found_hint(&missing, &cwd, &cwd).await;
+
+    assert!(hint.suggestion.is_none());
+    assert!(hint.similar.is_empty());
+    assert!(hint.repo_similar.is_empty());
+    assert!(!hint.cwd_note.is_empty());
 }

@@ -77,6 +77,24 @@ jobs:
           tool_name_alias
           unknown_tool_error_suggests
           read_file_input_accepts_path_aliases
+      # pi-fff P1: repo-wide path hints, grep wildcard guard, read-next footer, descriptions.
+      - name: Test pi-fff P1 behavior
+        run: >-
+          cargo test --locked -p xai-grok-tools --lib --
+          path_suggestions
+          reject_match_all_pattern
+          wildcard_pattern
+          description_template_guides_pattern_choice
+          description_template_tracks_renamed_search_params
+          description_mentions_path_suggestion_hints
+          definition_line_heuristic
+          read_next_footer
+          rejected_wildcard_pattern_never_offers_search
+          grep_streaming_body_matches_card_body
+          body_streamer_matches_card_body
+          inject_anchors_preserves_read_next_footer
+      - name: Test path suggestions production
+        run: cargo test --locked -p xai-grok-tools --test path_suggestions_production
       # One invocation on purpose: every cargo call resolves features over its
       # own -p set, so splitting shell / pager-bin / the touched crates into
       # separate steps re-resolved features and recompiled ~90% of the tree per
@@ -136,3 +154,5 @@ jobs:
         run: >-
           cargo test --locked -p xai-chat-state -p xai-grok-status-line
           -p xai-grok-extra-ca -p xai-grok-codemode
+      - name: Test path suggestions production
+        run: cargo test --locked -p xai-grok-tools --test path_suggestions_production

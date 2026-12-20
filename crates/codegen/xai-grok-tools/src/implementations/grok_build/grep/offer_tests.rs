@@ -230,6 +230,18 @@ async fn served_content_is_the_card_rg_gives() {
 }
 
 #[tokio::test]
+async fn rejected_wildcard_pattern_never_offers_search() {
+    let tree = tree();
+    let (fs, mut received) = offering_fs(Answer::Pending);
+
+    let card = run_both(&resources(tree.path(), Some(&fs)), make_grep_input(".*")).await;
+
+    assert!(card.stdout.contains("matches every line"), "{card:?}");
+    assert_eq!(card.exit_code, 2);
+    assert_eq!(0, offers(&mut received));
+}
+
+#[tokio::test]
 async fn served_no_match_is_the_no_match_card() {
     let tree = tree();
     let (fs, mut received) = offering_fs(Answer::Hits(ContentSearchOutcome::Complete, Vec::new()));

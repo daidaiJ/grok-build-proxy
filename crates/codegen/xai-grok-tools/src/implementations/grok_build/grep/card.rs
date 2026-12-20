@@ -7,6 +7,9 @@
 //! same helpers, so it stays a prefix of the card body.
 
 use std::io;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::implementations::grok_build::grep::OutputMode;
 use crate::types::output::{GrepFileMatch, GrepLineMatch, GrepSearchOutput};
@@ -57,7 +60,7 @@ pub(crate) fn grep_partial_timeout_output(
     if stdout.is_empty() {
         return grep_timeout_output(secs);
     }
-    let mut output = finalize_grep(stdout, true, Vec::new(), 0, config);
+    let mut output = finalize_grep_inner(stdout, true, Vec::new(), 0, config, false);
     output.stdout.extend_from_slice(
         format!(
             "\nRipgrep search timed out after {secs} seconds; \
@@ -89,6 +92,24 @@ pub(crate) fn finalize_grep(
     stderr_buf: Vec<u8>,
     exit_code: i32,
     config: &GrepFormatConfig,
+) -> GrepSearchOutput {
+    finalize_grep_inner(
+        stdout_buf,
+        stdout_truncated,
+        stderr_buf,
+        exit_code,
+        config,
+        true,
+    )
+}
+
+fn finalize_grep_inner(
+    stdout_buf: Vec<u8>,
+    stdout_truncated: bool,
+    stderr_buf: Vec<u8>,
+    exit_code: i32,
+    config: &GrepFormatConfig,
+    include_read_footer: bool,
 ) -> GrepSearchOutput {
     let stdout = String::from_utf8_lossy(&stdout_buf);
     let stderr = String::from_utf8_lossy(&stderr_buf);
@@ -191,17 +212,84 @@ pub(crate) fn finalize_grep(
         (formatted, match_count_value, file_matches)
     };
 
+    let read_footer = if include_read_footer && matches!(config.output_mode, OutputMode::Content) {
+        read_next_footer(&file_matches)
+    } else {
+        None
+    };
+    let mut stdout = format!(
+        "<workspace_result workspace_path=\"{}\">\n{}\n</workspace_result>",
+        config.cwd_display, formatted_output
+    );
+    if let Some(footer) = read_footer {
+        stdout.push('\n');
+        stdout.push_str(&footer);
+    }
+
     GrepSearchOutput {
-        stdout: format!(
-            "<workspace_result workspace_path=\"{}\">\n{}\n</workspace_result>",
-            config.cwd_display, formatted_output
-        )
-        .into_bytes(),
+        stdout: stdout.into_bytes(),
         stderr: stderr_buf,
         exit_code,
         match_count,
         file_matches,
     }
+}
+
+/// One-line follow-up hint appended after `</workspace_result>` in content mode:
+/// points at the most useful match to read next. Returns `None` without matches.
+fn read_next_footer(file_matches: &[GrepFileMatch]) -> Option<String> {
+    let single_file = file_matches.len() == 1;
+    let mut first: Option<(&str, usize)> = None;
+    let mut declaration: Option<(&str, usize)> = None;
+    for file in file_matches {
+        for line_match in &file.matches {
+            if first.is_none() {
+                first = Some((&file.path, line_match.line_number));
+            }
+            if declaration.is_none() && is_likely_definition_line(&line_match.content) {
+                declaration = Some((&file.path, line_match.line_number));
+            }
+        }
+    }
+    let (path, line, reason) = if let Some((path, line)) = declaration {
+        let reason = if single_file {
+            "only match"
+        } else {
+            "definition found"
+        };
+        (path, line, reason)
+    } else {
+        let (path, line) = first?;
+        let reason = if single_file {
+            "only match"
+        } else {
+            "best match"
+        };
+        (path, line, reason)
+    };
+    Some(format!("→ Read {path}:{line} ({reason})"))
+}
+
+/// Heuristic for declaration-like match lines across common languages.
+static DEFINITION_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:(?:pub(?:\([^)]*\))?|export|default|public|private|protected|internal|static|final|abstract|async|unsafe|extern|inline|const|override|open|sealed|data|suspend)\s+)*",
+        r"(?:(?:fn|func|fun|def|function|class|interface|type|enum|trait|impl|struct|protocol|record|object|module)\b|macro_rules!)",
+    ))
+    .expect("definition-line regex must compile")
+});
+
+/// Function-valued bindings such as `const f = () => ...` or `const f = async function`.
+static FUNCTION_BINDING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:(?:pub(?:\([^)]*\))?|export|default|public|private|protected|static|final|abstract|async|override|open|sealed|data)\s+)*",
+        r"(?:const|let|var)\s+[^\s=:]+\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|<[^>]*>\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)",
+    ))
+    .expect("function-binding regex must compile")
+});
+
+fn is_likely_definition_line(content: &str) -> bool {
+    DEFINITION_LINE_RE.is_match(content) || FUNCTION_BINDING_RE.is_match(content)
 }
 
 pub(crate) fn trim_line(line: &str, max_chars_per_line: usize) -> String {

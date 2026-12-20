@@ -759,4 +759,39 @@ mod tests {
             .count();
         assert_eq!(anchored, 10);
     }
+
+    #[tokio::test]
+    async fn inject_anchors_preserves_read_next_footer() {
+        use crate::computer::local::LocalFs;
+        use std::sync::Arc;
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.rs"), "fn main() {}\n").unwrap();
+
+        let fs = Arc::new(LocalFs);
+        let rg_output = format!(
+            "<workspace_result workspace_path=\"{}\">\n\
+             Found 1 matching lines\n\
+             a.rs\n\
+             1:fn main() {{}}\n\
+             </workspace_result>\n\
+             → Read a.rs:1 (only match)",
+            tmp.path().display()
+        );
+
+        let scheme = test_scheme();
+        let result = inject_anchors(rg_output.as_bytes(), tmp.path(), &*fs, &*scheme).await;
+        let output = String::from_utf8_lossy(&result);
+
+        assert!(
+            output.ends_with("</workspace_result>\n→ Read a.rs:1 (only match)"),
+            "footer must stay after the wrapper: {output}"
+        );
+        let line_1 = output.lines().find(|l| l.starts_with('1')).unwrap();
+        assert!(
+            line_1.matches(':').count() >= 3,
+            "anchored line should have ≥3 colons: {line_1}"
+        );
+    }
 }

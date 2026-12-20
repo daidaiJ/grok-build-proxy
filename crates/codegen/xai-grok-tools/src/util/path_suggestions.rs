@@ -4,8 +4,8 @@
 //! `search_replace`, and `grep` with actionable hints.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Ceiling for the single blocking-thread filesystem probe.
 const HINT_TIMEOUT: Duration = Duration::from_millis(100);
@@ -16,6 +16,12 @@ const MIN_LEAF_LEN: usize = 2;
 /// Minimum stem length for reverse substring matching (query contains entry).
 /// Prevents short stems from over-matching.
 const MIN_REVERSE_STEM_LEN: usize = 4;
+/// Wall-clock budget for the repo-wide fallback walk. Kept under
+/// [`HINT_TIMEOUT`] so the blocking probe stops itself even if the outer
+/// timeout has already fired.
+const REPO_WALK_BUDGET: Duration = Duration::from_millis(80);
+/// Upper bound on entries visited by the repo-wide fallback walk.
+const MAX_REPO_WALK_ENTRIES: usize = 25_000;
 
 /// Enrichment hints for a path that was not found.
 #[derive(Debug, Clone)]
@@ -25,6 +31,9 @@ pub struct PathNotFoundHint {
     /// Up to [`MAX_SIMILAR`] entries from the parent directory whose names
     /// are case-insensitive substring matches of the missing leaf.
     pub similar: Vec<PathBuf>,
+    /// Up to [`MAX_SIMILAR`] workspace-relative paths found by the repo-wide
+    /// fuzzy fallback when the parent scan had no candidates.
+    pub repo_similar: Vec<PathBuf>,
     /// Always-present CWD note for model re-orientation.
     pub cwd_note: String,
 }
@@ -45,6 +54,13 @@ impl fmt::Display for PathNotFoundHint {
                 "\nSimilar entries in parent directory: {}",
                 names.join(", ")
             )?;
+        } else if !self.repo_similar.is_empty() {
+            let paths: Vec<String> = self
+                .repo_similar
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            write!(f, "\nSimilar paths in repository: {}", paths.join(", "))?;
         }
 
         write!(f, "\n{}", self.cwd_note)
@@ -71,9 +87,9 @@ pub async fn path_not_found_hint(path: &Path, cwd: &Path, display_cwd: &Path) ->
     )
     .await;
 
-    let (suggestion, similar) = match result {
+    let (suggestion, similar, repo_similar) = match result {
         Ok(Ok(val)) => val,
-        _ => (None, Vec::new()),
+        _ => (None, Vec::new(), Vec::new()),
     };
 
     // Remap resolved worktree path to display space so the model never
@@ -95,6 +111,7 @@ pub async fn path_not_found_hint(path: &Path, cwd: &Path, display_cwd: &Path) ->
     PathNotFoundHint {
         suggestion,
         similar,
+        repo_similar,
         cwd_note,
     }
 }
@@ -117,14 +134,21 @@ pub async fn format_not_found_error(
     format!("{base}{hint}")
 }
 
-/// Returns `(suggestion, similar)` where `suggestion` is a corrected path from
-/// "dropped repo folder" detection (raw, not yet remapped to display space) and
-/// `similar` is a list of substring-matched sibling entries.
-fn collect_hints(path: &Path, cwd: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+/// Returns `(suggestion, similar, repo_similar)` where `suggestion` is a
+/// corrected path from "dropped repo folder" detection (raw, not yet remapped
+/// to display space), `similar` is a list of substring-matched sibling entries,
+/// and `repo_similar` is a repo-wide fuzzy fallback used only when the parent
+/// directory had no candidates.
+fn collect_hints(path: &Path, cwd: &Path) -> (Option<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
     if let Some(corrected) = try_suggest_under_cwd(path, cwd) {
-        return (Some(corrected), Vec::new());
+        return (Some(corrected), Vec::new(), Vec::new());
     }
-    (None, find_similar_entries(path))
+    let similar = find_similar_entries(path);
+    if !similar.is_empty() {
+        return (None, similar, Vec::new());
+    }
+    let repo_similar = find_repo_similar_entries(path, cwd);
+    (None, similar, repo_similar)
 }
 
 /// Detect the "dropped repo folder" pattern. If the model asks for `/parent/foo` but cwd is
@@ -199,6 +223,188 @@ fn find_similar_entries(path: &Path) -> Vec<PathBuf> {
         }
     }
     matches
+}
+
+/// Bounded, ignore-aware repo-wide fallback: score workspace entries by leaf
+/// similarity and shared parent-path components, returning up to
+/// [`MAX_SIMILAR`] relative paths.
+fn find_repo_similar_entries(path: &Path, cwd: &Path) -> Vec<PathBuf> {
+    let query_rel = if let Ok(rel) = path.strip_prefix(cwd) {
+        rel.to_path_buf()
+    } else if path.is_relative() {
+        path.to_path_buf()
+    } else {
+        // Absolute paths outside the workspace keep the old "no suggestion"
+        // behavior; dropped-folder detection already handled common remaps.
+        return Vec::new();
+    };
+    let Some(query_leaf_raw) = query_rel.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    if query_leaf_raw.chars().count() < MIN_LEAF_LEN {
+        return Vec::new();
+    }
+    let query_leaf = query_leaf_raw.to_lowercase();
+    let query_components = path_components_lower(&query_rel);
+    let query_parent = query_components
+        .get(..query_components.len().saturating_sub(1))
+        .unwrap_or(&[]);
+
+    let mut builder = ignore::WalkBuilder::new(cwd);
+    builder
+        .standard_filters(true)
+        .require_git(false)
+        .follow_links(false);
+
+    let deadline = Instant::now() + REPO_WALK_BUDGET;
+    let mut candidates: Vec<(i64, PathBuf)> = Vec::new();
+    let mut scanned = 0usize;
+    for entry in builder.build() {
+        if scanned >= MAX_REPO_WALK_ENTRIES || Instant::now() >= deadline {
+            break;
+        }
+        scanned += 1;
+        let Ok(entry) = entry else { continue };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(cwd) else {
+            continue;
+        };
+        let candidate_leaf = entry.file_name().to_string_lossy().to_lowercase();
+        let Some(leaf_score) = leaf_match_score(&query_leaf, &candidate_leaf) else {
+            continue;
+        };
+        let candidate_components = path_components_lower(rel);
+        let candidate_parent = candidate_components
+            .get(..candidate_components.len().saturating_sub(1))
+            .unwrap_or(&[]);
+        let score = leaf_score + parent_context_score(query_parent, candidate_parent);
+        candidates.push((score, rel.to_path_buf()));
+    }
+
+    candidates
+        .sort_unstable_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    candidates.truncate(MAX_SIMILAR);
+    candidates.into_iter().map(|(_, path)| path).collect()
+}
+
+fn path_components_lower(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn leaf_match_score(query: &str, candidate: &str) -> Option<i64> {
+    if query == candidate {
+        return Some(1000);
+    }
+    let query_path = Path::new(query);
+    let candidate_path = Path::new(candidate);
+    let query_stem = query_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(query);
+    let candidate_stem = candidate_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(candidate);
+    let query_ext = query_path.extension().and_then(|ext| ext.to_str());
+    let candidate_ext = candidate_path.extension().and_then(|ext| ext.to_str());
+    if query_stem == candidate_stem
+        && query_stem.chars().count() >= MIN_LEAF_LEN
+        && (query_ext.is_none() || candidate_ext.is_none())
+    {
+        return Some(900);
+    }
+    let query_len = query.chars().count();
+    let candidate_len = candidate.chars().count();
+    if query_len >= MIN_LEAF_LEN && candidate.contains(query) {
+        return Some(650 + (query_len * 100 / candidate_len.max(1)) as i64);
+    }
+    if candidate_len >= MIN_REVERSE_STEM_LEN && query.contains(candidate) {
+        return Some(650 + (candidate_len * 100 / query_len.max(1)) as i64);
+    }
+    let distance = levenshtein_distance(query, candidate);
+    let max_len = query_len.max(candidate_len);
+    let threshold = match max_len {
+        0..=4 => 1,
+        5..=10 => 2,
+        11..=16 => 3,
+        _ => 4,
+    };
+    if distance <= threshold {
+        return Some(800 - (distance as i64) * 60);
+    }
+    let query_stem_len = query_stem.chars().count();
+    let candidate_stem_len = candidate_stem.chars().count();
+    if query_stem != candidate_stem
+        && query_stem_len >= MIN_REVERSE_STEM_LEN
+        && candidate_stem.contains(query_stem)
+    {
+        return Some(520 + (query_stem_len * 100 / candidate_stem_len.max(1)) as i64);
+    }
+    if query_stem != candidate_stem
+        && candidate_stem_len >= MIN_REVERSE_STEM_LEN
+        && query_stem.contains(candidate_stem)
+    {
+        return Some(520 + (candidate_stem_len * 100 / query_stem_len.max(1)) as i64);
+    }
+    None
+}
+
+fn parent_context_score(query_parent: &[String], candidate_parent: &[String]) -> i64 {
+    let lcs = lcs_component_count(query_parent, candidate_parent) as i64;
+    let prefix = query_parent
+        .iter()
+        .zip(candidate_parent)
+        .take_while(|(left, right)| left == right)
+        .count() as i64;
+    let suffix = query_parent
+        .iter()
+        .rev()
+        .zip(candidate_parent.iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count() as i64;
+    let depth_delta = query_parent.len().abs_diff(candidate_parent.len()) as i64;
+    (lcs * 100 + prefix * 20 + suffix * 20 - depth_delta * 50).max(0)
+}
+
+fn lcs_component_count(left: &[String], right: &[String]) -> usize {
+    let mut previous = vec![0usize; right.len() + 1];
+    let mut current = vec![0usize; right.len() + 1];
+    for left_item in left {
+        for (index, right_item) in right.iter().enumerate() {
+            current[index + 1] = if left_item == right_item {
+                previous[index] + 1
+            } else {
+                current[index].max(previous[index + 1])
+            };
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
+fn levenshtein_distance(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0usize; right.len() + 1];
+    for (left_index, left_char) in left.iter().enumerate() {
+        current[0] = left_index + 1;
+        for (right_index, right_char) in right.iter().enumerate() {
+            let cost = usize::from(left_char != right_char);
+            current[right_index + 1] = (previous[right_index + 1] + 1)
+                .min(current[right_index] + 1)
+                .min(previous[right_index] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
 }
 
 #[cfg(test)]
@@ -343,6 +549,7 @@ mod tests {
         let hint = PathNotFoundHint {
             suggestion: Some(PathBuf::from("/project/repo/src")),
             similar: Vec::new(),
+            repo_similar: Vec::new(),
             cwd_note: "Note: your current working directory is /project/repo".into(),
         };
         let output = hint.to_string();
@@ -358,6 +565,7 @@ mod tests {
                 PathBuf::from("/project/helpers.rs"),
                 PathBuf::from("/project/helper_test.rs"),
             ],
+            repo_similar: Vec::new(),
             cwd_note: "Note: your current working directory is /project".into(),
         };
         let output = hint.to_string();
@@ -371,11 +579,52 @@ mod tests {
         let hint = PathNotFoundHint {
             suggestion: None,
             similar: Vec::new(),
+            repo_similar: Vec::new(),
             cwd_note: "Note: your current working directory is /project".into(),
         };
         let output = hint.to_string();
         assert!(!output.contains("Did you mean"));
         assert!(!output.contains("Similar entries"));
         assert!(output.contains("Note: your current working directory is /project"));
+    }
+
+    #[test]
+    fn display_with_repo_similar() {
+        let hint = PathNotFoundHint {
+            suggestion: None,
+            similar: Vec::new(),
+            repo_similar: vec![
+                PathBuf::from("crates/app/src/right/mod.rs"),
+                PathBuf::from("crates/app/src/util/helper.rs"),
+            ],
+            cwd_note: "Note: your current working directory is /project".into(),
+        };
+        let output = hint.to_string();
+        assert!(output.contains("Similar paths in repository:"));
+        assert!(output.contains("crates/app/src/right/mod.rs"));
+        assert!(output.contains("crates/app/src/util/helper.rs"));
+    }
+
+    #[test]
+    fn leaf_match_scoring_prefers_closer_names() {
+        assert_eq!(leaf_match_score("mod.rs", "mod.rs"), Some(1000));
+        assert!(leaf_match_score("modd.rs", "mod.rs").is_some());
+        assert!(leaf_match_score("helper", "helpers.rs").is_some());
+        assert!(leaf_match_score("billingfeaturesimpl.kt", "billingfeatures.kt").is_some());
+        assert!(leaf_match_score("src", "scripts").is_none());
+        assert!(leaf_match_score("cargo.toml", "cargo.lock").is_none());
+        assert!(leaf_match_score("helpers_test", "he").is_none());
+        assert!(leaf_match_score("xyz_nonexistent", "totally_unrelated.py").is_none());
+    }
+
+    #[test]
+    fn parent_context_score_prefers_matching_components() {
+        let query = ["crates", "app", "src", "wrong"];
+        let near = ["crates", "app", "src", "right"];
+        let far = ["crates", "other", "src", "right"];
+        let near: Vec<String> = near.iter().map(|part| part.to_string()).collect();
+        let far: Vec<String> = far.iter().map(|part| part.to_string()).collect();
+        let query: Vec<String> = query.iter().map(|part| part.to_string()).collect();
+        assert!(parent_context_score(&query, &near) > parent_context_score(&query, &far));
     }
 }
