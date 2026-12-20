@@ -231,11 +231,12 @@ fn find_similar_entries(path: &Path) -> Vec<PathBuf> {
 fn find_repo_similar_entries(path: &Path, cwd: &Path) -> Vec<PathBuf> {
     let query_rel = if let Ok(rel) = path.strip_prefix(cwd) {
         rel.to_path_buf()
-    } else if path.is_relative() {
+    } else if !path.has_root() {
         path.to_path_buf()
     } else {
-        // Absolute paths outside the workspace keep the old "no suggestion"
-        // behavior; dropped-folder detection already handled common remaps.
+        // Absolute/rooted paths outside the workspace keep the old "no
+        // suggestion" behavior; dropped-folder detection already handled
+        // common remaps.
         return Vec::new();
     };
     let Some(query_leaf_raw) = query_rel.file_name().and_then(|name| name.to_str()) else {

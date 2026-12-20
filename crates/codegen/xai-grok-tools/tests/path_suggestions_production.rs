@@ -215,7 +215,7 @@ async fn pattern3_dropped_folder_with_display_remap() {
 
     if let Some(ref suggestion) = hint.suggestion {
         // Suggestion must be in display space, not resolved space.
-        let s = suggestion.display().to_string();
+        let s = suggestion.to_string_lossy().replace('\\', "/");
         assert!(
             s.contains("/home/user/project/"),
             "suggestion should use display path, got: {s}"
