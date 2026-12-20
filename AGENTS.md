@@ -43,6 +43,12 @@
 - **验收标准：** 活体会话 `run_command` 别名命中（`resolved tool name alias` 日志）、`read_file` 参数别名成功、未知工具提示、截断 JSON 语法错提示；暂缓 `use_tool` 平铺参数重包。
 - **详情指针：** `docs-local/tool-call-accuracy-2026-12.md`、PATCHES v1.0.100 节。
 
+### pi-fff-adoption — active（v1.0.101 已发并部署，待活体验收）
+- **当前状态：** P1 四项已实现（全仓路径建议 `repo_similar`、通配符/空 grep 拦截、Content 模式 `→ Read` footer、grep/read_file 描述引导）并随 v1.0.101（`54317e84`）发版、三处部署（binary `5c7ee998…`）；运行中 TUI 重启后生效。
+- **关键证据：** 规格 `docs-local/pi-fff-adoption-2026-12.md`；build `50631752675` 双绿（首轮 `50628167490` Windows 两条既有测试可移植性修复于 `54317e84`）；release `50636705941` 4 资产；PATCHES v1.0.101 节。
+- **验收标准：** 活体路径错误出现全仓 `Similar paths in repository` 候选；`grep` 空/`.*` 等被拦截；Content 结果末尾 `→ Read <path>:<line> (<reason>)`（hashline 保留在 wrapper 外）；描述引导生效；P2 先问用户。
+- **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md`、PATCHES v1.0.101 节。
+
 ### 未验证事项
 - [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
 - [ ] `/stats` 行抽样（composition 字段已落盘）
@@ -123,6 +129,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
 - codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
 - 工具调用准确率（v1.0.100）：重启 TUI 后观察 `run_command` 别名、`read_file` 参数别名（`file_path`/`path`）、未知工具大小写/拼写建议、已知工具截断 JSON 语法错误提示；见 PATCHES v1.0.100 节。
+- pi-fff P1（v1.0.101）：重启 TUI 后验全仓路径候选、grep 通配拦截、Content 模式 `→ Read` footer（hashline 保留）与 grep/read_file 描述引导；见 PATCHES v1.0.101 节。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -136,8 +143,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.100 `02cd43dc…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.100 (c6660ed6198d)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 2276/3248）仍映射旧 v1.0.99 二进制（已改名 `grok2.exe.running-1.0.99-0341e6c8`），重启后加载 v1.0.100。回滚备份（旧 v1.0.99，hash `0341e6c8…`）：`grok2.exe.running-1.0.99-0341e6c8`、`grok.exe.bak-1.0.99-0341e6c8`、`agent.exe.bak-1.0.99-0341e6c8`；更早备份已按用户要求清理。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.100」节）。最近：v1.0.100 工具调用准确率加固（工具名别名/`read_file` 参数别名/未知工具建议/非法 JSON 归因）、v1.0.99 host 定时任务 S1–S3（`grok schedule`）、v1.0.98 Code Mode BM25 检索、声明 1 KiB 上限、首行 pragma 限额、v1.0.97 Code Mode 账本+`/stats`、按次限额、cell 治理。
+- 本机标准 v1.0.101 `5c7ee998…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.101 (54317e844b81)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 14924）仍映射旧 v1.0.100 二进制（已改名 `grok2.exe.running-1.0.100-02cd43dc`），重启后加载 v1.0.101。回滚备份（旧 v1.0.100，hash `02cd43dc…`）：`grok2.exe.running-1.0.100-02cd43dc`、`grok.exe.bak-1.0.100-02cd43dc`、`agent.exe.bak-1.0.100-02cd43dc`；旧 v1.0.99 备份已清理。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.101」节）。最近：v1.0.101 pi-fff P1（全仓路径建议/通配符 grep 拦截/`→ Read` footer/描述引导）、v1.0.100 工具调用准确率加固（工具名别名/`read_file` 参数别名/未知工具建议/非法 JSON 归因）、v1.0.99 host 定时任务 S1–S3（`grok schedule`）。
 
 ## 文档地图（docs-local）
 

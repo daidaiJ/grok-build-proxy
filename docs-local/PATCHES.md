@@ -5994,6 +5994,77 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 续验 v1.0.97 的 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes`
   长任务、cell 上限/空闲回收与 `~/.grok/cache/codemode-usage.jsonl` 落盘。
 
+## v1.0.101 — 2026-12-20（pi-fff P1：全仓路径建议 / 通配符 grep 拦截 / grep 阅读 footer / 描述引导）
+
+### 变更
+
+- 规格：`docs-local/pi-fff-adoption-2026-12.md`（P1 四项；P2 待评估；不引入 FFF 引擎/索引）。
+- `xai-grok-tools/src/util/path_suggestions.rs`：
+  - `PathNotFoundHint` 新增 `repo_similar`（workspace 相对路径，最多 3 条），
+    `Display` 输出 `Similar paths in repository: ...`；`format_not_found_error`
+    共用的五个工具（read_file/list_dir/grep/search_replace/hashline_edit）自动覆盖。
+  - 保留 fast path：dropped-folder 修正 > 父目录相似 > 全仓兜底；全仓兜底用
+    `ignore::WalkBuilder`（standard filters + `require_git(false)`）做 80ms / 25k
+    条目有界遍历，叶名（精确/stem/子串/Levenshtein）与父路径分量 LCS/前缀/后缀
+    打分排序；只给建议不改路径，hints 关闭或超时/遍历失败静默退回原提示；
+    rooted/外部绝对路径不触发全仓猜测，输出相对路径不泄漏 worktree 内部路径。
+- `xai-grok-tools/src/implementations/grok_build/grep/mod.rs`：
+  - `reject_match_all_pattern` 在 `prepare_grep` 最前面拦截空/空白及匹配一切通配
+    （`.`、`.*`、`.+`、`.*?`、`.+?`、`^.*$`、`^.+$`、`*`、`?`），早于 metadata/
+    offer/rg；返回单句纠正文案、stderr 空、exit_code 2；`^$` 与含字面量模式不拦截。
+  - `description_template` 增加具体子串/交替 `a|b`/避免重复 `read_file` 引导。
+- `xai-grok-tools/src/implementations/grok_build/grep/card.rs`：
+  - Content 模式有匹配时在 `</workspace_result>` 外追加一行
+    `→ Read <path>:<line> (<reason>)`；声明行启发式（Rust/JS/TS/Python/Go 等）
+    优先，否则首条；reason：单文件 `only match`、声明行 `definition found`、
+    其余 `best match`；`file_matches` 不污染，streaming terminal 与 blocking 一致；
+    partial timeout 不输出 footer（`grep_partial_timeout_output` 内部关闭）。
+  - `xai-grok-tools/src/implementations/grok_build/read_file/mod.rs`：描述补
+    `Did you mean` / `Similar paths` 提示引导。
+  - `xai-grok-tools/src/implementations/grok_build_hashline/grep.rs`：现有
+    `rfind("\n</workspace_result>")` 保留 wrapper 外 footer（补测试）。
+- 测试：`path_suggestions` 单测 + `path_suggestions_production` 新增跨目录 typo、
+  错子目录、gitignore、worktree 相对路径、短反向子串噪声、3 条上限、缺失 cwd
+  降级、hints 关闭等用例；grep 新增通配拦截（blocking/streaming/不触达 offer）、
+  footer 选择/无匹配/非 Content/超时/截断、描述引导、hashline footer 用例；
+  `capped_output_tests`/streaming 测试适配 wrapper 外 footer；`build.yml` Linux
+  与 Windows 增加对应测试步骤（Windows 跑 `path_suggestions_production`）。
+
+### CI / release / 部署
+
+- 首轮 build `50628167490`（`7e95955a`）：Linux 绿、Windows 红——两条既有
+  `path_suggestions_production` 用例在 Windows 暴露可移植性问题（`/Users/...`
+  被 `is_relative()` 视为相对路径；display 路径断言只认 `/`）；`54317e84`
+  改用 `!path.has_root()` 并归一化测试分隔符。
+- 最终 build `50631752675`（`54317e84`）双绿（windows 13:39:01–13:52:42Z，
+  linux 13:39:00–14:20:17Z）。
+- tag `v1.0.101` → `54317e844b8127d80249dacf9ec4908024804290`；release run
+  `50636705941` 双绿（windows 14:20:55–14:38:33Z，linux 14:20:55–14:39:18Z），
+  4 资产。
+- 资产：Windows zip 67,791,354 B，sha256
+  `e65eb59f44bb7cea3f5e2c947992528f2ecffc08aad490cdac82bf25fdad4415`；
+  Linux tar.gz 86,320,401 B，sha256
+  `a2cdd7ae1ea592608338fddbcf8826132cd88b7ec9496bec0e8e3c2da772cbfa`；
+  两个 `.sha256` 与 GitHub digest 一致。
+- 解包 Windows `grok2.exe` sha256
+  `5c7ee9985b67151815e6a67aa4afedca4e67a1e3c37f294dcd91e0e7e35b9f68`，
+  `--version` = `grok2 1.0.101 (54317e844b81)`。
+- 本机三处部署同 hash `5c7ee998…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`agent.exe`；argv0 输出
+  `grok2`/`grok`/`agent 1.0.101 (54317e844b81)`。运行中的 TUI（PID 14924）仍
+  映射旧 v1.0.100 二进制（已改名 `grok2.exe.running-1.0.100-02cd43dc`），重启
+  后加载 v1.0.101。回滚备份（旧 v1.0.100，hash `02cd43dc…`）：
+  `grok2.exe.running-1.0.100-02cd43dc`、`grok.exe.bak-1.0.100-02cd43dc`、
+  `agent.exe.bak-1.0.100-02cd43dc`；旧 v1.0.99 备份已清理。
+
+### 待活体验收
+
+- 重启 TUI 后观察：路径未命中出现 `Similar paths in repository` 全仓候选（最多 3 条）；
+  `grep` 空/`.*` 等模式被拦截返回纠正提示；Content 模式多文件结果末尾出现
+  `→ Read <path>:<line> (<reason>)` footer（`hashline_grep` 保留在 wrapper 外）；
+  grep/read_file 新描述引导生效。P2（`find_files` 延迟工具、frecency/git 排序、
+  grep exclude/多 glob）待用户拍板。
+
 ## v1.0.100 — 2026-12-18（工具调用准确率加固：工具名别名 / 参数别名 / 未知工具建议 / 非法 JSON 归因）
 
 ### 变更
