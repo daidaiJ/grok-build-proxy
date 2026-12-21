@@ -5994,6 +5994,34 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 续验 v1.0.97 的 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes`
   长任务、cell 上限/空闲回收与 `~/.grok/cache/codemode-usage.jsonl` 落盘。
 
+## v1.0.102 — 2026-12-21（pi-fff 活体修复 + 一期 grep `exclude` / 多 glob）
+
+### 变更
+
+- **v1.0.101 活体验收（2026-12-21）：** 重启后的 TUI 加载 v1.0.101，`grep` 空/`.*` 拦截、Content footer（`only match` / `definition found`）通过；路径错误无候选，根因是 `path_not_found_hints` 默认 `false` 且仅由 remote settings 开启，本地/第三方端点未下发。详见 `docs-local/pi-fff-adoption-2026-12.md` §3.2。
+- **路径提示开关：** `Config.path_not_found_hints` 默认改为 `true`；`ToolsConfig` 新增 `path_not_found_hints: Option<bool>`（`[tools] path_not_found_hints`，env `GROK_PATH_NOT_FOUND_HINTS` 覆盖）；`Config.path_not_found_hints_override`（`#[serde(skip)]`）+ `apply_path_not_found_hints_remote()`，优先级 env > `[tools]` > remote > 默认 on；`agent/init.rs`、`session/mvp_agent/agent_ops.rs` 的 remote 刷新改走该方法（本地覆盖不被 remote 覆盖）。
+- **grep 多 glob / exclude：** `GrepSearchInput.glob` 改为 `Option<Vec<String>>`、新增 `exclude: Option<Vec<String>>`，两者兼容单个字符串（自定义反序列化），schema 暴露数组与用途。
+  - `normalize_glob_token`/`normalize_glob_filters`：`!` 前缀转排除（`exclude`/`glob` 均支持、重复 `!` 幂等），去首尾空白、`./`、前导 `/`，反斜杠转 `/`，尾部 `/` 转 `/**`；`glob` 顺序保留，`exclude` 追加其后，read-deny globs 最后（deny 仍优先）。
+  - `RgArgs::into_command`：目录根时设置 `current_dir(root)`，修正相对路径 glob（如 `src/**/*.rs`、`!vendor/**`）在搜索根为绝对路径时不匹配的问题；与 content-search offer 后端的 `current_dir(root)` 对齐。
+  - `permission_access.rs`：`AccessKind::Grep.glob` 展平为逗号分隔（一次多个 glob）；pager `extract_search_meta` 兼容数组 glob；`hashline_grep`/`grep` 描述补 glob/exclude 引导。
+- 测试：`grep_glob_input_accepts_string_and_array`、`grep_glob_normalization_handles_excludes_and_prefixes`、`grep_glob_filters_multi_include_and_exclude`（含路径锚定 include 与目录 exclude）、`request_describes_the_rg_call`（exclude/多 glob 与 deny 顺序）；`xai-grok-shell` config 默认/TOML/env/remote 优先级测试；`build.yml` Linux P1 过滤步骤加入 `grep_glob`、`request_describes_the_rg_call`。
+- 文档：`docs-local/pi-fff-adoption-2026-12.md` §3.2/§3.3；Code Mode 近期收益专题 `docs-local/codemode-port/recent-session-benefits-2026-12-21.md`（12-16 与 12-21 两会话汇总）。
+
+### CI / release / 部署
+
+- 首轮 build `50780232497`（`166c6458`）：Windows/Linux 均红，`permission_access.rs` 中 `AccessKind::Grep.glob` 仍按旧 `Option<String>` 赋值；`0329321e` 改为 `globs.join(",")`。
+- 二轮 build `50784976347`（`0329321e`）：Windows 绿、Linux 红于新测 `grep_glob_filters_multi_include_and_exclude`（搜索根为绝对路径时相对 `!vendor/**` 不生效）；`42eb4bfa` 在 `RgArgs::into_command` 设置目录根 `current_dir` 并补路径锚定 include 断言。
+- 最终 build `50791831195`（`42eb4bfa`）双绿（created 11:35:34Z → updated 12:23:16Z）。
+- tag `v1.0.102` → `42eb4bfa8f0e291d3fa7a3103c61b845bfaef449`；release run `50802035462` 双绿（12:36:18Z → 12:55:00Z），4 资产。
+- 资产：Linux tar.gz 86,363,575 B，sha256 `195f4bbfad1a50096e9802b4d22b03cd41c0e382691acdde7b05ee8109dfb524`；Windows zip 67,846,928 B，sha256 `f08d1b76051d64b04042428e520f0582b1ceb126faf63b006f390ebb2a4906fa`；`.sha256` 文件与 GitHub digest 核对一致。
+- 解包 Windows `grok2.exe` sha256 `1d3ae0b45359230387674bff9f8f3170466ba7cd687363dcb4ca45a8fee773b9`，`--version` = `grok2 1.0.102 (42eb4bfa8f0e)`。
+- 本机三处部署同 hash `1d3ae0b4…`：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 分别输出 `grok2`/`grok`/`agent 1.0.102 (42eb4bfa8f0e)`。运行中的 TUI（PID 14092，部署前启动）仍为旧 v1.0.101 映像，重启后加载新版本。回滚备份（v1.0.101，hash `5c7ee998…`）：`D:\tool\cli\grok2.exe.running-1.0.101-5c7ee998`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe.bak-1.0.101-5c7ee998`、`agent.exe.bak-1.0.101-5c7ee998`。
+
+### 待活体验收
+
+- 重启 TUI 后验证：路径错误出现 `Similar paths in repository` 全仓候选（验证 v1.0.102 默认开启修复）；`grep` 传 `glob: ["src/**/*.rs", "*.ts"]` 与 `exclude: ["vendor/", "target"]` 正确排除/包含；`glob` 单字符串旧调用兼容；`grep` 空/`.*` 拦截与 Content footer 不回归。
+- 评估是否需要把 `hashline_grep` 纳入下一次活体工具面验收。
+
 ## v1.0.101 — 2026-12-20（pi-fff P1：全仓路径建议 / 通配符 grep 拦截 / grep 阅读 footer / 描述引导）
 
 ### 变更

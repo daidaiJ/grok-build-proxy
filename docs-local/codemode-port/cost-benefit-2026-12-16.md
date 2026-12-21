@@ -31,3 +31,4 @@
   限额 pragma（v1.0.98 落地：`# @codemode: {...}` / `# @options:`）。
 - 未采用：按模型默认 `CodeModeOnly` 曝光、延迟声明 + `tool_search` 隐藏声明、
   `yield_time_ms`/`wait` 增量输出、worker 进程隔离。
+- 后续实测：`docs-local/codemode-port/recent-session-benefits-2026-12-21.md`（12-21 会话 `01a29787`：65 次运行 / 75 嵌套 / 0 失败）。

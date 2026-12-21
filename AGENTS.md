@@ -32,7 +32,7 @@
 - **关键证据：** v1.0.98 build `49794206273` 双绿（首轮 `49789498339` linux 红，`39da6f01` 修复测试）、release `49800336197` 双绿 4 资产，zip sha256 `53b1f635…`、exe sha256 `f9ee85a8…`；v1.0.97 build `49765745438` 双绿、release `49771370194` 双绿 4 资产，zip `f222a7fd…`、exe `fd48be13…`；PATCHES v1.0.97/v1.0.98 节。
 - **验收标准：** 脚本可读/写/编辑/终端/MCP、取消不悬挂；hook/permission/plan 拒绝可见；`grep` 别名与 `**{"-i":...}`、`help("name")`/`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化、合成 ACP 进度行、exposure/model gating、cells/store、同步/异步互操作待活体验收；v1.0.98 BM25 排序、单工具声明 ≤1 KiB 截断提示、首行 `# @codemode:`/`# @options:` 限额与非法 pragma 报错待活体验收。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
-- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)、`docs-local/codemode-port/adoption-2026-12-15.md` §6（未完成：worker 子进程、image 多模态、freeform wire、async 启发式）、§7（v1.0.96 增补）、§8（v1.0.97 账本/限额/cell 治理）、`docs-local/codemode-port/cost-benefit-2026-12-16.md`、PATCHES v1.0.98 节。
+- **详情指针：** [`.handoff/codemode-m3-2026-12-13.md`](.handoff/codemode-m3-2026-12-13.md)、`docs-local/codemode-port/adoption-2026-12-15.md` §6（未完成：worker 子进程、image 多模态、freeform wire、async 启发式）、§7（v1.0.96 增补）、§8（v1.0.97 账本/限额/cell 治理）、`docs-local/codemode-port/cost-benefit-2026-12-16.md`、`recent-session-benefits-2026-12-21.md`、PATCHES v1.0.98 节。
 
 ### compaction-handoff-2026-12-13 — active（v1.0.91 已发）
 - **状态：** 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽随 v1.0.91 发版并部署（binary `3e264af5…`）；输入裁剪按缓存净收益暂不做。详情：`docs-local/compaction-handoff-2026-12-13.md`。
@@ -43,11 +43,11 @@
 - **验收标准：** 活体会话 `run_command` 别名命中（`resolved tool name alias` 日志）、`read_file` 参数别名成功、未知工具提示、截断 JSON 语法错提示；暂缓 `use_tool` 平铺参数重包。
 - **详情指针：** `docs-local/tool-call-accuracy-2026-12.md`、PATCHES v1.0.100 节。
 
-### pi-fff-adoption — active（v1.0.101 已部署，待活体验收；下个会话用新版本活检）
-- **当前状态：** P1 四项已实现并随 v1.0.101（`54317e84`）发版；本机 v1.0.101 已部署到 `D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`（binary `5c7ee998…`）；运行中 TUI PID 12356 仍为旧 v1.0.99（`grok2.exe.running-1.0.99-0341e6c8`），重启后生效。后续按收益分期：一期 grep `exclude`/多 glob → 二期 `find_files` 延迟工具 → 三期 frecency/git-dirty → 四期条件项。
-- **关键证据：** 规格 `docs-local/pi-fff-adoption-2026-12.md`；build `50631752675` 双绿（首轮 `50628167490` Windows 两条既有测试可移植性修复于 `54317e84`）；release `50636705941` 4 资产；Windows zip `e65eb59f…`、exe `5c7ee998…`；PATCHES v1.0.101 节。
-- **验收标准：** 下个会话重启 TUI 后活体验证 P1：路径错误出现全仓 `Similar paths in repository` 候选；`grep` 空/`.*` 等被拦截；Content 结果末尾 `→ Read <path>:<line> (<reason>)`（hashline 保留在 wrapper 外）；描述引导生效；依据活体结果推进一期。
-- **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md`、PATCHES v1.0.101 节。
+### pi-fff-adoption — active（v1.0.102 已发并部署：活体修复 + 一期 grep `exclude`/多 glob）
+- **当前状态：** v1.0.101 活体验收完成（grep 拦截/footer 通过；路径错误无全仓候选因 `path_not_found_hints` 默认 false，v1.0.102 默认开 + `[tools]`/env 覆盖修复）；一期 grep `glob`/`exclude` 多值、归一化与 `rg` cwd 对齐已随 v1.0.102（`42eb4bfa`）发版；三处部署（binary `1d3ae0b4…`），运行中 TUI PID 14092 重启后生效。
+- **关键证据：** build `50791831195` 双绿（首轮 `50780232497` permission_access 类型、二轮 `50784976347` 相对 glob 根对齐修复）；release `50802035462` 4 资产；Windows zip `f08d1b76…`、exe `1d3ae0b4…`；PATCHES v1.0.102 节。
+- **验收标准：** 重启 TUI 后验路径错误 `Similar paths in repository`、grep `glob` 数组/exclude 生效且单字符串兼容；见规格 §3.2/§3.3。
+- **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md`、PATCHES v1.0.102 节。
 
 ### 未验证事项
 - [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
@@ -129,7 +129,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
 - codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
 - 工具调用准确率（v1.0.100）：重启 TUI 后观察 `run_command` 别名、`read_file` 参数别名（`file_path`/`path`）、未知工具大小写/拼写建议、已知工具截断 JSON 语法错误提示；见 PATCHES v1.0.100 节。
-- pi-fff P1（v1.0.101）：重启 TUI 后验全仓路径候选、grep 通配拦截、Content 模式 `→ Read` footer（hashline 保留）与 grep/read_file 描述引导；见 PATCHES v1.0.101 节。
+- pi-fff v1.0.102：重启 TUI 后验路径错误全仓候选、grep `glob` 数组/exclude 与单字符串兼容；v1.0.101 已验 grep 通配拦截与 `→ Read` footer；见 PATCHES v1.0.102 节。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -143,8 +143,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.101 `5c7ee998…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.101 (54317e844b81)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 12356）仍映射旧 v1.0.99 二进制（已改名 `grok2.exe.running-1.0.99-0341e6c8`），重启后加载 v1.0.101。回滚备份（旧 v1.0.99，hash `0341e6c8…`）：`grok2.exe.running-1.0.99-0341e6c8`、`grok.exe.bak-1.0.99-0341e6c8`、`agent.exe.bak-1.0.99-0341e6c8`。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.101」节）。最近：v1.0.101 pi-fff P1（全仓路径建议/通配符 grep 拦截/`→ Read` footer/描述引导）、v1.0.100 工具调用准确率加固（工具名别名/`read_file` 参数别名/未知工具建议/非法 JSON 归因）、v1.0.99 host 定时任务 S1–S3（`grok schedule`）。
+- 本机标准 v1.0.102 `1d3ae0b4…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.102 (42eb4bfa8f0e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 14092，部署前启动）仍为 v1.0.101 映像，重启后加载 v1.0.102。回滚备份（v1.0.101，hash `5c7ee998…`）：`D:\tool\cli\grok2.exe.running-1.0.101-5c7ee998`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe.bak-1.0.101-5c7ee998`、`agent.exe.bak-1.0.101-5c7ee998`。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.102」节）。最近：v1.0.102 pi-fff 活体修复（path hints 默认开 + 本地覆盖）与一期 grep `exclude`/多 glob（`rg` cwd 根对齐）、v1.0.101 pi-fff P1（全仓路径建议/通配符 grep 拦截/`→ Read` footer/描述引导）、v1.0.100 工具调用准确率加固。
 
 ## 文档地图（docs-local）
 

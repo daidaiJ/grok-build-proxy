@@ -249,6 +249,7 @@ provider custom tool 无法稳定 fallback、或维护成本超过收益。任�
 
 ## 9. 参考
 
+- 近期会话收益整理：[`recent-session-benefits-2026-12-21.md`](recent-session-benefits-2026-12-21.md)（12-16 / 12-21 两会话实测）。
 - `docs-local/plugin-harness-survey-2026-11/README.md`：opencode Code Mode / psychoscript 调研。
 - `docs-local/agentic-loop-token-cost-2026-11/README.md`：成本模型与 P4 评估。
 - `docs-local/token-economy-port/harness-cost-roadmap-2026-11-20.md`：workload 占比与 P4。

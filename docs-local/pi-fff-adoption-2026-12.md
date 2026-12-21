@@ -119,14 +119,17 @@
 - **未通过 / 阻断：**
   - 路径错误（如 `path_suggestion.rs` 少一个 `s`、`does_not_exist_dir`）只返回裸 `Error: … does not exist.`，无 `Note: current working directory`、无 `Similar paths in repository`。根因：`Config.path_not_found_hints` 默认 `false` 且仅由 remote settings 开启，本地/第三方端点未下发，导致 P1-1 在活体不可触发。
   - `hashline_grep` 未在当前会话工具面暴露，footer 保留仅由 CI 单测 `inject_anchors_preserves_read_next_footer` 覆盖。
-- **修复（随本期发版）：** `[tools] path_not_found_hints` 与 `GROK_PATH_NOT_FOUND_HINTS` 可本地覆盖，默认改为开启，优先级 env > `[tools]` > remote > 默认 on；重启 TUI 后复验全仓候选。
+- **修复（随 v1.0.102 发版并部署）：** `[tools] path_not_found_hints` 与 `GROK_PATH_NOT_FOUND_HINTS` 可本地覆盖，默认改为开启，优先级 env > `[tools]` > remote > 默认 on；重启 TUI 后复验全仓候选。
 
 ### 3.3 一期实现（grep `exclude` / 多 glob）
 
 - `GrepSearchInput`：`glob` 改为 `Option<Vec<String>>`、新增 `exclude: Option<Vec<String>>`；两者仍兼容单个字符串（自定义反序列化），schema 暴露数组。
 - 归一化：`!` 前缀转为排除（`exclude` 与 `glob` 内均支持、重复 `!` 幂等），去首尾空白/`./`/前导 `/`，反斜杠转 `/`，尾部 `/` 转 `/**` 目录前缀；用户 glob 顺序保留，排除模式在其后，read-deny globs 最后（deny 仍优先）。
-- 传入 `RgArgs`、content-search offer、`hashline_grep`（共享输入）与 pager 解析（数组 glob 展示为逗号分隔）；`grep`/`hashline_grep` 描述补充 glob/exclude 引导。
-- 测试：`grep_glob_input_accepts_string_and_array`、`grep_glob_normalization_handles_excludes_and_prefixes`、`grep_glob_filters_multi_include_and_exclude`、`request_describes_the_rg_call`（含 exclude 归一与 deny 顺序），以及隐藏项覆盖本地/remote 优先级；`build.yml` Linux 过滤步骤加入 `grep_glob`、`request_describes_the_rg_call`。
+- 搜索根对齐：`rg` 目录搜索时设置 `current_dir(root)`，使相对路径 glob（如 `src/**/*.rs`、`!vendor/**`）在根参数为绝对路径时也正确匹配；与 content-search offer 后端的 `current_dir(root)` 语义一致。
+- 传入 `RgArgs`、content-search offer、`hashline_grep`（共享输入）与 pager 解析（数组 glob 展示为逗号分隔）；`permission_access` 将多 glob 展平入 `AccessKind::Grep`；`grep`/`hashline_grep` 描述补充 glob/exclude 引导。
+- 测试：`grep_glob_input_accepts_string_and_array`、`grep_glob_normalization_handles_excludes_and_prefixes`、`grep_glob_filters_multi_include_and_exclude`（含 `src/**/*.rs` 路径锚定 include 与目录 exclude）、`request_describes_the_rg_call`（含 exclude 归一与 deny 顺序），以及配置测试覆盖本地/remote 优先级；`build.yml` Linux 过滤步骤加入 `grep_glob`、`request_describes_the_rg_call`。
+- CI / 发版：build `50791831195` 双绿；release `50802035462` 4 资产；本机三处部署 v1.0.102（exe sha256 `1d3ae0b4…`，`--version` = `grok2 1.0.102 (42eb4bfa8f0e)`）；详见 `docs-local/PATCHES.md` v1.0.102 节。
+- 待活体：重启 TUI（v1.0.102）后复验 P1-1 全仓路径候选与 `grep` 多 glob/exclude（含字符串兼容）。
 
 ## 4. P2 候选（P1 之后评估，开工前问用户）
 
