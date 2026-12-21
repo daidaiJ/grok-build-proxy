@@ -43,11 +43,11 @@
 - **验收标准：** 活体会话 `run_command` 别名命中（`resolved tool name alias` 日志）、`read_file` 参数别名成功、未知工具提示、截断 JSON 语法错提示；暂缓 `use_tool` 平铺参数重包。
 - **详情指针：** `docs-local/tool-call-accuracy-2026-12.md`、PATCHES v1.0.100 节。
 
-### pi-fff-adoption — active（v1.0.102 已发并部署：活体修复 + 一期 grep `exclude`/多 glob）
-- **当前状态：** v1.0.101 活体验收完成（grep 拦截/footer 通过；路径错误无全仓候选因 `path_not_found_hints` 默认 false，v1.0.102 默认开 + `[tools]`/env 覆盖修复）；一期 grep `glob`/`exclude` 多值、归一化与 `rg` cwd 对齐已随 v1.0.102（`42eb4bfa`）发版；三处部署（binary `1d3ae0b4…`），运行中 TUI PID 14092 重启后生效。
-- **关键证据：** build `50791831195` 双绿（首轮 `50780232497` permission_access 类型、二轮 `50784976347` 相对 glob 根对齐修复）；release `50802035462` 4 资产；Windows zip `f08d1b76…`、exe `1d3ae0b4…`；PATCHES v1.0.102 节。
-- **验收标准：** 重启 TUI 后验路径错误 `Similar paths in repository`、grep `glob` 数组/exclude 生效且单字符串兼容；见规格 §3.2/§3.3。
-- **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md`、PATCHES v1.0.102 节。
+### pi-fff-adoption — active（v1.0.102 已发并本机部署，待活体验收）
+- **当前状态：** P1 四项随 v1.0.101 发版；`path_not_found_hints` 默认开启与一期 grep `exclude`/多 glob 随 v1.0.102（`42eb4bfa`）发版；本机三处部署 v1.0.102（binary `1d3ae0b4…`），运行中 TUI 仍为 v1.0.101，重启后生效。
+- **关键证据：** build `50791831195` 双绿；release `50802035462` 4 资产；Windows zip `f08d1b76…`、exe `1d3ae0b4…`；旧 v1.0.100 备份已清理；PATCHES v1.0.102 节。
+- **验收标准：** 重启 TUI 后验路径错误 `Similar paths in repository`（≤3 条）、grep `glob` 数组/exclude 生效且单字符串兼容、空/`.*` 拦截与 Content footer 不回归；用例见 handoff。
+- **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md` §3.2/§3.3、PATCHES v1.0.102 节。
 
 ### 未验证事项
 - [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
@@ -129,7 +129,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
 - codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
 - 工具调用准确率（v1.0.100）：重启 TUI 后观察 `run_command` 别名、`read_file` 参数别名（`file_path`/`path`）、未知工具大小写/拼写建议、已知工具截断 JSON 语法错误提示；见 PATCHES v1.0.100 节。
-- pi-fff v1.0.102：重启 TUI 后验路径错误全仓候选、grep `glob` 数组/exclude 与单字符串兼容；v1.0.101 已验 grep 通配拦截与 `→ Read` footer；见 PATCHES v1.0.102 节。
+- pi-fff v1.0.102（本机已部署，待重启 TUI）：验路径错误 `Similar paths in repository` 全仓候选、grep `glob` 数组/exclude 与单字符串兼容、拦截/footer 不回归；重启后删 `grok2.exe.running-1.0.101-5c7ee998`；见 PATCHES v1.0.102 节。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
@@ -143,7 +143,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.102 `1d3ae0b4…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.102 (42eb4bfa8f0e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 14092，部署前启动）仍为 v1.0.101 映像，重启后加载 v1.0.102。回滚备份（v1.0.101，hash `5c7ee998…`）：`D:\tool\cli\grok2.exe.running-1.0.101-5c7ee998`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe.bak-1.0.101-5c7ee998`、`agent.exe.bak-1.0.101-5c7ee998`。
+- 本机标准 v1.0.102 `1d3ae0b4…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.102 (42eb4bfa8f0e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 6988/19672，部署前启动）仍为 v1.0.101 映像，重启后加载 v1.0.102；旧 v1.0.101 映像改名为 `D:\tool-cli\grok2\grok2.exe.running-1.0.101-5c7ee998`，重启后可删。旧 v1.0.100 备份与 bin `.bak-*` 已清理（不再保留备份副本）。
 - 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.102」节）。最近：v1.0.102 pi-fff 活体修复（path hints 默认开 + 本地覆盖）与一期 grep `exclude`/多 glob（`rg` cwd 根对齐）、v1.0.101 pi-fff P1（全仓路径建议/通配符 grep 拦截/`→ Read` footer/描述引导）、v1.0.100 工具调用准确率加固。
 
 ## 文档地图（docs-local）
