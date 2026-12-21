@@ -43,10 +43,10 @@
 - **验收标准：** 活体会话 `run_command` 别名命中（`resolved tool name alias` 日志）、`read_file` 参数别名成功、未知工具提示、截断 JSON 语法错提示；暂缓 `use_tool` 平铺参数重包。
 - **详情指针：** `docs-local/tool-call-accuracy-2026-12.md`、PATCHES v1.0.100 节。
 
-### pi-fff-adoption — active（v1.0.101 已发并部署，待活体验收）
-- **当前状态：** P1 四项已实现（全仓路径建议 `repo_similar`、通配符/空 grep 拦截、Content 模式 `→ Read` footer、grep/read_file 描述引导）并随 v1.0.101（`54317e84`）发版、三处部署（binary `5c7ee998…`）；运行中 TUI 重启后生效。
-- **关键证据：** 规格 `docs-local/pi-fff-adoption-2026-12.md`；build `50631752675` 双绿（首轮 `50628167490` Windows 两条既有测试可移植性修复于 `54317e84`）；release `50636705941` 4 资产；PATCHES v1.0.101 节。
-- **验收标准：** 活体路径错误出现全仓 `Similar paths in repository` 候选；`grep` 空/`.*` 等被拦截；Content 结果末尾 `→ Read <path>:<line> (<reason>)`（hashline 保留在 wrapper 外）；描述引导生效；P2 先问用户。
+### pi-fff-adoption — active（v1.0.101 已部署，待活体验收；下个会话用新版本活检）
+- **当前状态：** P1 四项已实现并随 v1.0.101（`54317e84`）发版；本机 v1.0.101 已部署到 `D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`agent.exe`（binary `5c7ee998…`）；运行中 TUI PID 12356 仍为旧 v1.0.99（`grok2.exe.running-1.0.99-0341e6c8`），重启后生效。后续按收益分期：一期 grep `exclude`/多 glob → 二期 `find_files` 延迟工具 → 三期 frecency/git-dirty → 四期条件项。
+- **关键证据：** 规格 `docs-local/pi-fff-adoption-2026-12.md`；build `50631752675` 双绿（首轮 `50628167490` Windows 两条既有测试可移植性修复于 `54317e84`）；release `50636705941` 4 资产；Windows zip `e65eb59f…`、exe `5c7ee998…`；PATCHES v1.0.101 节。
+- **验收标准：** 下个会话重启 TUI 后活体验证 P1：路径错误出现全仓 `Similar paths in repository` 候选；`grep` 空/`.*` 等被拦截；Content 结果末尾 `→ Read <path>:<line> (<reason>)`（hashline 保留在 wrapper 外）；描述引导生效；依据活体结果推进一期。
 - **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md`、PATCHES v1.0.101 节。
 
 ### 未验证事项
@@ -143,7 +143,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.101 `5c7ee998…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.101 (54317e844b81)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 14924）仍映射旧 v1.0.100 二进制（已改名 `grok2.exe.running-1.0.100-02cd43dc`），重启后加载 v1.0.101。回滚备份（旧 v1.0.100，hash `02cd43dc…`）：`grok2.exe.running-1.0.100-02cd43dc`、`grok.exe.bak-1.0.100-02cd43dc`、`agent.exe.bak-1.0.100-02cd43dc`；旧 v1.0.99 备份已清理。
+- 本机标准 v1.0.101 `5c7ee998…`（含 `codemode-monty`）三处部署：`D:\tool\cli\grok2.exe`、`C:\Users\sheng1.zhang\.grok\bin\grok.exe`、`C:\Users\sheng1.zhang\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.101 (54317e844b81)`。用户级 `GROK_CODEMODE=1` 仍在。运行中的 TUI（PID 12356）仍映射旧 v1.0.99 二进制（已改名 `grok2.exe.running-1.0.99-0341e6c8`），重启后加载 v1.0.101。回滚备份（旧 v1.0.99，hash `0341e6c8…`）：`grok2.exe.running-1.0.99-0341e6c8`、`grok.exe.bak-1.0.99-0341e6c8`、`agent.exe.bak-1.0.99-0341e6c8`。
 - 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.101」节）。最近：v1.0.101 pi-fff P1（全仓路径建议/通配符 grep 拦截/`→ Read` footer/描述引导）、v1.0.100 工具调用准确率加固（工具名别名/`read_file` 参数别名/未知工具建议/非法 JSON 归因）、v1.0.99 host 定时任务 S1–S3（`grok schedule`）。
 
 ## 文档地图（docs-local）
