@@ -220,7 +220,7 @@ async fn served_content_is_the_card_rg_gives() {
     );
     let (fs, mut received) = offering_fs(answer);
     let mut input = make_grep_input("needle");
-    input.glob = Some("a.txt".to_owned());
+    input.glob = Some(vec!["a.txt".to_owned()]);
 
     let served = run_both(&resources(tree.path(), Some(&fs)), input.clone()).await;
     let from_rg = run_both(&resources(tree.path(), None), input).await;
@@ -302,7 +302,7 @@ async fn truncated_result_the_card_cannot_show_runs_rg() {
     );
     let (fs, mut received) = offering_fs(answer);
     let mut input = make_grep_input("needle");
-    input.glob = Some("a.txt".to_owned());
+    input.glob = Some(vec!["a.txt".to_owned()]);
 
     let answered = run_both(&resources(tree.path(), Some(&fs)), input.clone()).await;
     let from_rg = run_both(&resources(tree.path(), None), input).await;
@@ -421,7 +421,8 @@ async fn request_describes_the_rg_call() {
     let resources = resources.into_shared();
     let input = GrepSearchInput {
         path: Some("five".to_owned()),
-        glob: Some("*.txt".to_owned()),
+        glob: Some(vec!["*.txt".to_owned(), "src/**/*.rs".to_owned()]),
+        exclude: Some(vec!["!vendor".to_owned(), "target/".to_owned()]),
         output_mode: Some(OutputMode::FilesWithMatches),
         context: Some(2),
         before_context: Some(1),
@@ -452,7 +453,13 @@ async fn request_describes_the_rg_call() {
         root_kind: RootKind::Directory,
         pattern: "needle".to_owned(),
         case: CaseSensitivity::Insensitive,
-        globs: vec!["*.txt".to_owned(), "!**/*.pem".to_owned()],
+        globs: vec![
+            "*.txt".to_owned(),
+            "src/**/*.rs".to_owned(),
+            "!vendor".to_owned(),
+            "!target/**".to_owned(),
+            "!**/*.pem".to_owned(),
+        ],
         file_type: Some("txt".to_owned()),
         multiline: MultilineMode::DotAll,
         context_before: 1,

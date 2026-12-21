@@ -2674,6 +2674,21 @@ fn extract_search_meta(tc: &acp::ToolCall) -> SearchInputMeta {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
     };
+    let list_field = |name: &str| -> Option<String> {
+        match raw.get(name)? {
+            serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+            serde_json::Value::Array(items) => {
+                let joined = items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (!joined.is_empty()).then_some(joined)
+            }
+            _ => None,
+        }
+    };
     let bool_field =
         |name: &str| -> bool { raw.get(name).and_then(|v| v.as_bool()).unwrap_or(false) };
     let output_mode_str = raw.get("output_mode").and_then(|v| v.as_str());
@@ -2683,7 +2698,7 @@ fn extract_search_meta(tc: &acp::ToolCall) -> SearchInputMeta {
         .filter(|p| p != ".");
     SearchInputMeta {
         path,
-        glob: str_field("glob"),
+        glob: list_field("glob"),
         output_mode: SearchOutputMode::from_str_opt(output_mode_str),
         case_insensitive: bool_field("-i"),
         file_type: str_field("type"),

@@ -149,6 +149,7 @@ Usage:
 - ${{ params.search.pattern }} is a regex: `log.*Error`, `function\s+\w+`, `TODO`
 - Default output is anchored content matches (no output-mode selector)
 - Use -A, -B, -C for context lines around matches
+- Use ${{ params.search.glob }} for one or more include globs and ${{ params.search.exclude }} to skip directories (e.g. vendor/, target/)
 - Only use '${{ params.search.type }}' or '${{ params.search.glob }}' when certain of the file type
 - Results are capped; truncated results show "at least" counts"#;
 

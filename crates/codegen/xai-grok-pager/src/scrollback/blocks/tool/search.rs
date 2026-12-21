@@ -51,7 +51,7 @@ impl SearchOutputMode {
 pub struct SearchInputMeta {
     /// Search path (subdirectory), if not workspace root.
     pub path: Option<String>,
-    /// Glob filter (e.g. `"*.rs"`).
+    /// Glob filter(s), e.g. `"*.rs"` or `"*.rs, *.toml"`.
     pub glob: Option<String>,
     pub output_mode: SearchOutputMode,
     pub case_insensitive: bool,

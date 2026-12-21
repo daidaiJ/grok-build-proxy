@@ -93,6 +93,8 @@ jobs:
           grep_streaming_body_matches_card_body
           body_streamer_matches_card_body
           inject_anchors_preserves_read_next_footer
+          grep_glob
+          request_describes_the_rg_call
       - name: Test path suggestions production
         run: cargo test --locked -p xai-grok-tools --test path_suggestions_production
       # One invocation on purpose: every cargo call resolves features over its

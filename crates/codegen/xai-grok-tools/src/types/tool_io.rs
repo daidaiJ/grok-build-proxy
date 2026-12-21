@@ -187,6 +187,7 @@ mod tests {
             pattern: "test".into(),
             path: None,
             glob: None,
+            exclude: None,
             output_mode: None,
             before_context: None,
             after_context: None,

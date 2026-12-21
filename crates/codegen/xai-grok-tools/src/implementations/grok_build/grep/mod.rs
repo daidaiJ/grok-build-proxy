@@ -58,6 +58,24 @@ pub enum OutputMode {
     Count,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrManyStrings {
+    One(String),
+    Many(Vec<String>),
+}
+
+fn deserialize_opt_string_or_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<OneOrManyStrings>::deserialize(deserializer)?;
+    Ok(value.map(|value| match value {
+        OneOrManyStrings::One(item) => vec![item],
+        OneOrManyStrings::Many(items) => items,
+    }))
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct GrepSearchInput {
     #[schemars(
@@ -71,9 +89,24 @@ pub struct GrepSearchInput {
     pub path: Option<String>,
 
     #[schemars(
-        description = r#"Glob pattern (rg --glob GLOB -- PATH) to filter files (e.g. "*.js", "*.{ts,tsx}")."#
+        description = r#"Glob pattern(s) to include (rg --glob), e.g. ["src/**/*.rs", "crates/**/*.rs"]. A leading "!" excludes; a trailing "/" is treated as a directory prefix."#
     )]
-    pub glob: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_string_or_vec"
+    )]
+    pub glob: Option<Vec<String>>,
+
+    #[schemars(
+        description = r#"Glob pattern(s) to exclude (rg --glob "!PATTERN"), e.g. ["vendor/**", "target/**"]. A leading "!" is optional."#
+    )]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_string_or_vec"
+    )]
+    pub exclude: Option<Vec<String>>,
 
     /// Accepted on the wire when present; omitted from the JSON schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,6 +287,7 @@ impl crate::types::tool_metadata::ToolMetadata for GrepTool {
 - Prefer a concrete substring or identifier; patterns that match every line (e.g. `.*`, `.`) are rejected. For multiple aliases or renamed symbols, use regex alternation `a|b`.
 - Lines already shown here do not need another read_file unless you need more context.
 - Respects .gitignore unless you pass a broad glob like '--glob *'.
+- Use ${{ params.search.glob }} for one or more include globs, and ${{ params.search.exclude }} to skip directories such as vendor/, target/, or dist/.
 - Only filter by '${{ params.search.type }}' or '${{ params.search.glob }}' when you are sure of the file type; import paths may not match source file types (.js vs .ts).
 - Output is ripgrep-style: ':' marks match lines, '-' marks context lines, grouped by file. Large results are capped and report "at least" counts."#
     }
@@ -623,6 +657,51 @@ fn reject_match_all_pattern(pattern: &str) -> Option<String> {
     ))
 }
 
+/// Normalize a user glob token into an `rg --glob` argument.
+/// `exclude` forces a `!` prefix; leading `!` on the raw token also excludes
+/// (idempotent), trailing `/` becomes a `/**` directory prefix.
+fn normalize_glob_token(raw: &str, exclude: bool) -> Option<String> {
+    let mut token = raw.trim();
+    let mut negated = exclude;
+    while let Some(rest) = token.strip_prefix('!') {
+        negated = true;
+        token = rest.trim_start();
+    }
+    if token.is_empty() {
+        return None;
+    }
+    let token = token.replace('\\', "/");
+    let token = token.trim_start_matches("./").trim_start_matches('/');
+    let directory_prefix = token.ends_with('/');
+    let token = token.trim_end_matches('/');
+    if token.is_empty() {
+        return None;
+    }
+    let pattern = if directory_prefix {
+        format!("{token}/**")
+    } else {
+        token.to_string()
+    };
+    Some(if negated { format!("!{pattern}") } else { pattern })
+}
+
+/// User include globs (in order, keeping embedded `!` exclusions), then
+/// explicit `exclude` patterns.
+fn normalize_glob_filters(input: &GrepSearchInput) -> Vec<String> {
+    let mut globs = Vec::new();
+    for raw in input.glob.iter().flatten() {
+        if let Some(glob) = normalize_glob_token(raw, false) {
+            globs.push(glob);
+        }
+    }
+    for raw in input.exclude.iter().flatten() {
+        if let Some(glob) = normalize_glob_token(raw, true) {
+            globs.push(glob);
+        }
+    }
+    globs
+}
+
 /// Resolve resources, then take the file system's offer or spawn ripgrep; `Early`
 /// for pre-read short-circuits. Shared by `run` and `execute`.
 async fn prepare_grep(
@@ -720,11 +799,8 @@ async fn prepare_grep(
     // Managed Read-deny globs become ripgrep excludes so a search never reads a policy-forbidden path — whether reached by a recursive walk or by
     // a `glob` arg that targets a denied file. Added AFTER the caller's `--glob` so the exclude wins (ripgrep applies the last matching glob). An
     // explicitly-passed denied `path` is blocked earlier by the permission manager (ripgrep searches explicit paths even against excludes).
-    let globs: Vec<String> = input
-        .glob
-        .iter()
-        .filter(|glob| !glob.is_empty())
-        .cloned()
+    let globs: Vec<String> = normalize_glob_filters(input)
+        .into_iter()
         .chain(deny_read_globs.iter().map(|deny| format!("!{deny}")))
         .collect();
     let args = RgArgs {
@@ -799,6 +875,7 @@ mod tests {
             pattern: pattern.to_string(),
             path: None,
             glob: None,
+            exclude: None,
             output_mode: None,
             before_context: None,
             after_context: None,
@@ -934,17 +1011,22 @@ mod tests {
                 ("pattern".to_string(), "query".to_string()),
                 ("type".to_string(), "filetype".to_string()),
                 ("glob".to_string(), "include".to_string()),
+                ("exclude".to_string(), "omit".to_string()),
             ]),
         )]);
         let rendered = TemplateRenderer::new(tools, params)
             .render(ToolMetadata::description_template(&GrepTool))
             .unwrap();
         assert!(
-            rendered.contains("'filetype'") && rendered.contains("'include'"),
+            rendered.contains("'filetype'")
+                && rendered.contains("'include'")
+                && rendered.contains("omit"),
             "renamed search params must appear:\n{rendered}"
         );
         assert!(
-            !rendered.contains("'type'") && !rendered.contains("'glob'"),
+            !rendered.contains("'type'")
+                && !rendered.contains("'glob'")
+                && !rendered.contains("params.search.exclude"),
             "canonical search param names must not remain after rename:\n{rendered}"
         );
     }
@@ -990,6 +1072,92 @@ mod tests {
                 "pattern {pattern:?} must be allowed"
             );
         }
+    }
+
+    #[test]
+    fn grep_glob_input_accepts_string_and_array() {
+        let one: GrepSearchInput = serde_json::from_str(
+            r#"{"pattern":"foo","glob":"*.rs","exclude":"vendor/"}"#,
+        )
+        .unwrap();
+        assert_eq!(one.glob, Some(vec!["*.rs".to_string()]));
+        assert_eq!(one.exclude, Some(vec!["vendor/".to_string()]));
+
+        let many: GrepSearchInput = serde_json::from_str(
+            r#"{"pattern":"foo","glob":["*.rs","*.toml"],"exclude":["!vendor","target/"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            many.glob,
+            Some(vec!["*.rs".to_string(), "*.toml".to_string()])
+        );
+        assert_eq!(
+            many.exclude,
+            Some(vec!["!vendor".to_string(), "target/".to_string()])
+        );
+
+        let empty: GrepSearchInput =
+            serde_json::from_str(r#"{"pattern":"foo","glob":null,"exclude":null}"#).unwrap();
+        assert!(empty.glob.is_none());
+        assert!(empty.exclude.is_none());
+    }
+
+    #[test]
+    fn grep_glob_normalization_handles_excludes_and_prefixes() {
+        let mut input = make_grep_input("foo");
+        input.glob = Some(vec![
+            " src/**/*.rs ".to_string(),
+            "!vendor".to_string(),
+            "./build/".to_string(),
+            String::new(),
+        ]);
+        input.exclude = Some(vec![
+            "target/".to_string(),
+            "!!dist".to_string(),
+            "node_modules".to_string(),
+            "  ".to_string(),
+        ]);
+        assert_eq!(
+            normalize_glob_filters(&input),
+            vec![
+                "src/**/*.rs",
+                "!vendor",
+                "build/**",
+                "!target/**",
+                "!dist",
+                "!node_modules",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_glob_filters_multi_include_and_exclude() {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        fs::create_dir_all(tmp.path().join("vendor")).unwrap();
+        fs::create_dir_all(tmp.path().join("target")).unwrap();
+        fs::write(tmp.path().join("src/main.rs"), "needle main\n").unwrap();
+        fs::write(tmp.path().join("src/app.ts"), "needle app\n").unwrap();
+        fs::write(tmp.path().join("vendor/lib.rs"), "needle vendor\n").unwrap();
+        fs::write(tmp.path().join("target/gen.rs"), "needle target\n").unwrap();
+
+        let mut resources = Resources::new();
+        resources.insert(Cwd(tmp.path().to_path_buf()));
+        let mut input = make_grep_input("needle");
+        input.glob = Some(vec!["*.rs".to_string(), "*.ts".to_string()]);
+        input.exclude = Some(vec!["vendor/".to_string(), "target".to_string()]);
+        let out = String::from_utf8_lossy(
+            &xai_tool_runtime::Tool::run(&GrepTool, test_ctx(resources.into_shared()), input)
+                .await
+                .unwrap()
+                .stdout,
+        )
+        .into_owned();
+
+        assert!(out.contains("main.rs"), "{out}");
+        assert!(out.contains("app.ts"), "{out}");
+        assert!(!out.contains("vendor"), "{out}");
+        assert!(!out.contains("target"), "{out}");
     }
 
     #[tokio::test]
@@ -1123,7 +1291,7 @@ mod tests {
             resources.insert(Cwd(tmp.path().to_path_buf()));
             resources.insert(DenyReadGlobs(deny.iter().map(|s| s.to_string()).collect()));
             let mut input = make_grep_input("FAKE");
-            input.glob = glob.map(str::to_string);
+            input.glob = glob.map(|glob| vec![glob.to_string()]);
             (resources, input)
         };
         let run = |resources: Resources, input| async {
@@ -1429,6 +1597,7 @@ mod tests {
                     pattern: String::new(),
                     path: None,
                     glob: None,
+                    exclude: None,
                     output_mode: None,
                     before_context: None,
                     after_context: None,
@@ -1467,6 +1636,7 @@ mod tests {
                     pattern: String::new(),
                     path: None,
                     glob: None,
+                    exclude: None,
                     output_mode: None,
                     before_context: None,
                     after_context: None,
@@ -1503,6 +1673,7 @@ mod tests {
                 pattern: "secret_value".to_string(),
                 path: Some("subdir".to_string()),
                 glob: None,
+                exclude: None,
                 output_mode: None,
                 before_context: None,
                 after_context: None,
