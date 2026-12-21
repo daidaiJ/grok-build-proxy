@@ -57,6 +57,11 @@ impl RgArgs<'_> {
             globs,
         } = self;
         let mut cmd = Command::new(program);
+        // Relative `--glob` patterns resolve against the process cwd; align it
+        // with the search root because `root` is passed as an absolute path.
+        if root.is_dir() {
+            cmd.current_dir(root);
+        }
         cmd.arg("--heading")
             .arg("--with-filename")
             .arg("--line-number")

@@ -1136,18 +1136,21 @@ mod tests {
         fs::create_dir_all(tmp.path().join("src")).unwrap();
         fs::create_dir_all(tmp.path().join("vendor")).unwrap();
         fs::create_dir_all(tmp.path().join("target")).unwrap();
+        fs::create_dir_all(tmp.path().join("other")).unwrap();
         fs::write(tmp.path().join("src/main.rs"), "needle main\n").unwrap();
         fs::write(tmp.path().join("src/app.ts"), "needle app\n").unwrap();
         fs::write(tmp.path().join("vendor/lib.rs"), "needle vendor\n").unwrap();
         fs::write(tmp.path().join("target/gen.rs"), "needle target\n").unwrap();
+        fs::write(tmp.path().join("other/extra.rs"), "needle extra\n").unwrap();
 
         let mut resources = Resources::new();
         resources.insert(Cwd(tmp.path().to_path_buf()));
+        let resources = resources.into_shared();
         let mut input = make_grep_input("needle");
         input.glob = Some(vec!["*.rs".to_string(), "*.ts".to_string()]);
         input.exclude = Some(vec!["vendor/".to_string(), "target".to_string()]);
         let out = String::from_utf8_lossy(
-            &xai_tool_runtime::Tool::run(&GrepTool, test_ctx(resources.into_shared()), input)
+            &xai_tool_runtime::Tool::run(&GrepTool, test_ctx(Arc::clone(&resources)), input)
                 .await
                 .unwrap()
                 .stdout,
@@ -1156,6 +1159,22 @@ mod tests {
 
         assert!(out.contains("main.rs"), "{out}");
         assert!(out.contains("app.ts"), "{out}");
+        assert!(out.contains("extra.rs"), "{out}");
+        assert!(!out.contains("vendor"), "{out}");
+        assert!(!out.contains("target"), "{out}");
+
+        let mut input = make_grep_input("needle");
+        input.glob = Some(vec!["src/**/*.rs".to_string()]);
+        let out = String::from_utf8_lossy(
+            &xai_tool_runtime::Tool::run(&GrepTool, test_ctx(resources), input)
+                .await
+                .unwrap()
+                .stdout,
+        )
+        .into_owned();
+        assert!(out.contains("main.rs"), "{out}");
+        assert!(!out.contains("app.ts"), "{out}");
+        assert!(!out.contains("extra.rs"), "{out}");
         assert!(!out.contains("vendor"), "{out}");
         assert!(!out.contains("target"), "{out}");
     }
