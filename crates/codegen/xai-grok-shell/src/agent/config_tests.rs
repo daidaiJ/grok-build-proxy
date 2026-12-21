@@ -6836,6 +6836,7 @@ fn clear_runtime_env_vars() {
     unsafe {
         std::env::remove_var("GROK_SUBAGENTS");
         std::env::remove_var("GROK_RESPECT_GITIGNORE");
+        std::env::remove_var("GROK_PATH_NOT_FOUND_HINTS");
         std::env::remove_var("GROK_WEB_SEARCH_MODEL");
         std::env::remove_var("GROK_SESSION_SUMMARY_MODEL");
         std::env::remove_var("GROK_CURSOR_SKILLS_ENABLED");
@@ -6922,7 +6923,7 @@ fn resolve_runtime_fields_interactive_defaults() {
         cfg.session_summary_model,
         Some(crate::models::default_session_summary_model().to_owned())
     );
-    assert!(!cfg.path_not_found_hints);
+    assert!(cfg.path_not_found_hints);
 }
 #[test]
 #[serial]
@@ -7131,6 +7132,73 @@ fn resolve_runtime_fields_path_hints_from_remote() {
         storage_mode: None,
     });
     assert!(cfg.path_not_found_hints);
+}
+#[test]
+#[serial]
+fn resolve_runtime_fields_path_hints_remote_off_and_local_override() {
+    clear_runtime_env_vars();
+    let raw = empty_config();
+    let remote_off = crate::util::config::RemoteSettings {
+        path_not_found_hints: Some(false),
+        ..Default::default()
+    };
+    let mut cfg = Config::new_from_toml_cfg(&raw).unwrap();
+    cfg.resolve_runtime_fields(&RuntimeResolutionContext {
+        raw_config: &raw,
+        remote_settings: Some(&remote_off),
+        is_headless: false,
+        cli_subagents: None,
+        cli_web_search_model: None,
+        cli_session_summary_model: None,
+        memory_enabled_override: None,
+        disable_web_search: false,
+        todo_gate: false,
+        laziness_debug_log: None,
+        storage_mode: None,
+    });
+    assert!(!cfg.path_not_found_hints, "remote false disables hints");
+
+    let toml_on: toml::Value =
+        toml::from_str("[tools]\npath_not_found_hints = true").unwrap();
+    let mut cfg = Config::new_from_toml_cfg(&toml_on).unwrap();
+    cfg.resolve_runtime_fields(&RuntimeResolutionContext {
+        raw_config: &toml_on,
+        remote_settings: Some(&remote_off),
+        is_headless: false,
+        cli_subagents: None,
+        cli_web_search_model: None,
+        cli_session_summary_model: None,
+        memory_enabled_override: None,
+        disable_web_search: false,
+        todo_gate: false,
+        laziness_debug_log: None,
+        storage_mode: None,
+    });
+    assert!(cfg.path_not_found_hints, "local [tools] overrides remote");
+
+    let remote_on = crate::util::config::RemoteSettings {
+        path_not_found_hints: Some(true),
+        ..Default::default()
+    };
+    let toml_off: toml::Value =
+        toml::from_str("[tools]\npath_not_found_hints = false").unwrap();
+    let mut cfg = Config::new_from_toml_cfg(&toml_off).unwrap();
+    cfg.resolve_runtime_fields(&RuntimeResolutionContext {
+        raw_config: &toml_off,
+        remote_settings: Some(&remote_on),
+        is_headless: false,
+        cli_subagents: None,
+        cli_web_search_model: None,
+        cli_session_summary_model: None,
+        memory_enabled_override: None,
+        disable_web_search: false,
+        todo_gate: false,
+        laziness_debug_log: None,
+        storage_mode: None,
+    });
+    assert!(!cfg.path_not_found_hints, "local [tools] can disable hints");
+    cfg.apply_path_not_found_hints_remote(Some(true));
+    assert!(!cfg.path_not_found_hints, "remote refresh keeps local override");
 }
 #[test]
 #[serial]

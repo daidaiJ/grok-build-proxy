@@ -1829,13 +1829,11 @@ async fn build_lsp_backend_from_registry(
         let mut cfg = self.cfg.borrow_mut();
         cfg.remote_settings = Some(settings);
         crate::util::config::sync_campaign_fields(&mut cfg);
-        if let Some(v) = cfg
+        let remote_path_not_found_hints = cfg
             .remote_settings
             .as_ref()
-            .and_then(|s| s.path_not_found_hints)
-        {
-            cfg.path_not_found_hints = v;
-        }
+            .and_then(|s| s.path_not_found_hints);
+        cfg.apply_path_not_found_hints_remote(remote_path_not_found_hints);
     }
     /// Stores settings and fans out side effects via [`Self::on_remote_settings_changed`].
     /// Shared tail for callers that do not also re-init the telemetry client (those use [`Self::refresh_remote_settings`]).

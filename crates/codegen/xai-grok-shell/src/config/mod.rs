@@ -657,6 +657,10 @@ pub struct ToolsConfig {
     /// When `true`, all tools (including `read_file`) filter gitignored files.
     /// When `false` (default), each tool picks its own default.
     pub respect_gitignore: bool,
+    /// Local override for path-not-found hints: `[tools] path_not_found_hints`
+    /// or `GROK_PATH_NOT_FOUND_HINTS` (env wins). `None` defers to remote
+    /// settings, then the default (on).
+    pub path_not_found_hints: Option<bool>,
     /// Restrict tools whose xAI API requires server-side artifact storage (currently just the video tools).
     /// Without a valid `[tools.zdr_video_output_s3]` bucket they stay advertised but return setup guidance at call time.
     /// Intended for ZDR-bound teams via `~/.grok/managed_config.toml`. Defaults to `false`.
@@ -679,6 +683,9 @@ impl ToolsConfig {
                 .and_then(|t| t.get("respect_gitignore"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            path_not_found_hints: tools
+                .and_then(|t| t.get("path_not_found_hints"))
+                .and_then(|v| v.as_bool()),
             disable_zdr_incompatible_tools: tools
                 .and_then(|t| t.get("disable_zdr_incompatible_tools"))
                 .and_then(|v| v.as_bool())
@@ -723,6 +730,15 @@ impl ToolsConfig {
             }
             Ok("1") | Ok("true") => {
                 result.respect_gitignore = true;
+            }
+            _ => {}
+        }
+        match std::env::var("GROK_PATH_NOT_FOUND_HINTS").as_deref() {
+            Ok("0") | Ok("false") => {
+                result.path_not_found_hints = Some(false);
+            }
+            Ok("1") | Ok("true") => {
+                result.path_not_found_hints = Some(true);
             }
             _ => {}
         }

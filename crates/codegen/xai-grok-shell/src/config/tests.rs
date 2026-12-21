@@ -2228,11 +2228,45 @@ fn with_tools_env<T>(
     with_env_var_opt(
         "GROK_RESPECT_GITIGNORE",
         respect_gitignore,
-        || with_env_var_opt("GROK_DISABLE_ZDR_INCOMPATIBLE_TOOLS", disable_zdr, f),
+        || {
+            with_env_var_opt("GROK_DISABLE_ZDR_INCOMPATIBLE_TOOLS", disable_zdr, || {
+                with_env_var_opt("GROK_PATH_NOT_FOUND_HINTS", None, f)
+            })
+        },
     )
+}
+fn with_path_hints_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+    let _guard = TOOLS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    with_env_var_opt("GROK_PATH_NOT_FOUND_HINTS", value, || {
+        with_env_var_opt("GROK_RESPECT_GITIGNORE", None, || {
+            with_env_var_opt("GROK_DISABLE_ZDR_INCOMPATIBLE_TOOLS", None, f)
+        })
+    })
 }
 fn without_grok_respect_gitignore<T>(f: impl FnOnce() -> T) -> T {
     with_tools_env(None, None, f)
+}
+#[test]
+fn tools_config_path_hints_resolve_toml_and_env() {
+    with_path_hints_env(None, || {
+        let config = toml::Value::Table(toml::map::Map::new());
+        assert_eq!(ToolsConfig::resolve(&config).path_not_found_hints, None);
+        let config: toml::Value =
+            toml::from_str("[tools]\npath_not_found_hints = true").unwrap();
+        assert_eq!(
+            ToolsConfig::resolve(&config).path_not_found_hints,
+            Some(true)
+        );
+    });
+    with_path_hints_env(Some("false"), || {
+        let config: toml::Value =
+            toml::from_str("[tools]\npath_not_found_hints = true").unwrap();
+        assert_eq!(
+            ToolsConfig::resolve(&config).path_not_found_hints,
+            Some(false),
+            "env must override TOML"
+        );
+    });
 }
 fn with_grok_respect_gitignore<T>(value: &str, f: impl FnOnce() -> T) -> T {
     with_tools_env(Some(value), None, f)

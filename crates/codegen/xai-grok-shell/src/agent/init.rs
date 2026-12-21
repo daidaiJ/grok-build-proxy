@@ -447,11 +447,11 @@ fn resolve_config(
         tracing::info!("Writeback is disabled: requires auth with grok.com");
         cfg.storage_mode = StorageMode::Local;
     }
-    if let Some(rs) = cfg.remote_settings.as_ref()
-        && let Some(v) = rs.path_not_found_hints
-    {
-        cfg.path_not_found_hints = v;
-    }
+    let remote_path_not_found_hints = cfg
+        .remote_settings
+        .as_ref()
+        .and_then(|rs| rs.path_not_found_hints);
+    cfg.apply_path_not_found_hints_remote(remote_path_not_found_hints);
     cfg
 }
 /// Initialize process-level singletons (deployment sync, built-in metadata,

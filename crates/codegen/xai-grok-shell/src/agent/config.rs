@@ -1228,10 +1228,13 @@ pub struct Config {
     #[serde(skip)]
     pub zdr_video_output_s3:
         Option<xai_grok_tools::implementations::grok_build::video_gen::ZdrVideoOutputS3Config>,
-    /// Whether to enrich path-not-found errors with CWD reminders, "dropped repo folder" correction, and similar-name suggestions. Default `false`. Enabled via remote settings.
+    /// Whether to enrich path-not-found errors with CWD reminders, "dropped repo folder" correction, and similar-name suggestions. Default `true`; local `[tools] path_not_found_hints` / `GROK_PATH_NOT_FOUND_HINTS` beats remote settings.
     /// Serialized to `config.json` on GCS so traces can distinguish which sessions had path-not-found hints active.
     #[serde(default)]
     pub path_not_found_hints: bool,
+    /// Local override for `path_not_found_hints` resolved from `[tools]` / env at runtime; remote settings apply only when this is `None`.
+    #[serde(skip)]
+    pub path_not_found_hints_override: Option<bool>,
     /// Whether to fetch managed MCP configs from the managed connectors service at startup.
     /// Resolved by [`crate::config::ManagedMcpsConfig::resolve`].
     /// Precedence: env var > config.toml > remote settings > default (off in headless, on in interactive).
@@ -1484,7 +1487,8 @@ impl Default for Config {
             respect_gitignore: false,
             disable_zdr_incompatible_tools: false,
             zdr_video_output_s3: None,
-            path_not_found_hints: false,
+            path_not_found_hints: true,
+            path_not_found_hints_override: None,
             memory_enabled_override: None,
             cli_subagents: None,
             memory_config: None,
@@ -1961,6 +1965,13 @@ impl Config {
             remote.and_then(|r| r.workflow_max_concurrent_agents),
         );
     }
+    /// Resolve path-not-found hints: local `[tools]`/env override > remote setting > default on.
+    pub fn apply_path_not_found_hints_remote(&mut self, remote: Option<bool>) {
+        self.path_not_found_hints = self
+            .path_not_found_hints_override
+            .or(remote)
+            .unwrap_or(true);
+    }
     /// Resolve all `#[serde(skip)]` runtime fields that have resolver functions.
     /// Call immediately after `new_from_toml_cfg()`. Fields resolved: subagents base layers (6 fields) via `SubagentsConfig::resolve` respect_gitignore via `ToolsConfig::resolve` disable_zdr_incompatible_tools via `ToolsConfig::resolve` media_gen_batch_limits via `ToolsConfig::resolve_max_parallel_*` managed_mcps_enabled via `ManagedMcpsConfig::resolve` web_search_model / session_summary_model / image_description_model / prompt_suggest_model_pin via `ModelOverrideConfig::resolve` memory_config via typed `Config::resolve_memory` disable_web_search (CLI flag ORed with config.toml) storage_mode via `StorageMode::resolve` path_not_found_hints from remote_settings
     /// Note: `worktree_type` is resolved directly in `MvpAgent::new` via `resolve_worktree_type` since it's an agent-level field, not a Config field.
@@ -2087,9 +2098,11 @@ impl Config {
         self.laziness_debug_log = ctx.laziness_debug_log.map(std::path::Path::to_path_buf);
         self.storage_mode =
             crate::config::StorageMode::resolve(ctx.storage_mode, ctx.remote_settings);
-        if let Some(v) = ctx.remote_settings.and_then(|s| s.path_not_found_hints) {
-            self.path_not_found_hints = v;
-        }
+        self.path_not_found_hints_override = tools.path_not_found_hints;
+        self.apply_path_not_found_hints_remote(
+            ctx.remote_settings
+                .and_then(|s| s.path_not_found_hints),
+        );
         self.compat_resolved = xai_grok_config::compat::resolve_compat_config(
             &self.compat,
             &xai_grok_config::compat::CompatEnv::from_process(),
