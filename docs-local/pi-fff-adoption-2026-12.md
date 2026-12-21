@@ -109,6 +109,25 @@
 - CI：build `50631752675` 双绿（Linux + Windows）；release `50636705941` 4 资产；本机三处部署 v1.0.101 `5c7ee998…`。详见 `docs-local/PATCHES.md` v1.0.101 节。
 - 待办：活体 TUI 重启验收；P2 候选（`find_files` 延迟工具、frecency/git 排序、grep `exclude`/多 glob、索引/daemon 卫生）开工前先问用户。
 
+### 3.2 活体验收（v1.0.101，2026-12-21）
+
+- **版本确认：** `grok2 --version` = `grok2 1.0.101 (54317e844b81)`；运行中 TUI 进程 PID 3736/14092，路径 `D:\tool\cli\grok2.exe`（新会话已加载 v1.0.101）。
+- **通过：**
+  - `grep` 空串与 `.*` 均在进入路径检查/`rg` 前被拦截，返回 `Pattern '…' matches every line. Pass a concrete substring or identifier...`。
+  - Content 模式 footer 生效：单文件返回 `→ Read …/path_suggestions.rs:74 (only match)`；多文件声明行返回 `→ Read …/spawn.rs:15 (definition found)`，位于 `</workspace_result>` 之后。
+  - `grep` 描述含具体子串/交替/footer 引导；`read_file` 描述含路径候选引导。
+- **未通过 / 阻断：**
+  - 路径错误（如 `path_suggestion.rs` 少一个 `s`、`does_not_exist_dir`）只返回裸 `Error: … does not exist.`，无 `Note: current working directory`、无 `Similar paths in repository`。根因：`Config.path_not_found_hints` 默认 `false` 且仅由 remote settings 开启，本地/第三方端点未下发，导致 P1-1 在活体不可触发。
+  - `hashline_grep` 未在当前会话工具面暴露，footer 保留仅由 CI 单测 `inject_anchors_preserves_read_next_footer` 覆盖。
+- **修复（随本期发版）：** `[tools] path_not_found_hints` 与 `GROK_PATH_NOT_FOUND_HINTS` 可本地覆盖，默认改为开启，优先级 env > `[tools]` > remote > 默认 on；重启 TUI 后复验全仓候选。
+
+### 3.3 一期实现（grep `exclude` / 多 glob）
+
+- `GrepSearchInput`：`glob` 改为 `Option<Vec<String>>`、新增 `exclude: Option<Vec<String>>`；两者仍兼容单个字符串（自定义反序列化），schema 暴露数组。
+- 归一化：`!` 前缀转为排除（`exclude` 与 `glob` 内均支持、重复 `!` 幂等），去首尾空白/`./`/前导 `/`，反斜杠转 `/`，尾部 `/` 转 `/**` 目录前缀；用户 glob 顺序保留，排除模式在其后，read-deny globs 最后（deny 仍优先）。
+- 传入 `RgArgs`、content-search offer、`hashline_grep`（共享输入）与 pager 解析（数组 glob 展示为逗号分隔）；`grep`/`hashline_grep` 描述补充 glob/exclude 引导。
+- 测试：`grep_glob_input_accepts_string_and_array`、`grep_glob_normalization_handles_excludes_and_prefixes`、`grep_glob_filters_multi_include_and_exclude`、`request_describes_the_rg_call`（含 exclude 归一与 deny 顺序），以及隐藏项覆盖本地/remote 优先级；`build.yml` Linux 过滤步骤加入 `grep_glob`、`request_describes_the_rg_call`。
+
 ## 4. P2 候选（P1 之后评估，开工前问用户）
 
 - **`find_files` 延迟工具**：复用 `xai-fuzzy-file-search`（nucleo + ignore 已有 daemon/结果结构），工具面可注册进 `crates/codegen/xai-grok-shell/src/session/tool_index.rs` 的 `DEFERRED_BUILTIN_TOOLS` 避免常驻 schema；若加 cursor，参考 ff-labs 的有界缓存 + 查询参数绑定 + 过期提示（并修 #825 per-file cap 与 page size 解耦问题）。
