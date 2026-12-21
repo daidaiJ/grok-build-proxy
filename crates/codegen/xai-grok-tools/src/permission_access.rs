@@ -14,7 +14,7 @@ impl From<&crate::types::ToolInput> for AccessKind {
             ToolInput::Lsp(l) => AccessKind::Read(l.file_path.clone()),
             ToolInput::Grep(g) => AccessKind::Grep {
                 path: g.path.clone(),
-                glob: g.glob.clone(),
+                glob: g.glob.as_ref().map(|globs| globs.join(",")),
             },
             ToolInput::CodexGrepFiles(g) => AccessKind::Grep {
                 path: g.path.clone(),
