@@ -2,6 +2,7 @@
 
 > 仓库: https://github.com/MiniMax-AI/minimax-code
 > 本地克隆: `D:/CODE/ai/minimax-code` · 分析基准 commit: `30dd6f27`（2026-09-19）
+> 最新快照: `83d6ef82`（2026-12-18，v0.8.5+8）· 可吸收特性整理见 [minimax-code-2026-12](../../minimax-code-2026-12/README.md)
 > 语言栈: TypeScript / pnpm · 架构血缘: **自研产品层 + vendored pi 生态**（pi-mono 在 `third_party/`，TUI engine 为 pi-tui 0.84.2 受控 fork）
 > 分析日期: 2026-09-19 · 范围: TUI 层与 agent 通用优化（browser-core/local-runtime 细节/mcode-tools-host 未覆盖）
 > 引入评估见 [../ADOPTION.md](../ADOPTION.md)

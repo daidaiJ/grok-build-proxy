@@ -1,0 +1,181 @@
+# MiniMax Code 最新源码可吸收特性（v0.8.5+8，83d6ef8）
+
+> 快照：`D:/CODE/ai/minimax-code`，HEAD `83d6ef82`（2026-12-18），`package.json` v0.8.5，v0.8.5 后 8 个提交；相对 2026-09-19 的旧基线 `30dd6f27` 共 181 个提交。
+> 对照：本仓 v1.0.102（codemode 已随 v1.0.91–99 落地；H1 safe-point 插话已随 v1.0.89 落地）。
+> 方法：只读源码与提交说明，未在 MiniMax 仓库执行构建或测试。上层技术报告与评测结论见 [minimax-harness-efficiency-2026-12](../minimax-harness-efficiency-2026-12/README.md)；本仓 codemode 现状见 [codemode-port](../codemode-port/README.md)。本文只记录最新代码里值得落到本仓的机制、与本仓现状的差距和落地顺序。
+
+## 0. 结论
+
+第一梯队（机制清晰、与本仓当前短板直接对应）：
+
+1. **流内回复循环守卫**：在单次回复流中按行/句/词窗口识别“Now. Writing. Go.”式重复，提前终止，避免烧到输出上限。本仓现有 `loop_detect` 只做跨步骤整段文本哈希重复。
+2. **循环检测补信号并纳入 PTC 子调用**：同错族、进度不变、轮询区分、预期失败豁免，以及把 `codemode` 内嵌套工具调用投影成检测步骤。
+3. **codemode 收尾四件套**：压缩后 PTC 提醒 + store 键摘要、返回值结构化缩短与落盘、`save_run_code_script` 保存复用、store 改为按 turn 持久化并在 rewind/fork 时重建。
+4. **运行中 LLM 抢占（steer preemption）**：用户新消息到达时中止尚未交付可见输出的在途模型请求，丢弃半成品，带上说明从同一 transcript 重发；已交付时退回 safe-point 插话。
+
+第二梯队（按需开启）：
+
+- **缓存感知压缩模型选择**：主模型缓存还热时继续用主模型走共享前缀，缓存过期/独立请求/换模型时才切到专用压缩模型。
+- **技能目录描述优先级**：始终保留全部技能名，描述按 30 天半衰使用度 + 7 天新技能保护 + 内置层分配，再按窗口冻结。
+- **search_tool 查询面补齐**：`select:` 精确名、`regex`、`namespace`、分页与 32 KiB 响应上限、`mcp__<server>` 列表；窗口内冻结声明并在压缩后恢复可用性通知。
+- **媒体请求上限与拒收记忆**：请求副本只保留最新 N 张图（默认 20，按模型覆盖），记住被拒媒体与数量限制，阶梯重发；Claude 系带签名 thinking 的前缀绑定保护。
+- **编辑行号前缀失败重试**：仅在 oldText 未命中且本身带合法行号时剥离 `N→` 前缀，避开 TSV 数字列与 `replace_all`。
+
+## 1. 第一梯队
+
+### 1.1 流内回复循环守卫
+
+**源码：** `packages/agent-core/src/pi-turn-runner/llm-reply-loop-guard.ts`，在 `llm-retry.ts` 中对每个物理尝试的流式事件喂入。
+
+**机制：**
+
+- 读 `thinking_delta` / `text_delta`，边流边切成行与句，维护 256 个单位的窗口；窗口内不同单位不超过 16 个即判定为循环（`LOOP_WINDOW = 256`、`LOOP_DISTINCT = 16`）。
+- 不含字母/数字/emoji 的单位（花括号、分隔线、纯十六进制/数字行）不计数，代码、表格、日志因此不易误报。
+- 无断点的连续重复（`mcp mcp mcp…`、连续 emoji）走另一条规则：单个单位长到 4096 字符或连续 3 个超长单位且不同词不超过 8 个（`UNIT_MOST`、`RUN_ON_UNITS`）。纯符号串只有在“一小段精确重复”时才算，避开摩斯码/Brainfuck 这类合法输出。
+- emoji 按一个词计数，覆盖“卡在同一个表情”的场景。
+- 命中后终止本次流，错误消息只引用少量不同单位（最多 6 个，每个截短），提示用户重问；不保存半截回复。
+
+**本仓现状与差距：** `crates/codegen/xai-grok-shell/src/session/acp_session_impl/loop_detect.rs` 的 `TextStreak` 在每个 sampling step 结束后对完整文本做哈希，连续 3 次相同才提醒、5 次硬停，且忽略少于 50 字符的短文本。它抓不到单次回复内部逐字流出的“短句轮播”。BYOK 又没有 xAI 服务端 `doom_loop` SSE，因此这条缺口落在客户端。
+
+**建议：**
+
+- 在 sampler 流消费者处挂一个按物理尝试重置的守卫，先以 record-only 模式接 `/loop-detect`/统计账本，确认无正常代码/表格误报后开启终止。
+- 移植时保留原文件里的 MIT 归属说明（THIRD_PARTY_NOTICES）。
+- 验收：正常代码、表格、日志、摩斯码/连续符号不触发；`Now.`/`Writing.` 类回复在远早于 max tokens 时停止并给出可读错误；`/stats` 能区分 reasoning 与正文两类命中。
+
+### 1.2 循环检测补信号 + PTC 子调用
+
+**源码：** `packages/agent-modules/runaway-guard/src/{contracts,signals,guard,production-tool-policy}.ts`、`packages/agent-extension/src/runaway-guard.ts`。
+
+**机制：**
+
+- 六类信号：`exact_action_repeat`、`exact_result_repeat`、`same_error_family`、`abab_action_cycle`、`polling_repeat`、`unchanged_progress_repeat`（`contracts.ts:3`）。
+- 每个工具可声明策略：`detect` / `polling` / `exempt`；`projectActionKey` 去掉 timeout 等传输参数；`isExpectedResult` 把预期失败排除出错误连击；`projectProgress` 提供 `loopKey`、`progressKey`、`newFacts`、`stateChanged`、`artifactChanged`，轮询可带单调游标 `cursor`。
+- `projectChildSteps` 从父工具的可信结构化结果里读取子调用（例如 PTC `run_code` 的嵌套调用），按子工具自己的策略计入循环；子调用缺少参数时只按错误码/错误族归类，不伪造动作身份。
+- 进度与工具来源经过 HMAC/可信 provenance 区分，模型在正文里自述“task_output 返回成功”不会污染检测。
+- 每回合最多注入一次 steer 提醒，失败开放；不拒绝工具、不中止回合。提醒文案声明“仅当前回合、不要写入 Memory/Skills”。
+
+**本仓现状与差距：** `loop_detect.rs` 已有同类工具调用硬停、ABAB 交替、整段文本/思考重复；`turn.rs` 的 `IdenticalToolCallRun` 按工具类型设阈值。缺少：
+
+- 同错族连续失败（不同参数、同类报错）的识别；
+- 基于进度键/游标的不变进度与轮询区分；
+- 预期失败豁免（例如 `task_output` 轮询、测试断言失败）；
+- `codemode` 嵌套调用的可见性：外层只有一次 `codemode` 调用，脚本内部反复调同一工具/同一错误不会进入现有检测。
+
+**建议：**
+
+- 复用本仓循环账本与提醒通道，先补 `same_error_family` 和 PTC 子调用投影两项；这两项直接对应“换个参数重试同一错误”和“codemode 内循环”两类盲区。
+- `progressKey` 需要宿主提供确定性事实：先给 `task_output`（游标）、`read_file`（路径+范围哈希）、`search`/`grep`（查询+结果哈希）接入；其余工具保持 `detect` 默认。
+- 阈值沿用本仓现有“提醒→硬停”策略或先提醒一次；验收用回放轨迹统计命中与误报。
+
+### 1.3 运行中 LLM 抢占与 steer 中断
+
+**源码：** `packages/agent-core/src/pi-turn-runner/llm-preemption.ts`、`packages/agent-core/src/tools/steer-interruption.ts`。
+
+**机制：**
+
+- Host 持有 `LLMCallPreemption.request()`；在 provider 调用流式进行时触发，返回 `preempted`。未在流式（工具运行中、步骤间隙、已交付输出）返回 `not-streaming`，steering 按原路径等待下一个调用。
+- 被抢占的调用以空响应结束并被丢弃：半截文本、写了一半的工具参数都不保存、不执行；runner 从同一 transcript 重发，把待处理的 steering 和一条隐藏说明一起带上。
+- 隐藏说明区分三种情况：未交付（用户没看到任何内容）、已交付部分（提醒用户可能只看到片段）、被中断的是后台任务报告/定时任务/提醒等其他唤醒（要求先补上用户仍需要的信息再回答新消息）；可附带最多 2400 字符的丢弃草稿摘要（正文 + thinking 尾部 + 未执行工具调用）。
+- 已交付可见文本的调用不抢占，避免回滚用户已经读到的内容。
+- `interruptOnSteer` 工具可拿到一个随 steering 待处理而取消的 signal，以 `ToolSteerInterruption` 结束等待而不是结束回合（当前用于 advisor 类等待）。
+
+**本仓现状与差距：** H1 已把 queue-row `Send now` 路由到 safe-point 插话（tool batch / loop top / turn end），`Ctrl+C` 仍是取消。模型正在流式输出长思考/长回答时，插话仍要等到当前步骤结束；没有在途取消、丢弃半成品和带说明重发的路径。
+
+**建议：**
+
+- 先限定在“尚未向用户交付可见文本/工具调用”阶段：此时无需 TUI 回滚，只需中止采样、丢弃该段、把插话与固定说明加入下一次请求。已交付时回退到 safe-point 插话。
+- 采样器取消要保留清楚的取消原因，避免被当成用户取消回合记账；账本增加 `preempted`、丢弃字符数、重发间隔。
+- 是否值得做先看 H1 后的实测：若插话从入队到被模型看到的等待仍显著，或长思考阶段取消率仍高，再投入；否则维持 safe-point。
+
+### 1.4 codemode 收尾四件套
+
+**源码：**
+
+- `packages/harness/src/agent-host/execution/ptc/compaction-reminder.ts`
+- `packages/harness/src/agent-host/execution/ptc/session-store/{contracts,reminder}.ts`
+- `packages/harness/src/agent-host/execution/ptc/{return-spill.ts,structured-return.ts}`
+- `packages/harness/src/agent-host/execution/ptc/saved-script-record.ts`
+- `packages/agent-tools/src/desktop/ptc-script-save.ts`
+- `packages/harness/src/agent-host/runner/reminder/ptc-script-catalog-reminder.ts`
+
+**机制与对应差距：**
+
+| 子项 | MiniMax 机制 | 本仓现状 |
+| --- | --- | --- |
+| 压缩后提醒 | 压缩替换掉带 PTC 提醒的用户消息后，追加一条持久隐藏 marker；同一压缩代次只加一次，容量拒绝后不再反复尝试，避免前缀来回跳。marker 附带 `PTC stored values:`（键、类型、字节数、≤100 字符描述） | 无 PTC/压缩提醒；压缩后模型只看到摘要，store 键与脚本信息丢失 |
+| 返回值缩短与落盘 | 外层结果 64 KiB 上限；结构化缩短先保留键和结构，长字符串留头尾，嵌入 JSON 压缩展示；完整返回值以缩进 JSON 落盘为 session tool-output artifact，注记路径并提示用 read 带 offset 续读；写失败只报告不抛错 | `render_result_text` 直接 `[... truncated]`，完整返回值不可恢复，模型只能重跑（子调用可能已有副作用） |
+| 保存脚本 | `save_run_code_script` 写 `.minimax/ptc`（project）或 user scope，默认 project、覆盖需显式确认、名称/路径闭包校验；之后 `run_code({path,args,...})` 复用；子代理保存的脚本汇报给父代理；脚本目录作为隐藏消息随窗口冻结，压缩后重建 | 无保存脚本工具与脚本目录 |
+| 持久 store | 每 session 追加写磁盘、每条记录带 turnId 与字节偏移；提交失败截断回原长度，字节数异常进入 poisoned 并拒绝后续读；rewind/fork 按会话仍存活的 turnId 重建，fork 排除被切半的 turn | `CodeModeSessionState` 为进程内 `HashMap`：跨调用可用，会话重启/rewind/fork 后丢值，且无键列表提醒 |
+
+**建议：**
+
+- 先做“压缩后提醒 + store 键摘要”和“返回值落盘”：改动小，直接补上 codemode 当前两个缺口，且与已有 `.handoff`/session artifact 目录契合。返回值落盘注意把完整 JSON 写进 session 可读的 tool-output 目录，避免新增审批。
+- `save_run_code_script` 作为独立下一步；脚本目录可用 `.grok/ptc` + 用户目录，复用现有权限/写入确认机制。
+- store 持久化按 turnId 记录；本仓已有 rewind 分支树，fork/回滚时需要排除被切半的 turn，否则 store 会出现“父会话有、子会话幽灵保留”的值。若只打算会话内使用，可暂缓磁盘化，但应在文档里明确 store 生命周期。
+
+## 2. 第二梯队
+
+### 2.1 缓存感知压缩模型选择
+
+- **源码：** `packages/config/src/compaction-config.ts`、`packages/harness/src/agent-host/compaction/model/compaction-model-selection.ts`、`automatic-compaction-model.ts`、`checkpoint-request-shape.ts`、`thinking-prefix-binding.ts`。
+- **机制：** 配置 `compaction.model` + `modelVariant`/`modelThinking`，`modelMode` 取 `off | cache_expired | always`（默认 off），`defaultCacheTtlSeconds` 默认 3600，`requestShape` 取 `shared_prefix | isolated`（默认 `shared_prefix`）。`cache_expired` 下：请求是 isolated、缓存已过期、最近的 assistant 模型与当前路由不同、或从未发过请求时，才用专用模型；缓存仍热时保持主模型，这样共享前缀的检查点请求还能命中主缓存；没配专用模型或与主模型同路由时用主模型。切换前还比较两种请求体字节数取小者。
+- **本仓现状：** 压缩直接走主模型（`session_compact.rs` 中 `model: sampling_config.model`、`prompt_cache_key: session_id`），并已对齐 tools/hosted tools/effort；压缩请求缓存命中约 83.5%。没有 BYOK 专用压缩模型配置，也没有缓存 TTL 决策。
+- **建议：** 若希望 BYOK 配“便宜模型做压缩”，同时避免主缓存还热时多付一次缓存未命中，可引入 `compaction.model` 与 `off|cache_expired|always` 纯决策表；TTL 优先取 provider/route 已知值，1 小时兜底。`isolated` 请求的兜底只用于工具调用/输入溢出等无法共享前缀的情况。Claude 系带签名 thinking 的 `thinking_prefix_binding` 需要一起处理：要么保持前缀不变，要么在 isolated 请求里丢弃无法验签的 thinking。
+
+### 2.2 技能目录描述优先级
+
+- **源码：** `packages/agent-modules/context-manager/src/skill-catalog.ts`、`packages/agent-tools/src/skill-catalog-window/`。
+- **机制：** 预算 `B = min(2% 上下文窗口 token, 5000 token)` 只约束描述，所有技能名始终列出；受保护技能保留完整描述，其他描述封顶 1024 码点。描述保留顺序：衰减使用分 `useCount × 0.5^(days/30)` → 7 天内新技能保护 → 内置层 → 名称；被砍掉描述的技能进入 name-only 提示。目录按压缩窗口冻结；窗口内变化只报偏差指标，压缩后重建。
+- **本仓现状：** `skill_discovery_tracker/listing.rs` 已有 3 层预算（完整描述→按比例缩短→仅名称），默认 `skill_budget_percent = 0.5`（按 4 字符/token 约等于 2% token）；但名称超过预算时仍会丢条目，不支持使用度排序，无每描述封顶，目录不随窗口冻结。
+- **建议：** 本仓技能量（约 58 个、目录 14.3k 字符）短期内够用，收益有限。可先做低风险的部分：names-only 阶段保证所有名字都出现、加单描述 1024 码点上限、按技能加载记录做使用度排序；窗口冻结等前缀稳定性审计发现技能变更频繁后再上。
+
+### 2.3 search_tool 查询面与可用性窗口
+
+- **源码：** `packages/agent-tools/src/mcp-disclosure/bounded-tool-search.ts`、`window.ts`、`turn-facts.ts`。
+- **机制：**
+  - 查询语法：`select:name[,name...]` 精确加载（≤64 名）、`mcp__<server>` 列出某 server 工具、BM25 关键词（支持中文）、`regex`（≤256，忽略大小写，跨名称/描述/schema）、`namespace`（≤128，精确或前缀）、`top_k` ≤20、`offset`/`next_offset` 分页；空命中时列出可用 server；单条响应上限 32 KiB，超大定义标 `oversized` 而不硬塞。
+  - 窗口冻结：会话开始或一次压缩提交到下次压缩为一个窗口，窗口内 inline 集合、延迟目录、`run_code` SDK 字节一致。新增工具只进延迟目录并可搜索/调用；移除的工具保留声明，调用时报“当前不可用”；延迟工具定义变化提示先加载新定义；inline 工具定义变化才结束窗口（接受一次缓存未命中）。偏差通过用户消息里的 `<tool-availability-update>` 追加说明，完整状态替换旧说明；压缩后由请求 hook 补回。
+- **本仓现状：** `search_tool` 只有 BM25 `query` + `limit`，按 server 分组；有工具集合指纹用于变化提醒；无精确名/正则/namespace/分页/结果字节帽/`mcp__<server>` 列表；没有窗口冻结与压缩后恢复可用性说明。
+- **建议：** 先补 `select:` 精确名（BM25 命中不到时仍可精确加载）与 `regex`/`namespace`/`offset`，再加 32 KiB 响应帽；这些是独立小改动。窗口冻结结合本仓前缀审计与现有指纹提醒决定，若做，直接照搬“声明保持 + 新增走尾部通知 + 压缩后补回”的规则。
+
+### 2.4 媒体请求上限与拒收记忆
+
+- **源码：** `packages/agent-core/src/pi-turn-runner/request-image-limit.ts`、`rejected-media-retry.ts`、`thinking-prefix-binding.ts`。
+- **机制：**
+  - 每个 provider 请求默认最多保留 20 张最新图（`DEFAULT_MAX_IMAGES_PER_REQUEST`），可用模型 `capabilities.max_images_per_request` 覆盖，已知 Mistral 主机为 8；只改发往 provider 的请求副本，历史不重写，旧图替换为带原文件名的占位；提高上限或换模型后图会回来。
+  - 记住了每个模型被拒媒体的指纹与学到的数量上限，下次请求直接前置省略；拒收后按阶梯重发（先去掉最新未被接受的媒体，最多若干次）；重发只改请求副本，历史保留；全部失败时返回最初错误。
+  - `thinking_prefix_binding`：Claude 系带签名 thinking 绑定精确前缀，请求层要么保持前缀（不插入请求级图片占位、不因请求字节触发压缩），要么在 isolated 压缩请求里丢弃无法验签的 thinking。
+- **本仓现状：** 客户端有图片字节/尺寸归一化，服务端按 body 字节预算逐图淘汰；遇到媒体错误走 `RetryWithImageStrip` 并把 strip 结果写回会话（`pending_image_strip`）。没有按请求的图片数量帽与模型覆盖，也没有跨请求拒收记忆；Claude 前缀绑定未见等价保护。
+- **建议：** 若经常通过第三方视觉网关跑长会话，值得加“请求副本最新 N 张图 + 模型上限 + 被拒指纹记忆”，避免整段会话被图片数量错误卡死。图片需求低时可排在后面。
+
+### 2.5 编辑行号前缀失败重试
+
+- **源码：** `packages/agent-tools/src/shared/edit-line-number-retry.ts`（提交 `83d6ef8`，修 #712）。
+- **机制：** 仅当 oldText 未命中时尝试；oldText 必须整体匹配 read 输出的行号格式（6 宽右对齐 `N→`、从 1 开始的连续整数、允许末尾换行）；只有 oldText 带合法行号时才规范 newText；`replace_all`、重复匹配、写失败等其他错误不重试。此前的宽松实现会把 `42\tAlice` 这类 TSV 数字列误当行号剥掉。
+- **本仓现状：** `read_file` 输出 `N→`（无 6 宽补位），`search_replace` 提示词要求模型不要带缩进前缀，没有失败后剥离重试。可做一个适配本仓 `N→` 格式的失败重试：连续 1-based 行号才剥、仅未命中时、`replace_all` 跳过；顺带避免 TSV 数字列被误剥。工作量很小。
+
+## 3. 条件项与不搬
+
+- **前缀/窗口冻结**：完整 `FrozenTurnPrefixes` 只用于 Bunny coordinator 会话；通用运行里实际冻结的是技能目录窗口（见 2.2）与 MCP 披露窗口（见 2.3）。本仓缓存命中 97%–99%，先按上层报告做前缀稳定性审计；若审计发现中途 MCP/技能变更造成断崖，再摘取这两个窗口机制。
+- **工具参数无损修复**：`packages/agent-core/src/tools/input-validation.ts` 是约 1300 行的 JSON Schema（TypeBox）校验/修复器，覆盖 JSON 文本与 `{"item": X}` 拆包、联合类型分支偏好、递归/超大 schema 成本上限、hook 改写后复验。当前模型工具参数错误率已很低，不值得整搬；若本仓 `use_tool` 参数错误抬头，先加 JSON 字符串对象解包与单参数 `item` 拆包两个小规则。
+- **Plugin V1 格式**：`docs/plugins/package-format-v1.md` 定义了 portable path、schema、静态校验与 digest；适合做第三方插件市场时参考，与本仓现有插件/钩子模型差异较大，暂不进入。
+- **MCP OAuth `--no-browser` 粘贴回调**：`packages/tui/src/cli/mcp-command.ts` 支持打印授权地址并粘贴 redirect URL。本仓已有 OAuth，远程 SSH 场景多的话可补这一交互。
+- **Bunny 协调器/空间/账本、Memory V2 抽取整理、lightweight 模式、`compactionTriggerAt` 阈值**：属于 MiniMax 产品架构或本仓已冻结的产品决策，不搬。
+- **不需要再补的已有能力**：`--rules`/`--append-system-prompt`/`--system-prompt-override`、终端 OSC 9/99/777 通知与标题/进度条、ACP `session/set_model`、输出上限 auto-continue（`length_continue_reminder`）、压缩重试与退化摘要重试、后台任务自动转后台 + `task_output` 超时等待 + 完成提醒。后台任务与 MiniMax 的差异（本仓前台 15s 软转后台、显式 timeout 转后台后不再追杀，MiniMax 前台 60s 且保留共享截止时间、24h 帽）属于行为取舍，后续按上层报告的 15s vs 45–60s A/B 决定，不随本轮吸收。
+
+## 4. 建议落地顺序
+
+1. **流内回复循环守卫**（小）：与现有 `/loop-detect` 打通的改动最小、直接覆盖 BYOK 服务端 `doom_loop` 缺失；先 record-only 观察误报。
+2. **codemode 压缩后提醒 + store 键摘要 + 返回值落盘**（小到中）：贴合正在推进的 codemode 线，优先解决摘要后失忆和重跑副作用。
+3. **循环检测补 `same_error_family` 与 PTC 子调用投影**（中）：与第 1 项同属循环治理，一起验收。
+4. **LLM 抢占**（中到大）：先看 H1 后插话等待/取消数据；若做，限定未交付阶段，避免 TUI 回滚复杂度。
+5. **按条件排期**：压缩模型缓存决策（2.1）、search_tool 查询面（2.3）、编辑行号重试（2.5）、媒体请求帽（2.4）、技能目录优先级（2.2）、store 按 turn 持久化（1.4）、保存脚本（1.4）。
+
+## 5. 快照与来源
+
+- 本地克隆：`D:/CODE/ai/minimax-code`。旧笔记记录的原克隆路径彼时已不存在（仅剩 `codex-src`/`qwen-code`/`zcode`），本轮重新克隆到该路径并补齐完整历史。
+- `git describe`：`v0.8.5-8-g83d6ef8`；旧源码笔记基线：`30dd6f27`（2026-09-19）。
+- 旧笔记：[agent-cli-tracking/notes/minimax-code.md](../agent-cli-tracking/notes/minimax-code.md)。
+- 上层评测与机制报告：[minimax-harness-efficiency-2026-12/README.md](../minimax-harness-efficiency-2026-12/README.md)。
+- 本仓现状核对：`docs-local/codemode-port/`、`docs-local/harness-efficiency-special-2026-12/README.md`、`crates/codegen/xai-grok-shell/src/session/acp_session_impl/{loop_detect,turn}.rs`、`crates/codegen/xai-grok-tools/src/implementations/{search_tool,use_tool}/`、`crates/codegen/xai-grok-shell/src/session/codemode/service.rs`。
