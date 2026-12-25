@@ -197,7 +197,10 @@
   `phase: stop`、`aborted: false`；`/stats` 汇总行增加
   `stream text N · stream reasoning M` 两类计数。
 - 未做：命中即终止（待 record-only 观察无代码/表格/日志/Morse 误报后接入
-  `SamplingError` 语义与 `/loop-detect` 开关）；本轮无本机编译，测试由后续 CI 验证。
+  `SamplingError` 语义与 `/loop-detect` 开关）。
+- 验证与发布：本机未编译；首轮 build `51786737535` 修正 3 条单测对单位展示原文的期望后，
+  build `51788560220` 双绿；release run `51794700344` 随 v1.0.103 发版并三处部署
+  （详见 `docs-local/PATCHES.md` v1.0.103 节）。
 - 代码落点：`crates/codegen/xai-grok-sampler/src/{reply_loop_guard.rs,events.rs,actor/request_task.rs}`、
   `crates/codegen/xai-grok-shell/src/session/acp_session_impl/{loop_detect.rs,sampling_events.rs}`、
   `crates/codegen/xai-grok-tools/src/loop_detect_ledger.rs`、

@@ -43,11 +43,17 @@
 - **验收标准：** 活体会话 `run_command` 别名命中（`resolved tool name alias` 日志）、`read_file` 参数别名成功、未知工具提示、截断 JSON 语法错提示；暂缓 `use_tool` 平铺参数重包。
 - **详情指针：** `docs-local/tool-call-accuracy-2026-12.md`、PATCHES v1.0.100 节。
 
-### pi-fff-adoption — active（v1.0.102 已发并本机部署，待活体验收）
-- **当前状态：** P1 四项随 v1.0.101 发版；`path_not_found_hints` 默认开启与一期 grep `exclude`/多 glob 随 v1.0.102（`42eb4bfa`）发版；本机三处部署 v1.0.102（binary `1d3ae0b4…`），运行中 TUI 仍为 v1.0.101，重启后生效。
-- **关键证据：** build `50791831195` 双绿；release `50802035462` 4 资产；Windows zip `f08d1b76…`、exe `1d3ae0b4…`；旧 v1.0.100 备份已清理；PATCHES v1.0.102 节。
+### pi-fff-adoption — active（v1.0.102 已发并包含在已部署 v1.0.103，待活体验收）
+- **当前状态：** P1 四项随 v1.0.101 发版；`path_not_found_hints` 默认开启与一期 grep `exclude`/多 glob 随 v1.0.102（`42eb4bfa`）发版；本机已部署 v1.0.103（含 v1.0.102 全部修复，binary `3d602add…`），运行中 TUI（PID 18656，部署前启动）为 v1.0.102 映像，重启后生效待活体验收。
+- **关键证据：** build `50791831195` 双绿；release `50802035462` 4 资产；Windows zip `f08d1b76…`、exe `1d3ae0b4…`；v1.0.103 build `51788560220`/release `51794700344`；PATCHES v1.0.102/v1.0.103 节。
 - **验收标准：** 重启 TUI 后验路径错误 `Similar paths in repository`（≤3 条）、grep `glob` 数组/exclude 生效且单字符串兼容、空/`.*` 拦截与 Content footer 不回归；用例见 handoff。
 - **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md` §3.2/§3.3、PATCHES v1.0.102 节。
+
+### domestic-cli-absorption-2026-12 — active（v1.0.103 已发并部署，第 2–10 项待续）
+- **当前状态：** 第 1 项流内回复循环守卫（record-only）随 v1.0.103（`f94cbcb0`）发版并三处部署；下一项为第 2 项 codemode 压缩后 store 键摘要提醒 + 超限返回值落盘。
+- **关键证据：** build `51788560220` 双绿；release `51794700344` 4 资产；exe sha256 `3d602add…`；PATCHES v1.0.103 节。
+- **验收标准：** 重启 TUI 后 `/stats` 仅在有流内命中时出现 `stream text/reasoning` 分项、正常代码/表格/日志不误报、record-only 不中断流；10 项顺序与后续任务单见 handoff。
+- **详情指针：** [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)
 
 ### 未验证事项
 - [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
@@ -106,6 +112,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
+- domestic-cli-absorption — v1.0.103 发第 1 项（流内回复循环守卫 record-only）；第 2–10 项按序待续（先 codemode 收尾），见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
 - codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）、BM25/1 KiB 声明上限/首行 pragma 随 v1.0.98（`39da6f01`）；运行中 TUI 重启后生效 v1.0.98；余活体验收、worker 子进程隔离、成本账本 codemode 字段；`codemode-port/adoption-2026-12-15.md` §6/§7/§8。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
@@ -129,13 +136,14 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
 - codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
 - 工具调用准确率（v1.0.100）：重启 TUI 后观察 `run_command` 别名、`read_file` 参数别名（`file_path`/`path`）、未知工具大小写/拼写建议、已知工具截断 JSON 语法错误提示；见 PATCHES v1.0.100 节。
-- pi-fff v1.0.102（本机已部署，待重启 TUI）：验路径错误 `Similar paths in repository` 全仓候选、grep `glob` 数组/exclude 与单字符串兼容、拦截/footer 不回归；重启后删 `grok2.exe.running-1.0.101-5c7ee998`；见 PATCHES v1.0.102 节。
+- pi-fff v1.0.102/v1.0.103（本机已部署 v1.0.103，待重启 TUI）：验路径错误 `Similar paths in repository` 全仓候选、grep `glob` 数组/exclude 与单字符串兼容、拦截/footer 不回归；见 PATCHES v1.0.102 节。
+- v1.0.103 流内回复循环守卫（record-only）：重启 TUI 后验 `/stats` 出现 `stream text N · stream reasoning M` 分项（仅命中时）、正常代码/表格/日志不误报、命中不中断流；重启后删 `D:\tool-cli\grok2\grok2.exe.running-1.0.102-1d3ae0b4`；见 PATCHES v1.0.103 节。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
 - workflow-pi-port P2 T2；kimicode T2b；step-code P3/P4；dsh-port P1。
 - zcode 3.17.2 P1；opencode diff；webdav sync；`/dump`；startup-perf 缓解；21 套主题；harness-model-fit；agent-cli-refresh P3。
-- zcode v4.0.0 增补 — P1 推理修复持久化 + tool `is_error`，P2 压缩文件回补 / 停滞提醒 / MCP 状态待拍板；见 `docs-local/zcode-v4-port/README.md`。
+- zcode v4.0.0 增补 — P1 推理修复 + tool `is_error`，P2 文件回补/停滞提醒/MCP 状态已并入 domestic-cli-absorption 顺序（第 3/4/7/9/10 项）；见 `docs-local/zcode-v4-port/README.md`。
 - qwen 1.0 增补 — idle cost（P0 余项）、microcompaction 规格（并入 P1）、调度闸门 Tier A 已随 v1.0.93 发版并部署（待活体验收）、Tier B 设计已定稿；`agent-cli-tracking/notes/qwen-code-1.0-2026-11.md`。
 
 ### 长期挂起
@@ -143,8 +151,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.102 `1d3ae0b4…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.102 (42eb4bfa8f0e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 6988/19672，部署前启动）仍为 v1.0.101 映像，重启后加载 v1.0.102；旧 v1.0.101 映像改名为 `D:\tool-cli\grok2\grok2.exe.running-1.0.101-5c7ee998`，重启后可删。旧 v1.0.100 备份与 bin `.bak-*` 已清理（不再保留备份副本）。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.102」节）。最近：v1.0.102 pi-fff 活体修复（path hints 默认开 + 本地覆盖）与一期 grep `exclude`/多 glob（`rg` cwd 根对齐）、v1.0.101 pi-fff P1（全仓路径建议/通配符 grep 拦截/`→ Read` footer/描述引导）、v1.0.100 工具调用准确率加固。
+- 本机标准 v1.0.103 `3d602add…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.103 (f94cbcb0ba76)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 18656，部署前启动）仍为 v1.0.102 映像，重启后加载 v1.0.103；旧 v1.0.102 映像改名为 `D:\tool-cli\grok2\grok2.exe.running-1.0.102-1d3ae0b4`，重启后可删。旧 v1.0.101 备份已清理（不再保留备份副本）。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.103」节）。最近：v1.0.103 MiniMax 第 1 项流内回复循环守卫（record-only）与 `/stats` 分项；v1.0.102 pi-fff 活体修复与一期 grep `exclude`/多 glob；v1.0.101 pi-fff P1；v1.0.100 工具调用准确率加固。
 
 ## 文档地图（docs-local）
 

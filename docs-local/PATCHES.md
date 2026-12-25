@@ -6282,4 +6282,52 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   -p xai-grok-sampler --lib reply_loop_guard`），因为 sampler 只作为 touched crates
   的依赖被编译，自身 test target 原先不跑；shell 账本单测走 touched crates，pager
   分项单测走 `stats_modal` 过滤。
-- CI 结果待本轮推送后补记；本机未编译，一切以 `build.yml` 为准。
+- CI 首轮 build `51786737535`（`0fd645e0`）Linux 红于 `Test in-stream reply loop
+  guard`：3 条断言期望小写/去标点单位，实际与上游一致保留原句原文（`Now.` /
+  `Writing.` / `Go.`、`好。`）；`f94cbcb0` 只改测试期望。最终 build `51788560220`
+  （`f94cbcb0`）Linux/Windows 双绿（12:57:09Z → 13:46:41Z）。
+- 本机未编译，全部验证以 `build.yml` 为准。
+
+## v1.0.103 — 2026-12-25（流内回复循环守卫 record-only）
+
+### 变更
+
+- 吸收 MiniMax 第 1 项（详见上方「MiniMax 吸收 1」节）：sampler `ReplyLoopGuard`
+  边流边切 256 单位/16 不同单位窗口与 3×4096 字符无断点重复，命中发
+  `SamplingEvent::ReplyLoopDetected`（record-only，不中断、token 全转发）；
+  shell 写 `loop-detect.jsonl`（`stream_reply_loop_text/reasoning`）并记
+  `shell.turn.loop_detect_stream`；`/stats` 增 `stream text N · stream reasoning M`；
+  `build.yml` 增 `Test in-stream reply loop guard` step。
+- 提交：`0fd645e0`（实现）+ `f94cbcb0`（修正 3 条单测对单位展示大小写/标点的期望，
+  对齐上游保留原句文本）。
+
+### CI / release / 部署
+
+- 首轮 build `51786737535`（`0fd645e0`）Linux 红于 sampler 新测（3 failed / 12 passed），
+  Windows 绿；根因为测试期望 `["now","writing","go"]`/`["好","写","走"]`，实际 key
+  归一化而展示保留原文 `["Now.","Writing.","Go."]`/`["好。","写。","走。"]`（与上游一致）。
+- 最终 build `51788560220`（`f94cbcb0`）双绿（linux 13:46:41Z，windows 13:14:33Z）。
+- tag `v1.0.103` → `f94cbcb0ba76b42efe4a693ad7be8f1863926245`；release run `51794700344`
+  双绿（13:47:16Z → 14:01:46Z），4 资产。
+- 资产：Linux tar.gz 86,385,368 B，sha256
+  `f45cb32075f0d8fcabc12dbd1c3ef33781828fc5d5ac04b37539fd5109cec3ff`；
+  Windows zip 67,883,316 B，sha256
+  `dcc618bf58f51c7c076a482c1096972c5d61f2376b21d28a3c8efebc68f524c8`；
+  `.sha256` 文件与 GitHub digest 均核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `3d602add9309edaca857181c229e8d877ad28143d6f481cc1328ba0d76400b8e`，
+  `--version` = `grok2 1.0.103 (f94cbcb0ba76)`。
+- 本机三处部署同 hash `3d602add…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；
+  argv0 分别输出 `grok2`/`grok`/`agent 1.0.103 (f94cbcb0ba76)`。运行中 TUI（PID 18656，
+  部署前启动）仍为 v1.0.102 映像，重启后加载 v1.0.103；旧 v1.0.102 映像改名为
+  `D:\tool-cli\grok2\grok2.exe.running-1.0.102-1d3ae0b4`，重启后可删；旧 v1.0.101
+  备份 `grok2.exe.running-1.0.101-5c7ee998` 已清理。
+
+### 待活体验收
+
+- 重启 TUI 后（v1.0.103）观察 `/stats` 循环检测行：无流内命中时仍为
+  `loop detects …`；出现 `stream text N · stream reasoning M` 说明 record-only 记账生效。
+- 观察正常代码/表格/日志/长文本会话不新增 `stream_reply_loop_*` 行；命中场景流不中止、
+  回复继续到正常完成（record-only）。后续再决策是否接命中即中止与 `/loop-detect` 开关。
+- 重启后删除 `D:\tool-cli\grok2\grok2.exe.running-1.0.102-1d3ae0b4`。
