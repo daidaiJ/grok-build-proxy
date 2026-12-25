@@ -183,6 +183,41 @@ impl TextStreak {
     }
 }
 
+/// Ledger kind for the sampler-side in-stream guard. Record-only in this pass.
+pub(super) fn stream_reply_loop_kind(
+    channel: xai_grok_sampler::ReplyLoopChannel,
+) -> &'static str {
+    match channel {
+        xai_grok_sampler::ReplyLoopChannel::Text => {
+            xai_grok_tools::loop_detect_ledger::KIND_STREAM_REPLY_LOOP_TEXT
+        }
+        xai_grok_sampler::ReplyLoopChannel::Reasoning => {
+            xai_grok_tools::loop_detect_ledger::KIND_STREAM_REPLY_LOOP_REASONING
+        }
+    }
+}
+
+/// Record a sampler-side in-stream reply loop crossing. Always record-only in this pass.
+pub(super) fn record_stream_reply_loop(
+    grok_home: &std::path::Path,
+    session_id: &str,
+    model_id: &str,
+    channel: xai_grok_sampler::ReplyLoopChannel,
+    window: usize,
+) -> &'static str {
+    let kind = stream_reply_loop_kind(channel);
+    xai_grok_tools::loop_detect_ledger::record(
+        grok_home,
+        session_id,
+        model_id,
+        kind,
+        xai_grok_tools::loop_detect_ledger::LoopDetectPhase::Stop,
+        u32::try_from(window).unwrap_or(u32::MAX),
+        false,
+    );
+    kind
+}
+
 /// Append a ledger row. Returns whether the turn should abort (config/env/slash).
 pub(super) fn record_crossing(
     session_id: &str,
@@ -349,5 +384,42 @@ mod tests {
             streak.observe(&block);
         }
         assert!(streak.take_stop());
+    }
+
+    #[test]
+    fn stream_reply_loop_record_is_record_only_with_channel_kind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kind = record_stream_reply_loop(
+            dir.path(),
+            "sid",
+            "model-a",
+            xai_grok_sampler::ReplyLoopChannel::Reasoning,
+            3 * 4096,
+        );
+        assert_eq!(kind, "stream_reply_loop_reasoning");
+        let rows = xai_grok_tools::loop_detect_ledger::load(Some(dir.path()));
+        assert_eq!(rows.len(), 1);
+        let row = rows.first().expect("stream reply loop row");
+        assert_eq!(row.kind, "stream_reply_loop_reasoning");
+        assert_eq!(
+            row.phase,
+            xai_grok_tools::loop_detect_ledger::LoopDetectPhase::Stop
+        );
+        assert_eq!(row.run_len, 12288);
+        assert!(!row.aborted);
+
+        let text_kind = record_stream_reply_loop(
+            dir.path(),
+            "sid",
+            "model-a",
+            xai_grok_sampler::ReplyLoopChannel::Text,
+            256,
+        );
+        assert_eq!(text_kind, "stream_reply_loop_text");
+        let rows = xai_grok_tools::loop_detect_ledger::load(Some(dir.path()));
+        assert_eq!(rows.len(), 2);
+        let text_row = rows.get(1).expect("text stream reply loop row");
+        assert_eq!(text_row.kind, "stream_reply_loop_text");
+        assert!(!text_row.aborted);
     }
 }

@@ -25,9 +25,12 @@ use crate::actor::request_metadata::{
 use crate::client::{ApiBackend, SamplingClient};
 use crate::config::{RetryPolicy, SamplerConfig};
 use crate::doom_loop_recovery::{FailedResponseCapture, append_recovery_context};
-use crate::events::{SamplingErrorInfo, SamplingErrorKind, SamplingEvent, StripReason};
+use crate::events::{
+    SamplingChannel, SamplingErrorInfo, SamplingErrorKind, SamplingEvent, StripReason,
+};
 use crate::handle::CollectedSamplingResult;
 use crate::metrics::InferenceLatencyStats;
+use crate::reply_loop_guard::ReplyLoopGuard;
 use crate::retry::{
     self as retry_mod, RetryDecision, classify_error, clone_error, resolve_max_retries,
 };
@@ -705,6 +708,7 @@ async fn drive_l2(
 ) -> AttemptOutcome {
     let mut l2 = pin!(l2);
     let mut doom_loop_signals = Vec::new();
+    let mut reply_loop_guard = ReplyLoopGuard::default();
     let mut await_first_output_span = Some(tracing::info_span!("sampling.await_first_output"));
     loop {
         tokio::select! {
@@ -794,8 +798,34 @@ async fn drive_l2(
                     });
                 }
                 Some(other) => {
+                    if let SamplingEvent::ChannelToken { channel, text, .. } = &other {
+                        let trip = match channel {
+                            SamplingChannel::Text => reply_loop_guard.feed_text(text),
+                            SamplingChannel::Reasoning => reply_loop_guard.feed_reasoning(text),
+                            SamplingChannel::Narration => None,
+                        };
+                        if let Some(trip) = trip {
+                            tracing::warn!(
+                                target: crate::sampling_log::TARGET,
+                                channel = trip.channel.as_str(),
+                                window = trip.window,
+                                run_on = trip.run_on,
+                                unit_count = trip.units.len(),
+                                "reply loop guard tripped (record-only)"
+                            );
+                            let _ = event_tx.send(SamplingEvent::ReplyLoopDetected {
+                                request_id: request_id.clone(),
+                                channel: trip.channel,
+                                units: trip.units,
+                                window: trip.window,
+                                run_on: trip.run_on,
+                            });
+                        }
+                    } else if matches!(&other, SamplingEvent::ToolCallDelta { .. }) {
+                        reply_loop_guard.note_tool_call();
+                    }
                     if matches!(
-                        other,
+                        &other,
                         SamplingEvent::FirstToken { .. }
                             | SamplingEvent::ChannelToken { .. }
                             | SamplingEvent::ToolCallDelta { .. }
@@ -1192,6 +1222,81 @@ mod tests {
             xai_grok_sampling_types::LengthPolicy::Fail,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn reply_loop_guard_emits_record_only_event_and_forwards_tokens() {
+        let request_id = RequestId::from("reply-loop-guard");
+        let mut events = Vec::new();
+        for _ in 0..85 {
+            events.push(SamplingEvent::ChannelToken {
+                request_id: request_id.clone(),
+                channel: SamplingChannel::Text,
+                text: "Now. Writing. Go. ".into(),
+                chunk_index: 0,
+            });
+        }
+        events.push(SamplingEvent::ChannelToken {
+            request_id: request_id.clone(),
+            channel: SamplingChannel::Text,
+            text: "Now. ".into(),
+            chunk_index: 0,
+        });
+        let mut response =
+            completed_response(Some(xai_grok_sampling_types::StopReason::Stop), "done");
+        response.doom_loop_signals.clear();
+        events.push(SamplingEvent::Completed {
+            request_id: request_id.clone(),
+            response: Box::new(response),
+            metrics: InferenceLatencyStats::default(),
+        });
+
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let outcome = drive_l2(
+            stream::iter(events),
+            request_id.clone(),
+            &event_tx,
+            &CancellationToken::new(),
+            Arc::new(Mutex::new(None)),
+            None,
+            FailedResponseCapture::default(),
+            Arc::new(AtomicBool::new(false)),
+            xai_grok_sampling_types::LengthPolicy::Fail,
+        )
+        .await;
+        assert!(
+            matches!(outcome, AttemptOutcome::Completed { .. }),
+            "record-only guard must leave the attempt complete"
+        );
+
+        let mut forwarded = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            forwarded.push(event);
+        }
+        assert_eq!(
+            forwarded
+                .iter()
+                .filter(|event| matches!(event, SamplingEvent::ChannelToken { .. }))
+                .count(),
+            86,
+            "the tripping token and every later token must still be forwarded"
+        );
+        assert!(forwarded.iter().any(|event| match event {
+            SamplingEvent::ReplyLoopDetected {
+                channel,
+                units,
+                window,
+                run_on,
+                ..
+            } => {
+                *channel == crate::reply_loop_guard::ReplyLoopChannel::Text
+                    && *window == crate::reply_loop_guard::LOOP_WINDOW
+                    && !*run_on
+                    && units.iter().map(String::as_str).collect::<Vec<_>>()
+                        == vec!["now", "writing", "go"]
+            }
+            _ => false,
+        }));
     }
 
     #[tokio::test]

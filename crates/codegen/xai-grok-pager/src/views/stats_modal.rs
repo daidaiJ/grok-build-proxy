@@ -524,10 +524,14 @@ pub(crate) fn cache_break_summary_text(
 }
 
 /// Loop-detect summary: total crossings, how many aborted the turn, how many were record-only.
+/// In-stream reply loop rows also break out text vs reasoning crossings.
 pub(crate) fn loop_detect_summary_text(
     rows: &[xai_grok_tools::loop_detect_ledger::LoopDetectRecord],
     since_ms: u64,
 ) -> Option<String> {
+    use xai_grok_tools::loop_detect_ledger::{
+        KIND_STREAM_REPLY_LOOP_REASONING, KIND_STREAM_REPLY_LOOP_TEXT,
+    };
     let in_window: Vec<&xai_grok_tools::loop_detect_ledger::LoopDetectRecord> =
         rows.iter().filter(|r| r.ts_unix_ms >= since_ms).collect();
     if in_window.is_empty() {
@@ -535,7 +539,15 @@ pub(crate) fn loop_detect_summary_text(
     }
     let aborted = in_window.iter().filter(|r| r.aborted).count();
     let recorded = in_window.len() - aborted;
-    Some(format!(
+    let stream_text = in_window
+        .iter()
+        .filter(|r| r.kind == KIND_STREAM_REPLY_LOOP_TEXT)
+        .count();
+    let stream_reasoning = in_window
+        .iter()
+        .filter(|r| r.kind == KIND_STREAM_REPLY_LOOP_REASONING)
+        .count();
+    let mut text = format!(
         "{} {} \u{00b7} {} {} \u{00b7} {} {}",
         tr("loop detects"),
         in_window.len(),
@@ -543,7 +555,17 @@ pub(crate) fn loop_detect_summary_text(
         aborted,
         tr("recorded only"),
         recorded,
-    ))
+    );
+    if stream_text + stream_reasoning > 0 {
+        text.push_str(&format!(
+            " \u{00b7} {} {} \u{00b7} {} {}",
+            tr("stream text"),
+            stream_text,
+            tr("stream reasoning"),
+            stream_reasoning,
+        ));
+    }
+    Some(text)
 }
 
 /// Code Mode ledger summary: run/failure counts, nested calls, averages.
@@ -1304,7 +1326,34 @@ mod tests {
         assert!(text.contains("loop detects 3"), "{text}");
         assert!(text.contains("aborted 1"), "{text}");
         assert!(text.contains("recorded only 2"), "{text}");
+        assert!(!text.contains("stream text"), "{text}");
         assert!(loop_detect_summary_text(&rows, 2_000).is_none());
+    }
+
+    #[test]
+    fn loop_detect_summary_breaks_out_stream_reply_channels() {
+        use xai_grok_tools::loop_detect_ledger::{
+            KIND_STREAM_REPLY_LOOP_REASONING, KIND_STREAM_REPLY_LOOP_TEXT, LoopDetectPhase,
+            LoopDetectRecord,
+        };
+        let record = |kind: &str| LoopDetectRecord {
+            ts_unix_ms: 1_000,
+            session_id: "s".into(),
+            model_id: "m".into(),
+            kind: kind.into(),
+            phase: LoopDetectPhase::Stop,
+            run_len: 256,
+            aborted: false,
+        };
+        let rows = vec![
+            record(KIND_STREAM_REPLY_LOOP_TEXT),
+            record(KIND_STREAM_REPLY_LOOP_TEXT),
+            record(KIND_STREAM_REPLY_LOOP_REASONING),
+        ];
+        let text = loop_detect_summary_text(&rows, 0).expect("summary");
+        assert!(text.contains("loop detects 3"), "{text}");
+        assert!(text.contains("stream text 2"), "{text}");
+        assert!(text.contains("stream reasoning 1"), "{text}");
     }
 
     #[test]

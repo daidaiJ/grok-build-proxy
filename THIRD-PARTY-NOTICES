@@ -16699,6 +16699,28 @@ Additional requirements / notices:
   distributions).
 
 
+--------------------------------------------------------------------------------
+MiniMax-AI/minimax-code
+--------------------------------------------------------------------------------
+Source:  https://github.com/MiniMax-AI/minimax-code
+License: MIT
+Upstream paths: packages/agent-core/src/pi-turn-runner/llm-reply-loop-guard.ts
+
+Copyright notice:
+  Copyright (c) 2026 MiniMax Code
+
+License text: see Part II — MIT
+
+Additional requirements / notices:
+  In-stream reply loop guard under:
+    crates/codegen/xai-grok-sampler/src/reply_loop_guard.rs
+  Ported from MiniMax Code's llm-reply-loop-guard.ts (commit 83d6ef82),
+  translated to Rust and adapted to this crate's sampler stream. The MIT
+  copyright and permission notice must be included in all copies or
+  substantial portions of the Software (this entry and the source header
+  satisfy that for source distributions).
+
+
 ================================================================================
 PART II — LICENSE TEXTS
 ================================================================================

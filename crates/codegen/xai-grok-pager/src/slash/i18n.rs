@@ -311,6 +311,8 @@ fn translations() -> &'static [(&'static str, &'static str)] {
         ("loop detects", "循环检测"),
         ("aborted", "已中止"),
         ("recorded only", "仅记账"),
+        ("stream text", "流内正文"),
+        ("stream reasoning", "流内思考"),
         (
             "Loop detect: abort the turn or only record to /stats",
             "循环检测：中止回合或只记入 /stats",

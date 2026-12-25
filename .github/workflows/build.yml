@@ -97,6 +97,11 @@ jobs:
           request_describes_the_rg_call
       - name: Test path suggestions production
         run: cargo test --locked -p xai-grok-tools --test path_suggestions_production
+      # MiniMax in-stream reply loop guard: unit tests in reply_loop_guard plus the
+      # drive_l2 record-only integration test. The sampler is a dependency of the
+      # touched crates, so its own test target is otherwise never built.
+      - name: Test in-stream reply loop guard
+        run: cargo test --locked -p xai-grok-sampler --lib reply_loop_guard
       # One invocation on purpose: every cargo call resolves features over its
       # own -p set, so splitting shell / pager-bin / the touched crates into
       # separate steps re-resolved features and recompiled ~90% of the tree per

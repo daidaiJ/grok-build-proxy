@@ -24,6 +24,7 @@ pub mod handle;
 pub mod limit_probe;
 pub mod metrics;
 mod prewarm;
+pub mod reply_loop_guard;
 mod request_compression;
 pub mod retry;
 pub mod sampling_log;
@@ -51,6 +52,7 @@ pub use events::{
 pub use handle::{CollectedSamplingResult, DoomLoopRecoveryAttempt, SamplerHandle};
 pub use metrics::{InferenceLatencyStats, compute_percentiles};
 pub use prewarm::{PrewarmOutcome, PrewarmReport, prewarm_transport};
+pub use reply_loop_guard::{ReplyLoopChannel, ReplyLoopGuard, ReplyLoopTrip};
 pub use retry::{
     DEFAULT_MAX_RETRIES, MAX_RETRY_BACKOFF, RATE_LIMIT_RETRY_DISABLED, RATE_LIMIT_RETRY_THRESHOLD,
     RetryDecision, classify_error, format_sampling_error, jitter_backoff, resolve_max_retries,

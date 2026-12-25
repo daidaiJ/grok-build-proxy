@@ -325,6 +325,42 @@ impl SessionActor {
                         .merge_all_triggers(&triggers);
                 }
             }
+            SamplingEvent::ReplyLoopDetected {
+                channel,
+                units,
+                window,
+                run_on,
+                ..
+            } => {
+                let model_id = self.current_model_id().await;
+                let kind = super::loop_detect::record_stream_reply_loop(
+                    &xai_grok_config::grok_home(),
+                    self.session_info.id.0.as_ref(),
+                    &model_id,
+                    channel,
+                    window,
+                );
+                tracing::warn!(
+                    session_id = %self.session_info.id,
+                    kind,
+                    window,
+                    run_on,
+                    unit_count = units.len(),
+                    aborted = false,
+                    "loop detect: in-stream reply loop guard tripped (record-only)"
+                );
+                xai_grok_telemetry::unified_log::warn(
+                    "shell.turn.loop_detect_stream",
+                    Some(self.session_info.id.0.as_ref()),
+                    Some(serde_json::json!({
+                        "kind": kind,
+                        "window": window,
+                        "run_on": run_on,
+                        "units": units.len(),
+                        "aborted": false,
+                    })),
+                );
+            }
             SamplingEvent::Completed {
                 request_id,
                 response,

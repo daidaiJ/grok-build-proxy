@@ -6,6 +6,7 @@ use xai_grok_sampling_types::{
 };
 
 use crate::metrics::InferenceLatencyStats;
+use crate::reply_loop_guard::ReplyLoopChannel;
 use crate::types::RequestId;
 
 /// Which content channel a token belongs to.
@@ -99,6 +100,16 @@ pub enum SamplingEvent {
         triggers: Vec<String>,
     },
 
+    /// LOCAL: the client-side in-stream reply loop guard tripped on this attempt.
+    /// Record-only for now: the stream is still forwarded. `units` is capped by the guard.
+    ReplyLoopDetected {
+        request_id: RequestId,
+        channel: ReplyLoopChannel,
+        units: Vec<String>,
+        window: usize,
+        run_on: bool,
+    },
+
     /// Images were stripped from the in-flight request before a retry.
     /// Persist the strip on `ServerRejected`.
     ImagesStripped {
@@ -166,6 +177,7 @@ impl SamplingEvent {
             | Self::ReasoningCompleted { request_id, .. }
             | Self::Completed { request_id, .. }
             | Self::DoomLoopSignals { request_id, .. }
+            | Self::ReplyLoopDetected { request_id, .. }
             | Self::ImagesStripped { request_id, .. }
             | Self::Retrying { request_id, .. }
             | Self::Failed { request_id, .. }

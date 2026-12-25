@@ -20,6 +20,11 @@ const OVERRIDE_UNSET: u8 = 0;
 const OVERRIDE_ABORT: u8 = 1;
 const OVERRIDE_RECORD: u8 = 2;
 
+/// In-stream reply loop guard crossed on assistant text.
+pub const KIND_STREAM_REPLY_LOOP_TEXT: &str = "stream_reply_loop_text";
+/// In-stream reply loop guard crossed on assistant reasoning.
+pub const KIND_STREAM_REPLY_LOOP_REASONING: &str = "stream_reply_loop_reasoning";
+
 static ABORT_OVERRIDE: AtomicU8 = AtomicU8::new(OVERRIDE_UNSET);
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -47,7 +52,8 @@ pub struct LoopDetectRecord {
     pub ts_unix_ms: u64,
     pub session_id: String,
     pub model_id: String,
-    /// `identical_tool_calls` / `alternating_tool_calls` / `content_streak` / `thinking_streak`.
+    /// `identical_tool_calls` / `alternating_tool_calls` / `content_streak` /
+    /// `thinking_streak` / `stream_reply_loop_text` / `stream_reply_loop_reasoning`.
     pub kind: String,
     pub phase: LoopDetectPhase,
     pub run_len: u32,

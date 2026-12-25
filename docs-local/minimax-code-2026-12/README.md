@@ -179,3 +179,26 @@
 - 旧笔记：[agent-cli-tracking/notes/minimax-code.md](../agent-cli-tracking/notes/minimax-code.md)。
 - 上层评测与机制报告：[minimax-harness-efficiency-2026-12/README.md](../minimax-harness-efficiency-2026-12/README.md)。
 - 本仓现状核对：`docs-local/codemode-port/`、`docs-local/harness-efficiency-special-2026-12/README.md`、`crates/codegen/xai-grok-shell/src/session/acp_session_impl/{loop_detect,turn}.rs`、`crates/codegen/xai-grok-tools/src/implementations/{search_tool,use_tool}/`、`crates/codegen/xai-grok-shell/src/session/codemode/service.rs`。
+
+## 6. 落地记录
+
+### 2026-12-25：第 1 项流内回复循环守卫（record-only）
+
+- 新模块 `crates/codegen/xai-grok-sampler/src/reply_loop_guard.rs`：从
+  MiniMax `llm-reply-loop-guard.ts` 移植（MIT，见根 `THIRD-PARTY-NOTICES`），
+  保留 `LOOP_WINDOW=256`、`LOOP_DISTINCT=16`、`UNIT_MOST=4096`、
+  `RUN_ON_UNITS=3`、`RUN_ON_DISTINCT=8` 与「词/emoji 才计数、纯符号只认短片段精确重复」规则；
+  emoji 范围表取自 Unicode 17 `Extended_Pictographic`。
+- `drive_l2` 按物理尝试创建守卫，喂 `ChannelToken` 的 `Text`/`Reasoning`
+  （`Narration` 不重复喂）；命中发 `SamplingEvent::ReplyLoopDetected`，
+  当前不中断流（record-only）。
+- shell `handle_sampling_event` 收到后写现有 `loop-detect.jsonl`，
+  kind 为 `stream_reply_loop_text` / `stream_reply_loop_reasoning`，
+  `phase: stop`、`aborted: false`；`/stats` 汇总行增加
+  `stream text N · stream reasoning M` 两类计数。
+- 未做：命中即终止（待 record-only 观察无代码/表格/日志/Morse 误报后接入
+  `SamplingError` 语义与 `/loop-detect` 开关）；本轮无本机编译，测试由后续 CI 验证。
+- 代码落点：`crates/codegen/xai-grok-sampler/src/{reply_loop_guard.rs,events.rs,actor/request_task.rs}`、
+  `crates/codegen/xai-grok-shell/src/session/acp_session_impl/{loop_detect.rs,sampling_events.rs}`、
+  `crates/codegen/xai-grok-tools/src/loop_detect_ledger.rs`、
+  `crates/codegen/xai-grok-pager/src/{views/stats_modal.rs,slash/i18n.rs}`。

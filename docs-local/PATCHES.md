@@ -6233,3 +6233,53 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 重启 TUI 后验收 `schedule` CLI 与上述 S1–S3 偏差项；
 - S4：`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟、trial
   run、gate 首错会话投递、`keep_sessions` 裁剪、DPAPI/OS keychain。
+
+## MiniMax 吸收 1：流内回复循环守卫（record-only，2026-12-25，main 直推）
+
+> 来源：`docs-local/minimax-code-2026-12/README.md` §1.1；MiniMax Code
+> `llm-reply-loop-guard.ts`（commit `83d6ef82`，MIT）。补齐 BYOK 无服务端
+> `doom_loop` SSE 时，单次回复流内“Now. Writing. Go.”式短句轮播或
+> “mcp mcp mcp…”长无断点重复烧到 max tokens 的缺口。首版只记账，不中断流。
+
+### 改动
+
+- 新模块 `crates/codegen/xai-grok-sampler/src/reply_loop_guard.rs`：
+  - 移植 `LOOP_WINDOW=256` / `LOOP_DISTINCT=16` / `UNIT_MOST=4096` /
+    `RUN_ON_UNITS=3` / `RUN_ON_DISTINCT=8`，按行/句（含中文句号）切单位；
+    无词且无 emoji 的单位（花括号、纯数字、hex、`v2`）不计数。
+  - emoji 按词计数；纯符号仅在 4096 字符片段为 ≤64 周期精确重复时判循环，
+    避免正常 Morse/Brainfuck 类输出误报；`ReplyLoopTrip::message()` 最多
+    引用 6 个 ≤40 字符单位，为后续终止路径准备可读错误。
+  - 保留 MIT 归属：模块头 + 根 `THIRD-PARTY-NOTICES` 新增 in-tree port 条目。
+- sampler 接线：`drive_l2` 每个物理尝试新建 `ReplyLoopGuard`；仅喂
+  `ChannelToken` 的 `Text`/`Reasoning`（`Narration` 是 reasoning 整块重发，
+  不重复喂），`ToolCallDelta` 记 `spoke`；命中发送
+  `SamplingEvent::ReplyLoopDetected`（含 channel/units/window/run_on），
+  原 token 继续转发。`SamplingEvent::request_id()` 同步补新变体。
+- shell 接线：`handle_sampling_event` 收到事件后按 channel 写
+  `~/.grok/cache/loop-detect.jsonl`，kind 为
+  `stream_reply_loop_text` / `stream_reply_loop_reasoning`，`phase: stop`，
+  `aborted: false`；日志 `shell.turn.loop_detect_stream` 只记数量不记原文。
+  `record_stream_reply_loop` 可单测（tempdir 写入/读回）。
+- `/stats`：`loop_detect_summary_text` 在有流内行时追加
+  `stream text N · stream reasoning M`，i18n 补「流内正文 / 流内思考」。
+- 文档：`29-local-enhancements.md` 更新循环检测段；`minimax-code-2026-12/README.md`
+  增 §6 落地记录。
+
+### 不做（本轮）
+
+- 命中即终止流并返回专用 `SamplingError`：待 record-only 观察无正常代码/
+  表格/日志/Morse 误报后再接 `/loop-detect` 开关与错误展示；当前 `aborted: false`。
+- 不保存半截回复、重试策略、`holdReasoning` 等 MiniMax `llm-retry` 其余部分。
+
+### 验证（静态；本机未编译）
+
+- 单测覆盖：短句窗口 256、reasoning/text 独立、中文句子、run-on 词/emoji/
+  单符号 3×4096、代码/表格/日志/无词单位/长周期符号/多词长文不触发、
+  message ≤6 单位截短、`spoke`、`drive_l2` record-only 不阻断且 token 全转发、
+  shell 账本 kind/aborted 与 `/stats` 两类计数。
+- `build.yml` 新增 `Test in-stream reply loop guard` step（`cargo test --locked
+  -p xai-grok-sampler --lib reply_loop_guard`），因为 sampler 只作为 touched crates
+  的依赖被编译，自身 test target 原先不跑；shell 账本单测走 touched crates，pager
+  分项单测走 `stats_modal` 过滤。
+- CI 结果待本轮推送后补记；本机未编译，一切以 `build.yml` 为准。

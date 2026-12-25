@@ -334,10 +334,15 @@ observes; it never changes a request.
 
 Client loop detection (identical tool steps, ABAB rotation, repeated assistant
 text or reasoning) writes `~/.grok/cache/loop-detect.jsonl`. `/stats` adds a
-line such as `loop detects 3 · aborted 1 · recorded only 2`. Whether a
-crossing aborts the turn is a switch: `/loop-detect abort` (default),
-`/loop-detect record` (keep going, only count), `/loop-detect default`
-(drop the process override). Persistent default:
+line such as `loop detects 3 · aborted 1 · recorded only 2`. An in-stream
+reply guard in the sampler also watches each physical attempt for replies that
+repeat the same few lines/sentences or run on with the same few words/emoji;
+it currently records only (`stream_reply_loop_text` /
+`stream_reply_loop_reasoning`, shown as `stream text N · stream reasoning M`
+in `/stats`) while false positives are observed. Whether a crossing aborts the
+turn is a switch: `/loop-detect abort` (default), `/loop-detect record` (keep
+going, only count), `/loop-detect default` (drop the process override).
+Persistent default:
 
 ```toml
 [features]
