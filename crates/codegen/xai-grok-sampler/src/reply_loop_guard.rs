@@ -641,10 +641,10 @@ mod tests {
         assert!(!trip.run_on);
         assert_eq!(
             trip.units.iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["now", "writing", "go"]
+            vec!["Now.", "Writing.", "Go."]
         );
         assert!(trip.message().contains("stuck in a loop"));
-        assert!(trip.message().contains("\"now\""));
+        assert!(trip.message().contains("\"Now.\""));
         assert!(trip.message().contains("text"));
         assert!(guard.spoke());
         assert!(guard.feed_text("Now. Writing. Go. ").is_none());
@@ -674,7 +674,7 @@ mod tests {
         let trip = feed_repeated(&mut guard, "好。写。走。", 300).expect("CJK sentence loop");
         assert_eq!(
             trip.units.iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["好", "写", "走"]
+            vec!["好。", "写。", "走。"]
         );
     }
 

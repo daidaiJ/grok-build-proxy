@@ -1293,7 +1293,7 @@ mod tests {
                     && *window == crate::reply_loop_guard::LOOP_WINDOW
                     && !*run_on
                     && units.iter().map(String::as_str).collect::<Vec<_>>()
-                        == vec!["now", "writing", "go"]
+                        == vec!["Now.", "Writing.", "Go."]
             }
             _ => false,
         }));
