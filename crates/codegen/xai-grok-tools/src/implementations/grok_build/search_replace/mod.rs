@@ -30,7 +30,7 @@ use crate::util::truncate_str_with_marker;
 use crate::{notification::types::ToolNotificationHandle, register_resource};
 use helpers::{
     NormalizedMatchResult, build_edit_details, find_normalized_match_positions,
-    replace_normalized_matches, replace_using_positions,
+    replace_normalized_matches, replace_using_positions, strip_read_line_number_prefixes,
 };
 pub(crate) const CONTEXT_LINES: usize = 3;
 /// Internal version discriminant for search_replace.
@@ -572,11 +572,35 @@ async fn handle_replacement(
     } else {
         std::borrow::Cow::Borrowed(&old_text)
     };
+    let mut effective_old_string = input.old_string.clone();
+    let mut effective_new_string = input.new_string.clone();
     let mut positions: Vec<usize> = match_text
         .match_indices(&input.old_string)
         .map(|(index, _)| index)
         .collect();
     let mut used_normalized_fallback = false;
+    if positions.is_empty() && !input.replace_all {
+        if let Some(stripped_old) = strip_read_line_number_prefixes(&input.old_string) {
+            if !stripped_old.is_empty() {
+                let stripped_positions: Vec<usize> = match_text
+                    .match_indices(&stripped_old)
+                    .map(|(index, _)| index)
+                    .collect();
+                if stripped_positions.len() == 1 {
+                    let stripped_new = strip_read_line_number_prefixes(&input.new_string)
+                        .unwrap_or_else(|| input.new_string.clone());
+                    if stripped_new == stripped_old {
+                        return Ok(SearchReplaceOutput::InvalidInput(
+                            "Old string and new string are the same".to_owned(),
+                        ));
+                    }
+                    effective_old_string = stripped_old;
+                    effective_new_string = stripped_new;
+                    positions = stripped_positions;
+                }
+            }
+        }
+    }
     if positions.is_empty() {
         let fallback_enabled = {
             let res = resources.lock().await;
@@ -691,13 +715,13 @@ async fn handle_replacement(
                     ));
                 }
             };
-        replace_normalized_matches(&match_text, &normalized_matches, &input.new_string)
+        replace_normalized_matches(&match_text, &normalized_matches, &effective_new_string)
     } else {
         replace_using_positions(
             &match_text,
             &positions,
-            &input.old_string,
-            &input.new_string,
+            &effective_old_string,
+            &effective_new_string,
         )
     };
     let write_text = if has_crlf {
@@ -742,8 +766,8 @@ async fn handle_replacement(
     });
     let edits = build_edit_details(
         &new_text,
-        &input.old_string,
-        &input.new_string,
+        &effective_old_string,
+        &effective_new_string,
         &new_positions,
         CONTEXT_LINES,
     );
@@ -767,8 +791,8 @@ async fn handle_replacement(
     };
     Ok(SearchReplaceOutput::EditsApplied(
         SearchReplaceEditsApplied {
-            old_string: input.old_string.clone(),
-            new_string: input.new_string.clone(),
+            old_string: effective_old_string,
+            new_string: effective_new_string,
             tool_output_for_prompt,
             tool_output_for_prompt_concise: Some(tool_output_for_prompt_concise),
             absolute_path: path.to_path_buf(),
@@ -2644,5 +2668,161 @@ neutTest_set);
             }
             other => panic!("Expected EditsApplied, got {:?}", other),
         }
+    }
+
+    fn line_prefix_params() -> SearchReplaceParams {
+        SearchReplaceParams {
+            skip_read_before_edit: true,
+            ..Default::default()
+        }
+    }
+
+    /// Old string copied with read-tool `N→` prefixes retries after stripping when the
+    /// unnumbered text matches exactly once; a prefixed new_string is normalized too.
+    #[tokio::test]
+    async fn line_number_prefix_old_string_retry_succeeds() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "alpha\nbeta\ngamma\n").unwrap();
+        let tool = SearchReplaceTool;
+        let mut resources = test_resources(tmp.path());
+        resources.insert(Params(line_prefix_params()));
+        let input = make_input("f.txt", "2→beta", "2→BETA");
+        let result = xai_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
+        match result {
+            SearchReplaceOutput::EditsApplied(a) => {
+                assert_eq!(a.old_string, "beta");
+                assert_eq!(a.new_string, "BETA");
+                let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
+                assert_eq!(content, "alpha\nBETA\ngamma\n");
+            }
+            other => panic!("Expected EditsApplied, got {:?}", other),
+        }
+    }
+
+    /// Sparse read layout (first visible line + absolute multiples of 10) strips cleanly.
+    #[tokio::test]
+    async fn line_number_prefix_sparse_read_block_retries() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(
+            tmp.path().join("f.txt"),
+            "l1\nl2\nl3\nl4\nl5\nl6\nl7\na\nb\nc\nd\ne\nl13\n",
+        )
+        .unwrap();
+        let tool = SearchReplaceTool;
+        let mut resources = test_resources(tmp.path());
+        resources.insert(Params(line_prefix_params()));
+        let input = make_input("f.txt", "8→a\nb\n10→c\nd\ne", "8→A\nb\n10→C\nd\ne");
+        let result = xai_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
+        match result {
+            SearchReplaceOutput::EditsApplied(a) => {
+                assert_eq!(a.old_string, "a\nb\nc\nd\ne");
+                assert_eq!(a.new_string, "A\nb\nC\nd\ne");
+                let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
+                assert_eq!(
+                    content,
+                    "l1\nl2\nl3\nl4\nl5\nl6\nl7\nA\nb\nC\nd\ne\nl13\n"
+                );
+            }
+            other => panic!("Expected EditsApplied, got {:?}", other),
+        }
+    }
+
+    /// A plain new_string is used as-is once old_string stripping succeeds.
+    #[tokio::test]
+    async fn line_number_prefix_old_strip_keeps_plain_new_string() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "alpha\nbeta\n").unwrap();
+        let tool = SearchReplaceTool;
+        let mut resources = test_resources(tmp.path());
+        resources.insert(Params(line_prefix_params()));
+        let input = make_input("f.txt", "2→beta", "BETA");
+        let result = xai_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
+        match result {
+            SearchReplaceOutput::EditsApplied(a) => {
+                assert_eq!(a.old_string, "beta");
+                assert_eq!(a.new_string, "BETA");
+                let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
+                assert_eq!(content, "alpha\nBETA\n");
+            }
+            other => panic!("Expected EditsApplied, got {:?}", other),
+        }
+    }
+
+    /// Stripped old_string matching more than once must not apply.
+    #[tokio::test]
+    async fn line_number_prefix_stripped_multiple_matches_not_applied() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "beta\nbeta\n").unwrap();
+        let tool = SearchReplaceTool;
+        let mut resources = test_resources(tmp.path());
+        resources.insert(Params(line_prefix_params()));
+        let input = make_input("f.txt", "1→beta", "BETA");
+        let result = xai_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, SearchReplaceOutput::NoMatchesFound(_)),
+            "ambiguous stripped match must keep original error, got {:?}",
+            result
+        );
+        let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
+        assert_eq!(content, "beta\nbeta\n");
+    }
+
+    /// replace_all skips the line-prefix retry entirely.
+    #[tokio::test]
+    async fn line_number_prefix_skipped_for_replace_all() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "beta\n").unwrap();
+        let tool = SearchReplaceTool;
+        let mut resources = test_resources(tmp.path());
+        resources.insert(Params(line_prefix_params()));
+        let mut input = make_input("f.txt", "1→beta", "BETA");
+        input.replace_all = true;
+        let result = xai_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, SearchReplaceOutput::NoMatchesFound(_)),
+            "replace_all must skip prefix retry, got {:?}",
+            result
+        );
+        let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
+        assert_eq!(content, "beta\n");
+    }
+
+    /// Nonconsecutive or TSV-like numeric prefixes are not treated as read anchors.
+    #[tokio::test]
+    async fn line_number_prefix_invalid_shapes_not_stripped() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "alpha\nbeta\nAlice\n").unwrap();
+        let tool = SearchReplaceTool;
+        let mut resources = test_resources(tmp.path());
+        resources.insert(Params(line_prefix_params()));
+        let shared = resources.into_shared();
+        for (old_string, new_string) in [
+            ("1→alpha\n3→beta", "x"),
+            ("42\tAlice", "x"),
+            ("1→zeta", "x"),
+        ] {
+            let input = make_input("f.txt", old_string, new_string);
+            let result =
+                xai_tool_runtime::Tool::run(&tool, test_ctx(shared.clone()), input)
+                    .await
+                    .unwrap();
+            assert!(
+                matches!(result, SearchReplaceOutput::NoMatchesFound(_)),
+                "expected NoMatchesFound for {old_string:?}, got {:?}",
+                result
+            );
+        }
+        let content = std::fs::read_to_string(tmp.path().join("f.txt")).unwrap();
+        assert_eq!(content, "alpha\nbeta\nAlice\n");
     }
 }

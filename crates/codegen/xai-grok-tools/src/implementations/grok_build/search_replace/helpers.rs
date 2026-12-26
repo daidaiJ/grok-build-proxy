@@ -280,6 +280,100 @@ pub(crate) fn replace_normalized_matches(
     (result, new_positions)
 }
 
+/// Strip read-tool line-number anchors (`N→`) from copied `old_string`/`new_string`
+/// text. Accepts both a fully numbered block and the sparse read layout (first
+/// visible line plus every absolute multiple of 10). Returns `None` when the
+/// text does not have a consistent anchor shape, so callers keep their original
+/// arguments and errors. TSV numeric columns (`42\tAlice`) never match.
+pub(crate) fn strip_read_line_number_prefixes(text: &str) -> Option<String> {
+    enum Prefix {
+        None,
+        Number(u64),
+        Invalid,
+    }
+
+    fn parse_prefix(line: &str) -> Prefix {
+        let digits_len = line
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len == 0 {
+            return Prefix::None;
+        }
+        let Some(rest) = line.get(digits_len..) else {
+            return Prefix::None;
+        };
+        if !rest.starts_with('→') {
+            return Prefix::None;
+        }
+        let Some(digits) = line.get(..digits_len) else {
+            return Prefix::None;
+        };
+        match digits.parse::<u64>() {
+            Ok(n) => Prefix::Number(n),
+            Err(_) => Prefix::Invalid,
+        }
+    }
+
+    if text.is_empty() {
+        return None;
+    }
+    let had_trailing_newline = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if had_trailing_newline {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return None;
+    }
+
+    let mut prefixes: Vec<Option<u64>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        match parse_prefix(line) {
+            Prefix::None => prefixes.push(None),
+            Prefix::Number(n) => prefixes.push(Some(n)),
+            Prefix::Invalid => return None,
+        }
+    }
+
+    let (first_idx, first_num) = prefixes
+        .iter()
+        .enumerate()
+        .find_map(|(idx, n)| n.map(|n| (idx, n)))?;
+    let start_line = first_num.checked_sub(u64::try_from(first_idx).ok()?)?;
+    if start_line == 0 {
+        return None;
+    }
+
+    let mut stripped: Vec<&str> = Vec::with_capacity(lines.len());
+    for (idx, (line, prefix)) in lines.iter().zip(prefixes.iter()).enumerate() {
+        let expected = start_line.checked_add(u64::try_from(idx).ok()?)?;
+        match prefix {
+            Some(num) => {
+                if *num != expected {
+                    return None;
+                }
+                let (_, content) = line.split_once('→')?;
+                stripped.push(content);
+            }
+            None => {
+                // A read anchor would have been printed at every absolute
+                // multiple of ten; a missing one means this is not read output.
+                if expected % 10 == 0 {
+                    return None;
+                }
+                stripped.push(*line);
+            }
+        }
+    }
+
+    let mut out = stripped.join("\n");
+    if had_trailing_newline {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,5 +645,57 @@ mod tests {
         let matches = unwrap_matches(find_normalized_match_positions(text, "\"b--c d"));
         let (new_text, _) = replace_normalized_matches(text, &matches, "replaced");
         assert_eq!(new_text, "areplaced");
+    }
+
+    // ── Read line-number prefix stripping ───────────────────────────────
+
+    #[test]
+    fn strip_line_prefixes_full_numbered_block() {
+        assert_eq!(
+            strip_read_line_number_prefixes("1→alpha\n2→beta\n3→gamma\n").as_deref(),
+            Some("alpha\nbeta\ngamma\n")
+        );
+        assert_eq!(
+            strip_read_line_number_prefixes("1→alpha\n2→beta\n3→gamma").as_deref(),
+            Some("alpha\nbeta\ngamma")
+        );
+    }
+
+    #[test]
+    fn strip_line_prefixes_sparse_read_anchors() {
+        assert_eq!(
+            strip_read_line_number_prefixes("8→a\nb\n10→c\nd\ne\n").as_deref(),
+            Some("a\nb\nc\nd\ne\n")
+        );
+        // A slice taken mid-block can begin before the anchor at line 20.
+        assert_eq!(
+            strip_read_line_number_prefixes("x\n20→y\nz").as_deref(),
+            Some("x\ny\nz")
+        );
+    }
+
+    #[test]
+    fn strip_line_prefixes_rejects_missing_multiple_of_ten_anchor() {
+        assert_eq!(
+            strip_read_line_number_prefixes("9→a\nb\nc"),
+            None,
+            "line 10 must carry its read anchor"
+        );
+    }
+
+    #[test]
+    fn strip_line_prefixes_rejects_nonconsecutive_numbers() {
+        assert_eq!(strip_read_line_number_prefixes("1→a\n3→b"), None);
+    }
+
+    #[test]
+    fn strip_line_prefixes_rejects_tsv_numeric_column() {
+        assert_eq!(strip_read_line_number_prefixes("42\tAlice\n43\tBob\n"), None);
+    }
+
+    #[test]
+    fn strip_line_prefixes_rejects_plain_text_and_zero_start() {
+        assert_eq!(strip_read_line_number_prefixes("alpha\nbeta\n"), None);
+        assert_eq!(strip_read_line_number_prefixes("0→alpha\nbeta\n"), None);
     }
 }
