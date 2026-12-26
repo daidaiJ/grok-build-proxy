@@ -247,7 +247,9 @@
   `NestedResult.error_family` 并在 `execute` wrapper 投影；`turn.rs` 回合开始
   clear、工具后 drain、loop 顶 stop/nudge 并 `record_crossing`
   （`SAME_ERROR_FAMILY_KIND = "same_error_family"`）。
-- 验证与发布：待 CI 与 v1.0.105 发版记录补全。
+- 验证与发布：build `51979779305` 双绿；release `51984929892` 4 资产；随 v1.0.105
+  （tag → `b1db6a20`）发版并三处部署（exe sha256 `6e9cb5b8…`）；详见
+  `docs-local/PATCHES.md` v1.0.105 节。
 
 ### 2026-12-27：§2.5 编辑行号前缀失败重试（v1.0.105 批次）
 
@@ -259,4 +261,6 @@
   string are the same")`；替换/详情/输出用 effective old/new；0/多匹配、TSV
   数字列、非连续编号、缺 10 倍数锚点保留原 `NoMatchesFound`。
 - `helpers.rs` +6 单测、`mod.rs` +5 端到端单测。
-- 验证与发布：待 CI 与 v1.0.105 发版记录补全。
+- 验证与发布：build `51979779305` 双绿；release `51984929892` 4 资产；随 v1.0.105
+  （tag → `b1db6a20`）发版并三处部署（exe sha256 `6e9cb5b8…`）；详见
+  `docs-local/PATCHES.md` v1.0.105 节。

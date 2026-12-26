@@ -35,7 +35,9 @@
 | 供应商套餐用量 | SuperGrok 额度 | `/usage` 显示 7 家套餐/余额：OpenCode Go、Command Code、智谱 GLM、Kimi、MiniMax、DeepSeek 官方余额、Cline Pass | 默认 |
 | 用量/性能报表 | 基础统计 | `/stats` 5h/日/周/30 天 × 模型/用途/会话，缓存命中、缓存断崖（含 `new_turn_cold`/`idle_expiry`）、TTFT/TPS p50/p90、API 成本、Code Mode 汇总；账本含 turn/step/stopReason/attempts；`grok2 stats` CLI 同源 | 默认 |
 | 国模流式兼容 | OpenAI 兼容基线 | `reasoning_content`/`reasoning`/`reasoning_text` 别名、think 标记剥离与回填、Responses 非标事件/keepalive/未知非终止帧容错、缺失工具 id 合成、扁平缓存命中字段 | 默认 |
-| 工具调用准确率 | 原始工具名/参数名，无别名与拼写提示 | `run_command`/`run_terminal_cmd` → `run_terminal_command` 静默别名；`read_file` 接受 `file_path`/`filePath`/`path`；未知工具给大小写/近似拼写建议；已知工具非法 JSON 直接归因；路径不存在给全仓相似建议（≤3 条）；`grep` 拦截空/`.*` 通配、支持多 `glob` 与 `exclude`、Content 结果附续读 footer | 默认 |
+| 工具调用准确率 | 原始工具名/参数名，无别名与拼写提示 | `run_command`/`run_terminal_cmd` → `run_terminal_command` 静默别名；`read_file` 接受 `file_path`/`filePath`/`path`；未知工具给大小写/近似拼写建议；已知工具非法 JSON 直接归因；路径不存在给全仓相似建议（≤3 条）；`grep` 拦截空/`.*` 通配、支持多 `glob` 与 `exclude`、Content 结果附续读 footer；`search_replace` 精确未命中时自动剥离 read 行号前缀重试（唯一匹配才应用） | 默认 |
+| 工具结果错误态 | 仅工具文本结果 | `ToolResultItem.is_error` 贯通：Anthropic `tool_result.is_error`（仅 true 序列化）、Hook `PostToolUseFailure` 与 `ToolOutput::is_error()` 同源、旧会话冷恢复缺字段默认 false；`grep` exit 1 不置错 | 默认 |
+| Bash 护栏 | 无 | 前台顶层长 `sleep`（≥25 s）在 hook/权限之前直接拒绝并提示改后台；`FOO=1 sleep`、`timeout 40 sleep`、复合命令、`run_in_background`/`timeout: 0`/`block_until_ms: 0` 放行 | 默认 |
 | 网关/网络 | 环境变量代理 | `[network]` host 后缀代理、单模型 `use_proxy`、IP 自签证书放行、`${session_id}` 会话亲和头、provider 级 `extra_headers`/`env_http_headers`/`query_params` | 配置 |
 | 视觉桥 | 纯文本模型收到图片通常报错 | 主模型 `accepts_images = false` 时，用户图/工具图经 `[models] image_description` 识图模型转写；BYOK 必须显式指定，缺省剥图并提示 | 配置 |
 | 上下文压缩 | 摘要套摘要，长度逐代增长 | 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽；`/compact <instructions>` 保留重点；`/compress-fast` 零模型调用清旧工具结果 | 默认 + 命令 |
@@ -46,15 +48,15 @@
 | LSP | `lsp` 工具默认关 | 默认开；8 个只读 op + `lsp_rename`；5 语言 builtin 检测；`/lsp` 面板；懒启动；诊断被动回喂 | 默认 |
 | TUI | 英文、6 套主题 | 中文 i18n（1400+ 条）、20 套主题、rewind 分支树、`/style`、欢迎屏、等待文案、通知、队列 Send now（Steer 下走插话）、状态行 | 默认/配置 |
 | Workflow/子 agent | 基础编排 | workflow 可见输出原位编辑/隐藏、子 agent 工具面白名单、跨供应商模型组、headless 拒绝续跑 | 配置/命令 |
-| Hooks | 7 事件 | 新增 `BeforeModelCall`（出站消息改写）与 `PostCompact`（压缩后重注入） | 配置 |
+| Hooks | 7 事件 | 新增 `BeforeModelCall`（出站消息改写）与 `PostCompact`（压缩后重注入）；`PostToolUseFailure` 统一按工具结果 `is_error` 路由 | 配置 |
 | Windows | 通用实现 | `[shell] backend` 五选一（pwsh/powershell/bash/gash/cmd）、protoc/路径/identity 修复、测试门控 | 配置/默认 |
-| 观测/诊断 | 基础 | 用量账本 purpose/session、缓存断崖、`/loop-detect`（含流内回复循环守卫 record-only）、Code Mode 账本 `codemode-usage.jsonl`、`[api_dump]`、状态行 `api-calls`/`api-retries`/`cache-misses`/`perf` | 默认/配置 |
+| 观测/诊断 | 基础 | 用量账本 purpose/session、缓存断崖、`/loop-detect`（含流内回复循环守卫 record-only、同错族 `same_error_family` 与 Code Mode 子调用投影）、Code Mode 账本 `codemode-usage.jsonl`、`[api_dump]`、状态行 `api-calls`/`api-retries`/`cache-misses`/`perf` | 默认/配置 |
 | 默认值 | 上游 | 中文、状态行开、LSP 开、自动更新关、API dump 开、压缩交接/replay diet/idle 压缩开 | 默认 |
 | 工程 | 上游 CI | main 直推、`PATCHES.md` 账本、`// LOCAL:` 标记、release-warm、Windows cross-compile | 工程 |
 
 ## 当前实现状态
 
-当前发布基线为 **v1.0.104**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+当前发布基线为 **v1.0.105**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
 
 | 版本 | 主要改动 |
 |---|---|
@@ -75,8 +77,9 @@
 | v1.0.102 | 路径相似建议默认开启；grep 多 `glob`/`exclude` 与相对 glob 搜索根修复 |
 | v1.0.103 | 流内回复循环守卫（record-only）：短句轮播/长无断点重复记账进 `loop-detect.jsonl` 与 `/stats` |
 | v1.0.104 | Code Mode 收尾：压缩后 store 键摘要提醒；超限返回值结构化缩短 + 完整 JSON 落盘 `tool-outputs/` |
+| v1.0.105 | 工具结果 `is_error` 贯通（Anthropic wire / Hook 失败路由 / 冷恢复）；循环检测同错族 `same_error_family` 与 Code Mode 子调用投影；`[skills]` 配置变化自动重载；前台顶层长 `sleep` 拦截；`search_replace` 读行号前缀失败重试 |
 
-后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、工具结果 `is_error` 贯通、压缩摘要请求边界等。
+后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、压缩摘要请求边界、推理修复持久化/投影卫生等。
 
 ## 快速开始
 
@@ -253,6 +256,8 @@ loop_detect_abort = true    # false = 只记录；GROK_LOOP_DETECT_ABORT 等价
 
 流内回复循环守卫（v1.0.103）另外按回复流实时检测短句轮播（如 `Now. Writing. Go.`）与长无断点重复（`mcp mcp mcp…`），按 text/reasoning 分别计数并写入 `stream_reply_loop_text` / `stream_reply_loop_reasoning` 行（`phase: stop`、`aborted: false`）；当前为 record-only，不中断流，`/stats` 在有命中时追加 `stream text N · stream reasoning M`。
 
+同错族守卫（v1.0.105）按工具 + 参数投影统计连续同族失败：错误归入 `tool:category`（权限/计划、命令不存在、无匹配、超时等，未知回退错误首行 120 字符），同族同工具且参数在变化才连续计数（参数完全相同的重复交给既有精确重复检测）；4 次时提醒模型换路、8 次时终止回合，二者受 `loop_detect_abort` 控制（false 时只记账）；成功或换族重置。Code Mode 脚本内的子调用错误经 `NestedResult.error_family` 投影计入，外层 `codemode` 调用不重复计数；记录写入 `loop-detect.jsonl`（`kind: same_error_family`，`phase: nudge/stop`），并写 `shell.turn.loop_detect_nudge/stop` 结构化日志。
+
 ## Code Mode（实验）
 
 `codemode` 工具让模型用一条脚本串联多个工具调用，减少多轮往返与工具声明注入。默认构建已带 `codemode-monty` feature（工作区工具链 1.98，Monty）；运行时默认关闭，顶层会话用 `[codemode] enabled = true`（优先）或 `GROK_CODEMODE=1` 开启，子代理固定关闭。
@@ -315,6 +320,10 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 - **新增 hooks**：
   - `BeforeModelCall`：请求组装完成、发送前改写消息列表（脱敏/裁剪/压缩），会话记录保留原文；fail-open，deny 只抑制改写。
   - `PostCompact`：压缩完成后通过 `additionalContext` 重注入状态（任务列表/记忆恢复），不阻塞压缩。
+  - `PostToolUseFailure` 的失败判定（v1.0.105）统一取 `ToolOutput::is_error()`，与 `ToolResultItem.is_error` 和 Anthropic `tool_result.is_error` 同源。
+- **工具结果错误态（v1.0.105）**：`ToolResultItem.is_error` 贯穿会话持久化、Anthropic `tool_result.is_error`（仅 true 序列化）、Hook 失败路由；旧会话 JSONL 缺字段默认 false，不按正文推断。
+- **Skills 热重载（v1.0.105）**：config watcher 检测到 `[skills]` 变化后向会话注入 `x.ai/internal/reload_skills` 请求，无需重启即可刷新技能目录。
+- **Bash 长 sleep 拦截（v1.0.105）**：前台顶层 `sleep N`（N ≥ 25 秒）在 hook/权限之前直接拒绝并提示改用后台等待/`run_in_background`；`enabled_background`、`is_background`、`timeout: 0`、`block_until_ms: 0`、环境变量前缀、`timeout 40 sleep 30`、`echo a; sleep 30` 均放行。
 
 ## Windows
 
@@ -341,7 +350,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | `grok2 stats` | 同源 CLI，`--days`/`--model`/`--limit`/`--json` |
 | `/usage` | 7 家供应商套餐余量或 DeepSeek 余额；按 `base_url` host 自动判定，TTL 缓存，过期先显旧值再后台刷新 |
 | `[api_dump]` | 异常请求/响应/SSE 前缀落盘，`index.ndjson` 一行一文件；429 排除；凭据打码 |
-| `/loop-detect` | ABAB/重复正文/重复思考的终止或记录策略 |
+| `/loop-detect` | ABAB/重复正文/重复思考/同错族的终止或记录策略 |
 | 状态行 | `api-calls`（✓/✗）、`api-retries`、`cache-misses`、`perf`（ttft/tok/s）、`think` |
 | `grok2 doctor` | 终端、剪贴板、颜色、输入能力检查 |
 | `grok2 inspect` | 本目录实际生效的配置层（含 requirements/managed） |

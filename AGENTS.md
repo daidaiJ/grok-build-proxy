@@ -27,8 +27,8 @@
 - **关键证据：** build `49955621649` 双绿；release `49960097142` 4 资产；exe sha256 `0341e6c8…`；PATCHES v1.0.99 节。
 - **详情指针：** `docs-local/scheduled-headless-runner.md` §13、`docs-local/PATCHES.md` v1.0.99 节。
 
-### codemode-m3 — active（v1.0.104 已发并部署，含 v1.0.98/104 内容，待活体验收）
-- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2 随 v1.0.95 与 v1.0.96 声明发现/参数别名/详细 help/排序 search、Skill/后台任务脚本化；v1.0.97 账本+/stats 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 上限/空闲回收；v1.0.98 BM25 搜索排序、单工具声明 1 KiB 上限、首行 pragma 限额；v1.0.104 压缩后 store 键摘要提醒（`CodeModeStoreIndex` + `## Code Mode Store`）、`store(..., desc)` 可选描述、超限返回值结构化缩短 + 完整 JSON 落盘 `tool-outputs/codemode-*.json` 随 v1.0.104（`6791f26c`）发版并三处部署；用户级 `GROK_CODEMODE=1` 仍在。
+### codemode-m3 — active（v1.0.105 已发并部署，含 v1.0.98/104 内容，待活体验收）
+- **当前状态：** M1/M2 随 v1.0.91；M3 随 v1.0.92；`[codemode] enabled` 随 v1.0.93；P0/P1/P2 随 v1.0.95 与 v1.0.96 声明发现/参数别名/详细 help/排序 search、Skill/后台任务脚本化；v1.0.97 账本+/stats 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 上限/空闲回收；v1.0.98 BM25 搜索排序、单工具声明 1 KiB 上限、首行 pragma 限额；v1.0.104 压缩后 store 键摘要提醒（`CodeModeStoreIndex` + `## Code Mode Store`）、`store(..., desc)` 可选描述、超限返回值结构化缩短 + 完整 JSON 落盘 `tool-outputs/codemode-*.json` 随 v1.0.104（`6791f26c`）发版，v1.0.105 已三处部署（含上述内容）；用户级 `GROK_CODEMODE=1` 仍在。
 - **关键证据：** v1.0.104 build `51958878909` 双绿（含 v1.0.98 的 `39da6f01` 修复）、release `51967627083` 4 资产，zip sha256 `7d3f190e…`、exe sha256 `e7a96a57…`；v1.0.98 build `49794206273` 双绿、release `49800336197` 4 资产；PATCHES v1.0.98/v1.0.104 节。
 - **验收标准：** 脚本可读/写/编辑/终端/MCP、取消不悬挂；hook/permission/plan 拒绝可见；`grep` 别名与 `**{"-i":...}`、`help("name")`/`search(query, limit=10)` 排序、direct-only 标记、Skill/后台任务脚本化、合成 ACP 进度行、exposure/model gating、cells/store、同步/异步互操作待活体验收；v1.0.98 BM25 排序、单工具声明 ≤1 KiB 截断提示、首行 `# @codemode:`/`# @options:` 限额与非法 pragma 报错待活体验收；v1.0.104 压缩后 store 摘要、desc 覆盖/None 保留、超限返回值结构化缩短与 `tool-outputs/` 落盘续读、落盘失败只报告待活体验收。
 - **Friction 记录：** 使用 `codemode` 时遇到违反直觉的描述/schema/错误文案，追加到 `.grok/skills/codemode-friction/references/friction-log.md`（skill `codemode-friction`）。
@@ -43,16 +43,16 @@
 - **验收标准：** 活体会话 `run_command` 别名命中（`resolved tool name alias` 日志）、`read_file` 参数别名成功、未知工具提示、截断 JSON 语法错提示；暂缓 `use_tool` 平铺参数重包。
 - **详情指针：** `docs-local/tool-call-accuracy-2026-12.md`、PATCHES v1.0.100 节。
 
-### pi-fff-adoption — active（v1.0.102 已发并包含在已部署 v1.0.104，待活体验收）
-- **当前状态：** P1 四项随 v1.0.101 发版；`path_not_found_hints` 默认开启与一期 grep `exclude`/多 glob 随 v1.0.102（`42eb4bfa`）发版；本机已部署 v1.0.104（含 v1.0.102 全部修复，binary `e7a96a57…`），运行中 TUI 仍为 v1.0.103 映像，重启后生效待活体验收。
+### pi-fff-adoption — active（v1.0.102 已发并包含在已部署 v1.0.105，待活体验收）
+- **当前状态：** P1 四项随 v1.0.101 发版；`path_not_found_hints` 默认开启与一期 grep `exclude`/多 glob 随 v1.0.102（`42eb4bfa`）发版；本机已部署 v1.0.105（含 v1.0.102 全部修复，binary `6e9cb5b8…`），运行中 TUI 仍为旧映像，重启后生效待活体验收。
 - **关键证据：** build `50791831195` 双绿；release `50802035462` 4 资产；Windows zip `f08d1b76…`、exe `1d3ae0b4…`；v1.0.103 build `51788560220`/release `51794700344`；PATCHES v1.0.102/v1.0.103 节。
 - **验收标准：** 重启 TUI 后验路径错误 `Similar paths in repository`（≤3 条）、grep `glob` 数组/exclude 生效且单字符串兼容、空/`.*` 拦截与 Content footer 不回归；用例见 handoff。
 - **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md` §3.2/§3.3、PATCHES v1.0.102 节。
 
-### domestic-cli-absorption-2026-12 — active（v1.0.104 已发并部署，第 3–10 项待续）
-- **当前状态：** 第 1 项流内回复循环守卫（record-only）随 v1.0.103 发版部署；第 2 项 codemode 压缩后 store 键摘要 + 超限返回值落盘随 v1.0.104（`6791f26c`+`0e81bcbc`+`112719e7`）发版并三处部署；下一项为第 3 项工具结果 `is_error` 贯通。
-- **关键证据：** 第 1 项 build `51788560220`/release `51794700344`；第 2 项 build `51958878909`（attempt 2 双绿）/release `51967627083` 4 资产、exe sha256 `e7a96a57…`；PATCHES v1.0.103/v1.0.104 节。
-- **验收标准：** 重启 TUI 后验两批：`/stats` 流内 `stream text/reasoning` 分项与 record-only 不中断；压缩后隐藏 reminder `## Code Mode Store`、`store` desc 保留/覆盖、超限返回值结构化缩短 + `tool-outputs/` 落盘续读、落盘失败只报告；10 项顺序与后续任务单见 handoff。
+### domestic-cli-absorption-2026-12 — active（v1.0.105 已发并部署，第 4/6–10 项待续）
+- **当前状态：** 第 1 项流内回复循环守卫（record-only）随 v1.0.103；第 2 项 codemode 压缩后 store 键摘要 + 超限返回值落盘随 v1.0.104；第 3 项工具结果 `is_error` 贯通、第 5 项循环检测同错族 + Code Mode 子调用投影，以及穿插小件（R6 `[skills]` 热重载、R7 前台长 `sleep` 拦截、MiniMax §2.5 编辑行号前缀重试）随 v1.0.105（`b1db6a20`）发版并三处部署；缓存账本分析已补（`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md`）；下一项为第 4 项推理投影卫生 + 400 修复重试。
+- **关键证据：** 第 1 项 build `51788560220`/release `51794700344`；第 2 项 build `51958878909`（attempt 2 双绿）/release `51967627083`；第 3/5 项与小件 build `51979779305` 双绿（一次通过）/release `51984929892` 4 资产、exe sha256 `6e9cb5b8…`，`--version` = `grok2 1.0.105 (b1db6a20a80e)`；PATCHES v1.0.103/v1.0.104/v1.0.105 节。
+- **验收标准：** 重启 TUI 后验三批（v1.0.103/104/105）：`/stats` 流内 `stream text/reasoning` 分项与 record-only 不中断；压缩后隐藏 reminder `## Code Mode Store`、`store` desc 保留/覆盖、超限返回值结构化缩短 + `tool-outputs/` 落盘续读、落盘失败只报告；v1.0.105 的 `is_error`、同错族、`[skills]` 重载、长 `sleep` 拦截、行号前缀重试按 PATCHES v1.0.105 节验收；10 项顺序与后续任务单见 handoff。
 - **详情指针：** [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)
 
 ### 未验证事项
@@ -112,7 +112,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- domestic-cli-absorption — v1.0.104 已发第 1/2 项（流内循环守卫 record-only、codemode store 摘要+返回落盘）；第 3–10 项按序待续（下一项：工具结果 `is_error` 贯通），见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
+- domestic-cli-absorption — v1.0.105 已发第 3/5 项与穿插小件（`is_error` 贯通、同错族循环检测 + PTC 投影、`[skills]` 热重载、长 `sleep` 拦截、编辑行号前缀重试；第 1/2 项在 v1.0.103/104）；第 4/6–10 项按序待续（下一项：推理投影卫生 + 修复重试），见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
 - codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）、BM25/1 KiB 声明上限/首行 pragma 随 v1.0.98（`39da6f01`）、压缩后 store 摘要+超限返回值落盘随 v1.0.104（`6791f26c`）；余活体验收、worker 子进程隔离；`codemode-port/adoption-2026-12-15.md` §6–§9。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
@@ -136,15 +136,14 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - codemode v1.0.97：重启 TUI 后验 `/stats` codemode 汇总行、`timeout_ms`/`max_output_bytes` 长任务、`codemode_cell_limit` 与 `cell_idle_timeout_ms` 回收、`~/.grok/cache/codemode-usage.jsonl` 落盘。
 - codemode v1.0.98：重启 TUI 后验 `search()`/`help(topic)` BM25 排序、超大 schema 单条 ≤1 KiB 并提示 `help("name")`、首行 `# @codemode:`/`# @options:` 限额（显式字段优先、非法 pragma 报 `codemode_invalid_input`）。
 - 工具调用准确率（v1.0.100）：重启 TUI 后观察 `run_command` 别名、`read_file` 参数别名（`file_path`/`path`）、未知工具大小写/拼写建议、已知工具截断 JSON 语法错误提示；见 PATCHES v1.0.100 节。
-- pi-fff v1.0.102（已包含在已部署 v1.0.104，待重启 TUI）：验路径错误 `Similar paths in repository` 全仓候选、grep `glob` 数组/exclude 与单字符串兼容、拦截/footer 不回归；见 PATCHES v1.0.102 节。
-- v1.0.103 流内回复循环守卫（record-only）：重启 TUI 后验 `/stats` 出现 `stream text N · stream reasoning M` 分项（仅命中时）、正常代码/表格/日志不误报、命中不中断流；见 PATCHES v1.0.103 节。
-- codemode v1.0.104：重启 TUI 后验压缩隐藏 reminder `## Code Mode Store` / `PTC stored values:`、`store` desc 覆盖/None 保留、超限返回值结构化缩短 + 会话 `tool-outputs/codemode-*.json` 落盘可 `read_file` offset 续读、落盘失败只报告不抛错、`shell.codemode.return_spill` 日志；重启后确认无旧进程占用再删 `D:\tool-cli\grok2\grok2.exe.running-1.0.103-3d602add`；见 PATCHES v1.0.104 节。
+- pi-fff v1.0.102（已包含在已部署 v1.0.105，待重启 TUI）：验路径错误 `Similar paths in repository` 全仓候选、grep `glob` 数组/exclude 与单字符串兼容、拦截/footer 不回归；见 PATCHES v1.0.102 节。
+- v1.0.105（已部署，含 v1.0.103/104 内容）：重启 TUI 后验 `is_error`（Anthropic body、`PostToolUseFailure` 不重复、grep exit1 不置错、旧会话冷恢复）、同错族 4 提醒/8 停与 `loop-detect.jsonl` `kind=same_error_family`（含 codemode 子调用投影）、`[skills]` 配置热重载、长 `sleep` 拦截与放行边界、`search_replace` 行号前缀重试；并续验 v1.0.103 流内回复守卫与 v1.0.104 codemode 压缩摘要/落盘；见 PATCHES v1.0.105 节。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
 - workflow-pi-port P2 T2；kimicode T2b；step-code P3/P4；dsh-port P1。
 - zcode 3.17.2 P1；opencode diff；webdav sync；`/dump`；startup-perf 缓解；21 套主题；harness-model-fit；agent-cli-refresh P3。
-- zcode v4.0.0 增补 — P1 推理修复 + tool `is_error`，P2 文件回补/停滞提醒/MCP 状态已并入 domestic-cli-absorption 顺序（第 3/4/7/9/10 项）；见 `docs-local/zcode-v4-port/README.md`。
+- zcode v4.0.0 增补 — P1 推理修复（第 4 项）待做，tool `is_error` 已随 v1.0.105 发版；P2 文件回补/停滞提醒/MCP 状态已并入 domestic-cli-absorption 顺序（第 7/9/10 项）；见 `docs-local/zcode-v4-port/README.md`。
 - qwen 1.0 增补 — idle cost（P0 余项）、microcompaction 规格（并入 P1）、调度闸门 Tier A 已随 v1.0.93 发版并部署（待活体验收）、Tier B 设计已定稿；`agent-cli-tracking/notes/qwen-code-1.0-2026-11.md`。
 
 ### 长期挂起
@@ -152,8 +151,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.104 `e7a96a57…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.104 (6791f26cf906)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 18044、9108，部署前启动）仍为 v1.0.103 映像，重启后加载 v1.0.104；旧 v1.0.103 映像改名为 `D:\tool-cli\grok2\grok2.exe.running-1.0.103-3d602add`，重启后可删；旧 v1.0.102 备份已清理。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.104」节 +「MiniMax 吸收 2」节）。最近：v1.0.104 Code Mode 收尾（压缩后 store 键摘要、超限返回值结构化缩短与落盘）；v1.0.103 流内回复循环守卫（record-only）；v1.0.102 pi-fff 活体修复与 grep 多 glob/exclude；v1.0.100 工具调用准确率加固；根 `README.md` 已同步当前实现状态与特性/修复清单。
+- 本机标准 v1.0.105 `6e9cb5b8…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.105 (b1db6a20a80e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 18044，部署前启动）仍为旧映像，重启后加载 v1.0.105；旧 v1.0.104 映像改名 `grok2.exe.running-1.0.104-e7a96a57` 后与旧 v1.0.103 备份均已清理，目录仅剩新 `grok2.exe`。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.105」节）。最近：v1.0.105 工具结果 `is_error` 贯通、同错族循环检测 + Code Mode 子调用投影、`[skills]` 热重载、长 `sleep` 拦截、编辑行号前缀重试、缓存账本分析；v1.0.104 Code Mode 收尾（压缩后 store 键摘要、超限返回值结构化缩短与落盘）；v1.0.103 流内回复循环守卫（record-only）；根 `README.md` 已同步当前实现状态与特性/修复清单。
 
 ## 文档地图（docs-local）
 

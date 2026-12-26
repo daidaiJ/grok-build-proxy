@@ -6456,3 +6456,93 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 重启后确认无进程使用旧映像再删除
   `D:\tool-cli\grok2\grok2.exe.running-1.0.103-3d602add`。
 - 下一项：domestic-cli-absorption 第 3 项工具结果 `is_error` 贯通。
+
+## v1.0.105 — 2026-12-27（工具结果 `is_error` 贯通、循环检测同错族、`[skills]` 热重载、长 `sleep` 拦截、编辑行号前缀重试）
+
+### 变更
+
+- 吸收 ZCode R2（第 3 项）：工具结果 `is_error` 贯通。`ToolResultItem` 增 `is_error`
+  （serde default，`skip_serializing_if` 只在 true 时序列化），新增
+  `tool_result_with_status` / `tool_result_with_images_and_status` 构造；Anthropic
+  `ContentBlock::ToolResult` 增 `is_error: Option<bool>`（仅 true 序列化）；Hook
+  `PostToolUseFailure` 路由改用 `ToolOutput::is_error()`，与工具结果同源；旧
+  chat-state JSONL 缺字段默认 false，不按正文推断；`10-hooks.md` 同步；全部构造点补齐。
+- 吸收 MiniMax §1.2（第 5 项）：循环检测补同错族 + Code Mode 子调用投影。
+  `loop_detect.rs` 新增 `StepObservation` 与全局 `STEP_OBSERVATIONS`（每会话 256、
+  会话 128），`failure_observation`/`success_observation`，`classify_error_family`
+  （`tool:category`，未知回退首行 120 字符）；`SameErrorFamilyRun` 在同族同工具且
+  参数变化时连续计数（4 次提醒、8 次按 `loop_detect_abort` 终止；成功或换族重置；
+  无参数投影的子调用按族计数）。`tool_calls.rs::observe_direct_tool_result` 记直接
+  工具结果与解析失败（跳过 codemode 外层与 `Cancelled`）；`nested.rs` 增
+  `NestedResult.error_family` 并在 `execute` wrapper 投影；`turn.rs` 回合开始 clear、
+  工具后 drain、loop 顶 nudge/stop 并 `record_crossing`（`kind: same_error_family`），
+  写 `shell.turn.loop_detect_nudge/stop`。
+- 小件 R6：`[skills]` 配置变化热重载。`ConfigUpdate::Skills` 通过
+  `internal_reload_request_line("config-reload-skills", InternalMethod::ReloadSkills, ...)`
+  向 `acp_tx_for_config` 注入内部请求，失败打 warn；带单测。
+- 小件 R7：前台顶层长 `sleep` 拦截。`bash/mod.rs::foreground_sleep_block_message`
+  （只检查首个顶层子命令，严格 `sleep <数字>`，最小 25 秒，去重重定向与注释，超长/
+  解析错误回退整条；`enabled_background`/`is_background`/`timeout==0`/`block_until_ms==0`/
+  非 PosixBackground 跳过；`FOO=1 sleep`、`timeout 40 sleep`、复合命令放行；与 zcode
+  `bash-semantics.ts` 规则对齐）接入三处：`BashTool::run`（非 legacy 兜底）、
+  `prepare_tool_call`（PreToolUse 前 `handle_tool_not_executed` 返回 `ToolLoop::Continue`）、
+  `nested::execute_inner`（PreToolUse 前 `HostCallError::rejected`）。
+- 小件 MiniMax §2.5：`search_replace` 编辑行号前缀失败重试。精确未命中且
+  `!replace_all` 时识别并剥离 read 输出 `N→` 行号前缀后重试；接受全编号块或 read
+  稀疏布局（首可见行 + 绝对 10 的倍数行有锚点），剥离后恰好 1 个匹配才接受；
+  `old` 成功时用同一规则剥离 `new`；剥离后 `old==new` 返回 `InvalidInput`；0/多匹配、
+  TSV 数字列、非连续编号、缺锚点保留原 `NoMatchesFound`；`helpers.rs` +6、
+  `mod.rs` +5 单测。
+- 文档：新增缓存账本分析
+  `docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md`（7/14/30d
+  `cache-breaks` 与 `model-usage` 结构、最近 4h compaction two-pass 缓存断崖、
+  `unknown` provider 簇发与稀释误报；建议 P1 压缩请求缓存对齐、P2 账本归因加固、
+  P3 provider miss 定位、P4 sidecar 串行化）；`cache-strategy-port/README.md` §8、
+  `harness-efficiency-special-2026-12/README.md` §14、`minimax-code-2026-12/README.md`
+  §2.1/§6、`zcode-v4-port/README.md` §3.2/§3.6/§7 同步。
+- 提交：`c0ba530e`（sampling-types `is_error` 类型/wire/冷恢复 + 文档）+ `5ecff466`
+  （Hook 路由 + 同错族 + sleep 拦截）+ `d028757e`（R6）+ `4edcabe3`（§2.5）+
+  `b1db6a20`（缓存账本文档与后续顺位）。
+
+### CI / release / 部署
+
+- build `51979779305`（head `b1db6a20`）一次双绿：created 17:04:50Z → updated
+  17:47:06Z（linux 17:47:05Z，windows 17:18:58Z）。
+- tag `v1.0.105` → `b1db6a20a80e4cfbad9140c57f4b51f1f013a528`；release run
+  `51984929892` 双绿（created 17:47:34Z → updated 18:03:24Z；windows 18:03:23Z，
+  linux 18:01:32Z），4 资产。
+- 资产：Linux tar.gz 86,528,102 B，sha256
+  `51231674b402bb4da3fdea9c06e927981e9dec5a36ecc158f6807eff2b6050e5`；
+  Windows zip 67,965,557 B，sha256
+  `1067281fe341f6e73adae7d3d4ce22d217476c2c058eee4e380d8282dd5230ca`；
+  `.sha256` 文件与 GitHub digest 均核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `6e9cb5b8f07c4395bbe3aef2da72d9ca87c36b787cca2ce77e04d788a1e1f282`，
+  `--version` = `grok2 1.0.105 (b1db6a20a80e)`。
+- 本机三处部署同 hash `6e9cb5b8…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；
+  argv0 分别输出 `grok2`/`grok`/`agent 1.0.105 (b1db6a20a80e)`。运行中 TUI
+  （PID 18044，部署前启动）仍为旧映像，重启后加载 v1.0.105；旧 v1.0.104 映像
+  改名 `grok2.exe.running-1.0.104-e7a96a57` 后与旧 `.running-1.0.103-3d602add`
+  一并清理，目录仅剩新 `grok2.exe`。
+
+### 待活体验收
+
+- 第 3 项 `is_error`：Bash `exit 1` 的 Anthropic 请求 body 带 `tool_result.is_error: true`；
+  `grep` 无匹配（exit 1）不置错；`PostToolUseFailure` 触发且 `PostToolUse` 不重复；
+  旧会话 JSONL 冷恢复加载不报错且默认 false。
+- 第 5 项同错族：连续 4 次同族失败在下一轮提醒、8 次终止（`loop_detect_abort=false`
+  时 4/8 均只记录）；`loop-detect.jsonl` 出现 `kind: same_error_family` 与 `phase: nudge/stop`；
+  成功或换族重置；参数完全相同的重复仍由既有精确重复检测处理；codemode 脚本内子
+  调用累计计数而外层 `codemode` 不重复计。
+- R6：修改 `[skills] paths` 后无需重启，日志出现
+  `Skills config change detected ... reloading skills for all sessions`，新目录进入
+  slash/技能列表。
+- R7：`sleep 30` 被拒绝且不触发 hook/权限（`sleep 24` 放行）；`FOO=1 sleep 30`、
+  `timeout 40 sleep 30`、`echo a; sleep 30`、`run_in_background`、`timeout: 0`、
+  `block_until_ms: 0` 放行；codemode 内子调用同样拦截。
+- MiniMax §2.5：用 read 输出带 `N→` 前缀的 `old` 调 `search_replace` 自动重试成功
+  且 `new` 同步剥离；TSV 数字列、多匹配、非连续编号仍报 `NoMatchesFound`；
+  `replace_all: true` 不走剥离。
+- 重启 TUI 后一并验收 v1.0.103/104 未验项（流内回复守卫 `/stats` 分项；codemode
+  压缩后 store 摘要与超限返回值落盘）。

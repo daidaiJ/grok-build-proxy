@@ -137,9 +137,11 @@ Anthropic `ToolResult` 也没有 `is_error`（`messages.rs:124-129`，构造点 
 `grep` 无匹配（exit 1）不置错；旧 JSONL 载入不报错；Hook 收到 `PostToolUseFailure` 且
 `PostToolUse` 不重复触发。
 
-**状态（2026-12-27，v1.0.105 批次）**：已实现——`ToolResultItem.is_error` 贯通
+**状态（2026-12-27，v1.0.105）**：已实现——`ToolResultItem.is_error` 贯通
 12 文件、Anthropic wire 仅 true 序列化、Hook 失败路由共用 `output.is_error()`、
-冷恢复缺字段默认 false；CI/发版/活体验收记录见 `docs-local/PATCHES.md` v1.0.105 节。
+冷恢复缺字段默认 false；build `51979779305` 双绿，随 v1.0.105（tag → `b1db6a20`）
+发版并三处部署（release `51984929892`，exe sha256 `6e9cb5b8…`）；活体验收项见
+`docs-local/PATCHES.md` v1.0.105 节。
 
 ### 3.3 R3：压缩后文件正文回补（P1/P2）
 
@@ -206,11 +208,13 @@ needs-auth；无 MCP 会话的 tools 段字节不变。
   允许 `FOO=1 sleep 30`、`timeout 40 sleep 30`、`echo a; sleep 30`、`sleep 25s`；提示改用
   后台 until-loop 或 `run_in_background`。zcode 规则见 `04-bash.md:141-160`。
 
-**状态（2026-12-27，v1.0.105 批次）**：R6 已实现（`ConfigUpdate::Skills` 注入
+**状态（2026-12-27，v1.0.105）**：R6 已实现（`ConfigUpdate::Skills` 注入
 `ReloadSkills` 内部请求并带单测）；R7 已实现（`bash/mod.rs` 纯函数解析首个顶层
 子命令，`BashTool::run` / `prepare_tool_call` / codemode `nested` 三处拦截，
 `enabled_background`/`is_background`/`timeout==0`/`block_until_ms==0` 跳过，规则与
-zcode `bash-semantics.ts` 对齐）；CI/发版证据见 `docs-local/PATCHES.md` v1.0.105 节。
+zcode `bash-semantics.ts` 对齐）。build `51979779305` 双绿，随 v1.0.105（tag →
+`b1db6a20`）发版并三处部署（release `51984929892`，exe sha256 `6e9cb5b8…`）；
+活体验收项见 `docs-local/PATCHES.md` v1.0.105 节。
 - **R8**：压缩提醒总是用 `format_compaction_skill_listing` 发全量名单
   （`listing.rs:605-615`）；append/prune 模式的保留段可能已含同一名单。先量一次实际重复
   token；若 >1k，按 zcode 的 `skillsListingDelta.fingerprints` 从保留段回放已发行，只补缺失项
@@ -264,11 +268,11 @@ zcode `bash-semantics.ts` 对齐）；CI/发版证据见 `docs-local/PATCHES.md`
 ## 7. 待办台账
 
 - [ ] **R1** 推理投影卫生（零重试部分）先落地，再加 400 修复重试与 `reasoning_reset` 标记
-- [x] **R2** `ToolResultItem.is_error` + Anthropic wire + Hook Failure 路由（2026-12-27 实现，v1.0.105 批次）
+- [x] **R2** `ToolResultItem.is_error` + Anthropic wire + Hook Failure 路由（2026-12-27 实现，随 v1.0.105 发版部署）
 - [ ] **R3** read ledger 与压缩后文件回补；先复用现有 compaction 附件顺序
 - [ ] **R4** subagent `last_progress_at` + 分段定时器 + 投递复验
 - [ ] **R5** 先量首提示 grace 命中率；再决定是否 0，以及 `search_tool` 状态事实的字段形态
-- [x] **R6 / R7** 2026-12-27 实现（v1.0.105 批次）
+- [x] **R6 / R7** 2026-12-27 实现，随 v1.0.105 发版部署
 - [ ] **R8** 先量 token，再决定是否做增量名单
 - [ ] **R9 / R10 / R11** 等拍板，不随 P1/P2 批次
 - [ ] 3.17 遗留 `hook onError` + interrupt-marker（ADOPTION §9.1.6）仍独立，勿与 R2 混在一起
