@@ -224,3 +224,46 @@ deepseek 条目实际走 chat_completions/responses——probe 门（dsh-port §
   `limit_probe.rs:36`）；`limit-inference.md` 与 AGENTS.md 均写"默认开、
   `GROK_LIMIT_PROBE=0` 关闭"。验收跑 probe 须显式 `GROK_LIMIT_PROBE=1`；
   两处文档按实现改口径（或代码改回默认开，二者取一）。
+
+## 8. 2026-12-27 账本数据依据：压缩请求缓存对齐升为 P1
+
+> 详细统计、代码锚点与口径限制见 [`ledger-cache-breaks-2026-12-27.md`](ledger-cache-breaks-2026-12-27.md)
+> （只读分析，不改代码）。数据源：`~/.grok/cache/{cache-breaks,model-usage}.jsonl` +
+> `~/.grok/logs/unified.jsonl`，快照截至 2026-12-27 00:49 +08。
+
+- **当前第一大可归因缓存成本是压缩请求本身**：7d `purpose=compaction` 未命中
+  1.04M token（占全部未命中 11.15M 的 9.3%）；其中 17 次低命中（最终摘要 pass）
+  占 0.99M（均值 58.2k 未命中/次、命中率 14.1%）。压缩后主请求
+  `history_rewrite` 再加 0.27M（20 次），两项合计 1.31M，约占 7d 未命中 11.7%。
+  7d 主回合命中率 97.7%（`main` 未命中 9.93M / 89.1%）。
+- **根因 = two-pass 最终 pass 的请求形状**：最近 4h 9 次 auto-compact 中
+  8 次 `two_pass_used=true`，最终 pass prompt 63.4k–73.0k、cached 仅
+  11.5k–11.8k（命中 16–19%），单次未命中 51.6k–61.5k；唯一单 pass
+  （`two_pass_used=false`）prompt 290,059、cached 287,232（99.0%）、未命中
+  2.8k。`build_two_pass_pass2_history` 只保留 System + NOTE₁ + tail
+  （`xai-grok-shell/src/session/two_pass.rs:234-255`），前缀在约 11.5k 处与
+  主请求断开。9 次最终 pass 未命中合计 465,360，占同窗口主推理未命中
+  （2,758,321）的 16.9%；单会话 `01a2b255` 4h 内 6 次压缩最终 pass 未命中
+  349,654。
+- **`unknown` 真断崖指向 provider/relay 侧**：7d 11 次真断崖 1.18M（64% 的
+  断崖未命中），同回合 gap 中位 15.5s（远低于 5 分钟 TTL）、跨会话簇发、
+  部分跌落（如 259,840→202,368）；当前已关 pruning、`replay_diet=false`，
+  客户端无其他已知中途改写。`history_rewrite` 7d 20 次 0.27M 均为压缩后
+  主请求。
+- **账本口径需要加固**：`prompt_tokens=0` 退化行（12-25 19:06 一条）被误归
+  `history_rewrite`；`unknown` 中 7d 3 次（30d 9 次）是 `cachedAfter` 反增、
+  仅命中率被 prompt 增长稀释的误报；压缩请求自身 1.04M 不进
+  `cache-breaks.jsonl`，只在 `model-usage.jsonl`（`purpose=compaction`）。
+- **后续顺位（数据依据）**：
+  1. **P1 压缩请求缓存对齐**（MiniMax §2.1 由“先量测”升级为有数据支撑）：
+     窗口放得下完整历史时优先单 pass + 尾部指令；保留 two-pass 时让 pass2
+     复用主请求前缀（例如 NOTE₁ 改为尾部追加，或用 `model-usage` 命中率
+     验证 >80%）；
+  2. **P2 账本归因加固**：过滤 `prompt_tokens=0`、拆出稀释/真断崖、记录
+     请求前缀指纹与压缩触发来源，`unknown` 与 `shell.compaction.completed`
+     关联；
+  3. **P3 provider/relay miss 定位**：同 prompt 短间隔对照 + 请求 id/响应头，
+     定位前不做客户端重试；
+  4. **P4 sidecar 串行化**：7d `title` 仅 0.12M（1.1%），量级小，排后。
+- **对 item 8（前缀冻结/工具清单稳定）的影响**：当前数据未显示工具/技能
+  清单会话内改写是主要断崖源，维持条件项，先做 P2 的前缀指纹审计再决定。

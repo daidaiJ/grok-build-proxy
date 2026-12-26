@@ -549,3 +549,33 @@ rg -c "shell.idle_microcompact.fired|shell.idle_microcompact.skipped|shell.repla
 - 2026-12-09：v1.0.88 账本字段落地（回合/步骤/插话/断崖归因/回合汇总/工具字节/压缩完成/会话配置），其余见 §10。
 - 2026-12-10：新账本复盘；H1 改为 queue-row Send now→steer 并进入发版，P2 因缓存命中暂缓，P3 转 code mode（opencode codemode / psychoscript 参考）。
 - 2026-12-11：P3 补充 pi codemode 契约与运行时候选（Monty / psychoscript / QuickJS / RustPython / Boa）；新增 `docs-local/codemode-port/pi-and-runtime-2026-12-11.md`，建议先做 Monty 只读/MCP spike。
+- 2026-12-27：账本复核（7/14/30d `cache-breaks` + `model-usage`）：未命中结构转向压缩请求本身（7d compaction 1.04M，占 9.3%），two-pass 最终 pass 8/9 次命中仅 16–19%；新增 §14，后续顺位调整为压缩缓存对齐优先。
+
+## 14. 2026-12-27 账本复核：压缩缓存对齐成为第一缓存优化项
+
+> 全文数据、口径与代码锚点：`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md`。
+
+**样本**：`cache-breaks.jsonl` 237 行（7d 35 / 14d 92 / 30d 176 次断崖）、
+`model-usage.jsonl` 7d 2,849 行、`unified.jsonl` 最近 4h16m、2 个运行中 TUI。
+配置 `relay/deepseek-flash`（400k 窗口、72% auto-compact、append、pruning 关、
+`replay_diet=false`）。
+
+**结论**：
+
+- **压缩请求是第一大可归因缺失**：7d `purpose=compaction` 未命中 1.04M（9.3%），
+  其中 17 次低命中最终 pass 占 0.99M（均值 58.2k、命中 14.1%）；压缩后主请求
+  `history_rewrite` 0.27M；合计 1.31M（11.7%）。最近 4h 9 次 auto-compact 中
+  8 次 two-pass 最终 pass 命中 16–19%（未命中 51.6k–61.5k/次），唯一单 pass
+  命中 99.0%（未命中 2.8k）；根因是 `build_two_pass_pass2_history` 只保留
+  System + NOTE₁ + tail（`two_pass.rs:234-255`），前缀在约 11.5k 断开。
+  9 次最终 pass 未命中合计 465,360，占同窗口主推理未命中（2,758,321）的 16.9%。
+- **`unknown` 真断崖（7d 11 次 1.18M）呈短间隔跨会话簇发**（gap 中位 15.5s），
+  指向 provider/relay 侧缓存未命中；另有 7d 3 次 / 30d 9 次稀释误报和 1 条
+  `prompt_tokens=0` 异常行。
+- **排期调整（数据依据见 ledger 文档 §5）**：
+  1. 压缩请求缓存对齐：能单 pass 则单 pass + 尾部指令，否则让 pass2 复用主请求前缀；
+  2. 账本归因加固：过滤退化行、拆分稀释/真断崖、记录前缀指纹与压缩来源；
+  3. provider/relay miss 定位：同 prompt 短间隔对照 + 请求头，定位前不做客户端重试；
+  4. sidecar 串行化（`title` 7d 0.12M / 1.1%，排后）。
+- §12 的 P2（追加式裁剪）继续暂缓：pruning 已关闭，主回合命中 97.7%；item 8
+  （前缀冻结/工具清单稳定）维持条件项，先等 P2 前缀指纹审计。

@@ -122,6 +122,7 @@
 - **机制：** 配置 `compaction.model` + `modelVariant`/`modelThinking`，`modelMode` 取 `off | cache_expired | always`（默认 off），`defaultCacheTtlSeconds` 默认 3600，`requestShape` 取 `shared_prefix | isolated`（默认 `shared_prefix`）。`cache_expired` 下：请求是 isolated、缓存已过期、最近的 assistant 模型与当前路由不同、或从未发过请求时，才用专用模型；缓存仍热时保持主模型，这样共享前缀的检查点请求还能命中主缓存；没配专用模型或与主模型同路由时用主模型。切换前还比较两种请求体字节数取小者。
 - **本仓现状：** 压缩直接走主模型（`session_compact.rs` 中 `model: sampling_config.model`、`prompt_cache_key: session_id`），并已对齐 tools/hosted tools/effort；压缩请求缓存命中约 83.5%。没有 BYOK 专用压缩模型配置，也没有缓存 TTL 决策。
 - **建议：** 若希望 BYOK 配“便宜模型做压缩”，同时避免主缓存还热时多付一次缓存未命中，可引入 `compaction.model` 与 `off|cache_expired|always` 纯决策表；TTL 优先取 provider/route 已知值，1 小时兜底。`isolated` 请求的兜底只用于工具调用/输入溢出等无法共享前缀的情况。Claude 系带签名 thinking 的 `thinking_prefix_binding` 需要一起处理：要么保持前缀不变，要么在 isolated 请求里丢弃无法验签的 thinking。
+- **2026-12-27 数据补充：** 账本复核（`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md`）显示 7d `purpose=compaction` 未命中 1.04M（占全部未命中 9.3%），其中 two-pass 最终 pass 低命中 17 次占 0.99M（均值 58.2k、命中率 14.1%）；最近 4h 9 次 auto-compact 中 8 次 two-pass 最终 pass 命中 16–19%，唯一单 pass 命中 99.0%。根因是 `build_two_pass_pass2_history` 只保留 System+NOTE₁+tail（`two_pass.rs:234-255`），在约 11.5k 处断开主请求前缀。该项由“先量测”升级为有数据支撑的 P1：优先改压缩请求缓存对齐（详见 ledger 文档 §5）。
 
 ### 2.2 技能目录描述优先级
 
@@ -233,3 +234,29 @@
 - 代码落点：`crates/codegen/xai-grok-codemode/src/{store.rs,result.rs,lib.rs,runtime/{mod.rs,monty.rs,mock.rs}}`、
   `crates/codegen/xai-grok-shell/src/{session/codemode/{mod.rs,service.rs},session/acp_session_impl/{spawn.rs,model_switch.rs},session/{compaction.rs,helpers/compaction_context.rs}}`、
   `crates/codegen/xai-grok-tools/src/implementations/grok_build/codemode/mod.rs`。
+
+### 2026-12-27：第 5 项循环检测补同错族 + PTC 子调用投影（v1.0.105 批次）
+
+- 对应 §1.2：`loop_detect.rs` 新增步骤级观察 `StepObservation`（全局
+  `STEP_OBSERVATIONS`，每会话 256、会话数 128，支持 clear/drain），失败/成功
+  统一规范错误文本并归入 `ERROR_CATEGORIES`；同族同工具且参数变化连续计数
+  （4 次提醒、8 次硬停；成功/换族重置；无参数投影的子调用按错误族计数），
+  提醒声明仅当前回合且不写 Memory/Skills。
+- `tool_calls.rs` 加 `observe_direct_tool_result`，解析失败也记账（跳过
+  codemode 外层与 `Cancelled`）；`codemode/nested.rs` 加
+  `NestedResult.error_family` 并在 `execute` wrapper 投影；`turn.rs` 回合开始
+  clear、工具后 drain、loop 顶 stop/nudge 并 `record_crossing`
+  （`SAME_ERROR_FAMILY_KIND = "same_error_family"`）。
+- 验证与发布：待 CI 与 v1.0.105 发版记录补全。
+
+### 2026-12-27：§2.5 编辑行号前缀失败重试（v1.0.105 批次）
+
+- `search_replace`：仅精确未命中且 `!replace_all` 时回退；`old` 需整体匹配
+  read 输出的行号格式（`N→` 连续 1-based；接受全编号块或 read 的稀疏布局：
+  首可见行 + 每个绝对 10 的倍数行有锚点；允许末尾换行），剥离后
+  `match_indices` 恰好 1 个才接受；仅在 `old` 成功时用同一规则剥离 `new`
+  （失败保留原串）；剥离后 `old==new` 返回 `InvalidInput("Old string and new
+  string are the same")`；替换/详情/输出用 effective old/new；0/多匹配、TSV
+  数字列、非连续编号、缺 10 倍数锚点保留原 `NoMatchesFound`。
+- `helpers.rs` +6 单测、`mod.rs` +5 端到端单测。
+- 验证与发布：待 CI 与 v1.0.105 发版记录补全。
