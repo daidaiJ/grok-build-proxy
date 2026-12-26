@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn long_strings_keep_head_and_tail() {
-        let value = json!({"note": format!("START-{}-END", "x".repeat(200))});
+        let value = json!({"note": format!("START-{}-END", "word ".repeat(80))});
         let limits = ShortenLimits {
             string_bytes: 64,
             max_children: usize::MAX,
