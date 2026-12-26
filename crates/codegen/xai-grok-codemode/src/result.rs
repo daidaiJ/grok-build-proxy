@@ -326,7 +326,8 @@ fn shorten_json_value(value: &Value, budget: usize) -> (String, ReturnTruncation
                 render_value(value, &make(limit), budget)
             })
         {
-            return (text, report_from(full_bytes, text.len(), &counts));
+            let shown_bytes = text.len();
+            return (text, report_from(full_bytes, shown_bytes, &counts));
         }
     }
 
@@ -340,7 +341,8 @@ fn shorten_json_value(value: &Value, budget: usize) -> (String, ReturnTruncation
         if let Some((text, counts)) = best_limit(2, max_kids, |limit| {
             render_value(value, &make(limit), budget)
         }) {
-            return (text, report_from(full_bytes, text.len(), &counts));
+            let shown_bytes = text.len();
+            return (text, report_from(full_bytes, shown_bytes, &counts));
         }
     }
 
@@ -354,7 +356,8 @@ fn shorten_json_value(value: &Value, budget: usize) -> (String, ReturnTruncation
         if let Some((text, counts)) = best_limit(1, max_depth, |limit| {
             render_value(value, &make(limit), budget)
         }) {
-            return (text, report_from(full_bytes, text.len(), &counts));
+            let shown_bytes = text.len();
+            return (text, report_from(full_bytes, shown_bytes, &counts));
         }
     }
 
