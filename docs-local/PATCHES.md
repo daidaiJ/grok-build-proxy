@@ -6331,3 +6331,128 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 观察正常代码/表格/日志/长文本会话不新增 `stream_reply_loop_*` 行；命中场景流不中止、
   回复继续到正常完成（record-only）。后续再决策是否接命中即中止与 `/loop-detect` 开关。
 - 重启后删除 `D:\tool-cli\grok2\grok2.exe.running-1.0.102-1d3ae0b4`。
+
+## MiniMax 吸收 2：Code Mode 压缩后 store 摘要与超限返回值落盘（2026-12-26，main 直推）
+
+> 来源：`docs-local/minimax-code-2026-12/README.md` §1.4；MiniMax Code
+> `ptc/{compaction-reminder,structured-return,return-spill}.ts` 与
+> `ptc/session-store/reminder.ts`（commit `83d6ef82`，MIT）。补齐 Code Mode
+> 两个缺口：压缩后模型看不到 store 键与用途；超限返回值只做 `[... truncated]`，
+> 完整值不可恢复且无法续读。
+
+### 改动
+
+- 新模块 `crates/codegen/xai-grok-codemode/src/store.rs`：
+  - `StoreValueType`（Array/Object/String/Number/Boolean/null）与
+    `StoreIndexEntry { key, value_type, bytes, desc }`；`STORED_DESC_CHARS = 1024`，
+    `normalize_stored_desc` 按字符截断。
+  - `format_stored_values_block` 输出 `## Code Mode Store` / `PTC stored values:`
+    段：每行 `- key: Type, size[, desc]`；desc 去控制字符/换行、≤100 字符加 `…`；
+    大小按 B/KiB/MiB 取整（<10 一位小数，≥10 整数）；空 store 返回 `None`。
+- `crates/codegen/xai-grok-codemode/src/result.rs`：
+  - 新增 `render_result_text_with_spill(result, cap, Option<&ReturnSpill>)` 与
+    `ReturnSpill::{Saved{path}, Failed{error}}`、`ReturnTruncationReport`。超限时
+    预留最多 1024 B notice，按 字符串长度 L（floor 48）→ 容器子项数 K（≥2）→
+    嵌套深度 D（≥1）逐级二分尝试，仍放不下回退头部截断。
+  - 字符串缩短保留头尾并插入 `…[N chars cut]…`；≤256 B 且无空白的原子 token
+    （路径/ID 等）不切；数组/对象保留首尾并标 `…[N items omitted]…` /
+    `"…": "N keys omitted"`；深层容器折叠为 `[array of N items]` /
+    `[object with N keys]`。
+  - notice 以 `[codemode result truncated: showing X of Y bytes.` 开头，报告缩短
+    统计；有落盘时给路径并提示 `read_file` 带 offset 续读，失败时给失败原因，
+    无落盘提示返回更小值。
+- 运行时桥：`HostCallBridge::store_set(key, value, desc: Option<&str>)`；
+  `MontyRuntime` 的 `store(key, value, desc=None)` 支持第三位置参数或 `desc=`
+  kwarg，缺省/`None` 保留旧 desc，非字符串报 `TypeError`；`RecordingBridge`
+  记录 desc。
+- shell `crates/codegen/xai-grok-shell/src/session/codemode/service.rs`：
+  - 新增 `CodeModeStoreIndex`（`Arc<Mutex<Vec<StoreIndexEntry>>>`）注册为 toolset
+    resource 并传入 service；每次成功 `store_set` 刷新按 key 排序 snapshot；
+    失败写入不污染 store/index；`desc` 为 `Some` 覆盖、`None` 保留旧 desc。
+  - `finish_result` 改为 async：首次渲染发现截断且有 `result.value` 时，把完整值
+    pretty JSON 写入会话 `tool-outputs/codemode-<call_id>.json`（owner-only session
+    目录 + `create_dir_all_owner_only` + `write_user_file_atomically(..., Some(0o600))`，
+    阻塞 I/O 走 `spawn_blocking`），再带 `ReturnSpill` 重渲染；落盘失败只在 notice
+    报告，不抛错；记录 `shell.codemode.return_spill`（saved/failed + 字节数）。
+  - call id 清洗保留 ASCII alnum/`-`/`_`，其余换 `_`；发生变化或超过 96 字符时
+    追加 FNV-1a 64-bit 后缀，避免路径穿越与超长文件名。
+- shell 接线：`acp_session_impl/spawn.rs` 创建并注册 `CodeModeStoreIndex`，
+  `model_switch.rs` 在 agent 重建时搬运该 resource；`session/compaction.rs`
+  在 `#[cfg(feature = "codemode-monty")]` 下取 snapshot 并调用
+  `helpers/compaction_context.rs::splice_reminder_section`（插在最后一个闭合
+  reminder tag 前；无闭合 tag 追加；无 reminder 则包裹）。
+- 工具描述：`codemode` 帮助文本的 `store(key, value, desc=None)` 说明 optional
+  one-line desc 会在压缩后键摘要出现。
+
+### 不做（本轮）
+
+- store 磁盘持久化与 rewind/fork 重建、`save_run_code_script`、独立 worker
+  进程、`image()` 多模态内容块。
+
+### 验证（静态；本机未编译）
+
+- 单测 21 条：`result` 7（适配截断/落盘 notice/结构化省略/深度折叠/长字符串/
+  原子 token/极小预算头部截断）、`store` 5（空 store/键类型大小描述/desc 清洗
+  与 100 字符帽/字节格式/写上限）、`monty` 2（desc 保留与非法类型）、shell
+  `service` 5（索引快照/脚本 desc 进索引/落盘 pretty JSON/落盘目录失败/call id
+  清洗）、`compaction_context` 2（reminder splice 三种形态）；CI 全部通过。
+
+## v1.0.104 — 2026-12-26（Code Mode 收尾：压缩后 store 键摘要 + 超限返回值落盘）
+
+### 变更
+
+- 吸收 MiniMax 第 2 项（详见上方「MiniMax 吸收 2」节）：新增 `store.rs` 键索引
+  与压缩 reminder 段；`result.rs` 结构化缩短、`ReturnSpill` notice 与完整 JSON
+  落盘 `tool-outputs/codemode-*.json`；`store(key, value, desc=None)` 可选描述；
+  压缩时通过 `CodeModeStoreIndex` resource 注入 `## Code Mode Store` / `PTC
+  stored values:` 键摘要。
+- 提交：`112719e7`（实现与单测）+ `0e81bcbc`（修 E0382 moved value）+ `6791f26c`
+  （修长字符串单测输入为原子 token 导致未触发缩短）。
+- 文档：README「当前实现状态」与 Code Mode/定时任务/观测/配置/CLI 各节同步到
+  v1.0.104 当前实现；`docs-local/minimax-code-2026-12/README.md` §6 增第 2 项
+  落地记录；`docs-local/codemode-port/adoption-2026-12-15.md` 增 §9。
+
+### CI / release / 部署
+
+- 首轮 build `51952052345`（`112719e7`）Linux/Windows 双红，均止步于
+  `xai-grok-codemode` 编译：`result.rs` 3 处 E0382 `borrow of moved value: text`
+  （先 move `text` 后取 `text.len()`）。`0e81bcbc` 在返回前先取 `shown_bytes`。
+- 二轮 build `51954890737`（`0e81bcbc`）双红于新单测
+  `result::tests::long_strings_keep_head_and_tail`：测试输入 212 B 无空白单 token，
+  按原子 token 规则完整保留，未进入缩短分支。`6791f26c` 改用含空白且 >256 B 的
+  文本。两轮均未进入 shell 测试。
+- 三轮 build `51958878909`（`6791f26c`）attempt 1：Windows 绿；Linux
+  `7290 passed; 1 failed`，新增 21 条单测全过，唯一失败为既有 subagent wake 时序
+  用例 `agent::subagent::tests::wake::started_wake_with_failed_metadata_write_preserves_prior_durable_artifacts`
+  （`send_active_message` 未返回 `Accepted`；失败路径与本次改动无交集）。
+  attempt 2 仅重跑 Linux job：双绿（created 14:08:00Z → updated 15:22:14Z）。
+- tag `v1.0.104` → `6791f26cf906aa9096423ed53ba727fc94b08d89`；release run
+  `51967627083` 双绿（created 15:23:11Z → updated 15:37:35Z；windows 15:35:46Z，
+  linux 15:37:34Z），4 资产。
+- 资产：Linux tar.gz 86,433,985 B，sha256
+  `dc0aa17c86e0f23b5fa88625408ee015c9f2f1bad65eb9b5d02ae67d6beb78e0`；
+  Windows zip 67,937,482 B，sha256
+  `7d3f190e8aafef4fc6b9a2894a420ca60dc44bd254950664346cdfd72ccd7344`；
+  `.sha256` 文件与 GitHub digest 均核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `e7a96a575679813299de797bff21a7c3107e21e1ff608f811620aacc798e9c62`，
+  `--version` = `grok2 1.0.104 (6791f26cf906)`。
+- 本机三处部署同 hash `e7a96a57…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；
+  argv0 分别输出 `grok2`/`grok`/`agent 1.0.104 (6791f26cf906)`。运行中 TUI
+  （PID 18044、9108，部署前启动）仍为 v1.0.103 映像，重启后加载 v1.0.104；
+  旧 v1.0.103 映像改名为 `D:\tool-cli\grok2\grok2.exe.running-1.0.103-3d602add`；
+  旧 v1.0.102 备份 `grok2.exe.running-1.0.102-1d3ae0b4` 已清理。
+
+### 待活体验收
+
+- 重启 TUI 后（v1.0.104）触发一次压缩并确认隐藏 reminder 含
+  `## Code Mode Store` / `PTC stored values:`（key、类型、字节、≤100 字符 desc；
+  空 store 不出现）；验证 `store` 传 desc 覆盖旧描述、传 `None`/省略保留旧描述。
+- 让 codemode 返回超过 `max_output_bytes` 的值：确认结果结构化缩短并带
+  `[codemode result truncated: showing X of Y bytes. ...]` notice；完整 JSON 落盘
+  会话 `tool-outputs/codemode-*.json` 且可用 `read_file` offset 续读；落盘失败
+  只在 notice 报告，不抛脚本错；检查 `shell.codemode.return_spill` 日志。
+- 重启后确认无进程使用旧映像再删除
+  `D:\tool-cli\grok2\grok2.exe.running-1.0.103-3d602add`。
+- 下一项：domestic-cli-absorption 第 3 项工具结果 `is_error` 贯通。

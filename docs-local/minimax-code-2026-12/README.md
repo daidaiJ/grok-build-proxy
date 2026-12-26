@@ -205,3 +205,31 @@
   `crates/codegen/xai-grok-shell/src/session/acp_session_impl/{loop_detect.rs,sampling_events.rs}`、
   `crates/codegen/xai-grok-tools/src/loop_detect_ledger.rs`、
   `crates/codegen/xai-grok-pager/src/{views/stats_modal.rs,slash/i18n.rs}`。
+
+### 2026-12-26：第 2 项 codemode 收尾（压缩后 store 摘要 + 超限返回值落盘）
+
+- 对应 §1.4 的前两件：压缩后 store 键摘要提醒、超限返回值结构化缩短与落盘；
+  未做 `save_run_code_script` 与 store 磁盘持久化。
+- `xai-grok-codemode/src/store.rs`：`StoreIndexEntry`/`StoreValueType`、写入 desc
+  1024 字符上限、压缩提醒段 `## Code Mode Store` / `PTC stored values:`（key、
+  JSON 类型、B/KiB/MiB 大小、≤100 字符去控制字符描述）。
+- `xai-grok-codemode/src/result.rs`：`render_result_text_with_spill` 按字符串长度
+  → 容器子项 → 嵌套深度逐级缩短（≤256 B 无空白原子 token 不切），标记
+  `…[N chars cut]…`、`…[N items omitted]…`、`"N keys omitted"`；附截断 notice
+  （含 spill 路径/失败原因）；头尾保留替代整段 `[... truncated]`。
+- `runtime/monty.rs`：`store(key, value, desc=None)` 可选第三参/kwarg；`None`
+  保留旧 desc，非字符串报 TypeError。`mock.rs` 记录 desc 供测试。
+- shell `codemode/service.rs`：`CodeModeStoreIndex` resource 每次成功写入刷新按
+  key 排序快照；`finish_result` 截断且有值时把完整值以缩进 JSON 落盘会话
+  `tool-outputs/codemode-<sanitized-call_id>.json`（owner-only、0600、原子写、
+  spawn_blocking），失败只报告不抛错，记 `shell.codemode.return_spill`。
+- 压缩注入：`session/compaction.rs`（`codemode-monty` feature 内）读取索引并
+  通过 `helpers/compaction_context.rs::splice_reminder_section` 插入隐藏 reminder；
+  `spawn.rs`/`model_switch.rs` 注册并搬运该 resource。
+- 验证与发布：本机未编译；三轮 CI（修 3 处 E0382、修原子 token 单测输入）后
+  Linux subagent wake 既有偶发重跑通过，build `51958878909` 双绿；release
+  `51967627083` 随 v1.0.104 发版并三处部署（详见 `docs-local/PATCHES.md`
+  v1.0.104 节与 `docs-local/codemode-port/adoption-2026-12-15.md` §9）。
+- 代码落点：`crates/codegen/xai-grok-codemode/src/{store.rs,result.rs,lib.rs,runtime/{mod.rs,monty.rs,mock.rs}}`、
+  `crates/codegen/xai-grok-shell/src/{session/codemode/{mod.rs,service.rs},session/acp_session_impl/{spawn.rs,model_switch.rs},session/{compaction.rs,helpers/compaction_context.rs}}`、
+  `crates/codegen/xai-grok-tools/src/implementations/grok_build/codemode/mod.rs`。

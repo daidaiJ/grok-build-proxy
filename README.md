@@ -7,6 +7,7 @@
 如果你只关心“比上游改了什么”，先看下面的差异总表；每一项的用法在后面按领域展开。
 
 - [差异总表](#差异总表)
+- [当前实现状态](#当前实现状态)
 - [快速开始](#快速开始)
 - [模型与网关](#模型与网关)
 - [成本与上下文](#成本与上下文)
@@ -32,23 +33,50 @@
 | 第三方模型 | 以 xAI 登录/内置模型为主，自定义模型要手写完整条目 | BYOK 一等公民：`[model_providers]` provider 级默认、三种 `api_backend`、`api_key`/`env_key`、`[auth_provider]` 动态铸 token；有任意 BYOK 凭据就不弹登录；`/auth` 五步写回配置 | 默认 + `/auth` |
 | 模型目录/价格 | xAI 模型目录 | models.dev 主源 + OpenRouter 兜底；`/stats` 美元成本、`/model` 选择器目录详情、`accepts_images`/`reasoning_efforts` 能力回填 | 默认 |
 | 供应商套餐用量 | SuperGrok 额度 | `/usage` 显示 7 家套餐/余额：OpenCode Go、Command Code、智谱 GLM、Kimi、MiniMax、DeepSeek 官方余额、Cline Pass | 默认 |
-| 用量/性能报表 | 基础统计 | `/stats` 5h/日/周/30 天 × 模型/用途/会话，缓存命中、缓存断崖、TTFT/TPS p50/p90、API 成本；`grok2 stats` CLI 同源 | 默认 |
+| 用量/性能报表 | 基础统计 | `/stats` 5h/日/周/30 天 × 模型/用途/会话，缓存命中、缓存断崖（含 `new_turn_cold`/`idle_expiry`）、TTFT/TPS p50/p90、API 成本、Code Mode 汇总；账本含 turn/step/stopReason/attempts；`grok2 stats` CLI 同源 | 默认 |
 | 国模流式兼容 | OpenAI 兼容基线 | `reasoning_content`/`reasoning`/`reasoning_text` 别名、think 标记剥离与回填、Responses 非标事件/keepalive/未知非终止帧容错、缺失工具 id 合成、扁平缓存命中字段 | 默认 |
+| 工具调用准确率 | 原始工具名/参数名，无别名与拼写提示 | `run_command`/`run_terminal_cmd` → `run_terminal_command` 静默别名；`read_file` 接受 `file_path`/`filePath`/`path`；未知工具给大小写/近似拼写建议；已知工具非法 JSON 直接归因；路径不存在给全仓相似建议（≤3 条）；`grep` 拦截空/`.*` 通配、支持多 `glob` 与 `exclude`、Content 结果附续读 footer | 默认 |
 | 网关/网络 | 环境变量代理 | `[network]` host 后缀代理、单模型 `use_proxy`、IP 自签证书放行、`${session_id}` 会话亲和头、provider 级 `extra_headers`/`env_http_headers`/`query_params` | 配置 |
 | 视觉桥 | 纯文本模型收到图片通常报错 | 主模型 `accepts_images = false` 时，用户图/工具图经 `[models] image_description` 识图模型转写；BYOK 必须显式指定，缺省剥图并提示 | 配置 |
 | 上下文压缩 | 摘要套摘要，长度逐代增长 | 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽；`/compact <instructions>` 保留重点；`/compress-fast` 零模型调用清旧工具结果 | 默认 + 命令 |
 | 长回合成本 | 无 | replay diet（默认开，阈值 20 calls/200k prompt）、idle-wait LLM 压缩、冷窗口 deterministic microcompaction（默认开）、阈值空闲压缩（实验） | 默认/配置 |
 | 工具输出压缩 | 无 | headroom 风格压缩 bash/MCP 结果，`exit_code`/`stderr` 无损；原文存 `<<ccr:HASH>>`，`expand_output` 取回 | 配置（默认关） |
-| 定时任务 | interval 型 scheduler | `/loop` 支持 `19:00`/`weekdays 19:00`，TUI 预览；scheduler 工具直挂；host 常驻计划（TUI 关闭也跑）设计已定稿 | 默认/设计 |
-| Code Mode | 无 | `codemode` 脚本工具：只读内建 + MCP 目录、`help()`/`ALL_TOOLS`、嵌套 hook/plan/permission 门、30 s/50 calls/32 KiB；默认构建自带 feature；`[codemode] enabled = true` 或 `GROK_CODEMODE=1` 开启 | 实验 |
+| 定时任务 | interval 型 scheduler | `/loop` 支持间隔与 `19:00`/`weekdays 19:00`、TUI 预览；scheduler 工具直挂；host 常驻计划 `grok schedule` S1–S3（cron/interval/once、SQLite 台账、HMAC 签名、gate、headless/timer 交付） | 默认/命令 |
+| Code Mode | 无 | `codemode` 脚本工具：全内建 + MCP 目录（含写/编辑/终端/LSP/Skill/后台任务）、`search()` BM25 / `help("name")` / `ALL_TOOLS`、参数别名与 1 KiB 声明帽、`asyncio.gather`、持久 cell 与 `store(..., desc)`、按次限额与首行 pragma、结构化返回值缩短 + `tool-outputs` 落盘、压缩后 store 键摘要；`[codemode] enabled` 或 `GROK_CODEMODE=1` 开启 | 实验 |
 | LSP | `lsp` 工具默认关 | 默认开；8 个只读 op + `lsp_rename`；5 语言 builtin 检测；`/lsp` 面板；懒启动；诊断被动回喂 | 默认 |
-| TUI | 英文、6 套主题 | 中文 i18n（1400+ 条）、20 套主题、rewind 分支树、`/style`、欢迎屏、等待文案、通知、队列 Send now、状态行 | 默认/配置 |
+| TUI | 英文、6 套主题 | 中文 i18n（1400+ 条）、20 套主题、rewind 分支树、`/style`、欢迎屏、等待文案、通知、队列 Send now（Steer 下走插话）、状态行 | 默认/配置 |
 | Workflow/子 agent | 基础编排 | workflow 可见输出原位编辑/隐藏、子 agent 工具面白名单、跨供应商模型组、headless 拒绝续跑 | 配置/命令 |
 | Hooks | 7 事件 | 新增 `BeforeModelCall`（出站消息改写）与 `PostCompact`（压缩后重注入） | 配置 |
 | Windows | 通用实现 | `[shell] backend` 五选一（pwsh/powershell/bash/gash/cmd）、protoc/路径/identity 修复、测试门控 | 配置/默认 |
-| 观测/诊断 | 基础 | 用量账本 purpose/session、缓存断崖、`/loop-detect`、`[api_dump]`、状态行 `api-calls`/`api-retries`/`cache-misses`/`perf` | 默认/配置 |
+| 观测/诊断 | 基础 | 用量账本 purpose/session、缓存断崖、`/loop-detect`（含流内回复循环守卫 record-only）、Code Mode 账本 `codemode-usage.jsonl`、`[api_dump]`、状态行 `api-calls`/`api-retries`/`cache-misses`/`perf` | 默认/配置 |
 | 默认值 | 上游 | 中文、状态行开、LSP 开、自动更新关、API dump 开、压缩交接/replay diet/idle 压缩开 | 默认 |
 | 工程 | 上游 CI | main 直推、`PATCHES.md` 账本、`// LOCAL:` 标记、release-warm、Windows cross-compile | 工程 |
+
+## 当前实现状态
+
+当前发布基线为 **v1.0.104**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+
+| 版本 | 主要改动 |
+|---|---|
+| v1.0.88 | 观测账本：回合/步/停止原因/重试、缓存断崖细分（`new_turn_cold`/`idle_expiry`）、`shell.turn.summary` 等结构化日志 |
+| v1.0.89 | 修复 Steer 模式队列行 `Send now` 取消长回合并重发上下文的问题，改走回合内安全点插话 |
+| v1.0.90 | `/loop` 支持每天/工作日墙钟日程，scheduler 工具直挂；`grok2`/`grok` argv0 身份跟随实际二进制名 |
+| v1.0.91 | 有界压缩交接卡 + `.handoff/auto-compaction` 全量历史与索引；Code Mode M1/M2 |
+| v1.0.92 | Code Mode M3：会话服务、脚本目录、嵌套 hook/plan/permission 门 |
+| v1.0.93 | `[codemode] enabled` 配置开关；修复压缩完成行被后续上下文计数覆盖为 94.8k 的显示错误 |
+| v1.0.94 | 修复定时任务 `fire_immediately` 永不触发，及调度只读/字符计数小修 |
+| v1.0.95 | Code Mode P0/P1/P2：读写/终端/LSP 等全工具面、曝光规则、`search()`/`help(topic)`、`asyncio.gather`、持久 cell、`store`/`load`、合成 ACP 进度行 |
+| v1.0.96 | Code Mode：声明发现、安全参数别名、详细 `help("name")`、排序 `search()`、Skill 与后台任务工具纳入脚本目录 |
+| v1.0.97 | Code Mode：账本 `codemode-usage.jsonl` 与 `/stats` 汇总、按次 `timeout_ms`/`max_output_bytes`、cell 数量上限与空闲回收 |
+| v1.0.98 | Code Mode：BM25 检索、单工具声明 ≤1 KiB、首行 `# @codemode:`/`# @options:` 限额 |
+| v1.0.99 | host 定时任务 S1–S3：`grok schedule` 全套子命令、timer、SQLite 台账、HMAC 签名、gate、headless/交付 |
+| v1.0.100 | 工具调用准确率：工具名别名、`read_file` 路径别名、未知工具大小写/拼写建议、已知工具非法 JSON 直接归因 |
+| v1.0.101 | pi-fff P1：全仓路径相似建议（≤3 条）、grep 空/匹配一切通配拦截、Content footer 续读提示、工具描述引导 |
+| v1.0.102 | 路径相似建议默认开启；grep 多 `glob`/`exclude` 与相对 glob 搜索根修复 |
+| v1.0.103 | 流内回复循环守卫（record-only）：短句轮播/长无断点重复记账进 `loop-detect.jsonl` 与 `/stats` |
+| v1.0.104 | Code Mode 收尾：压缩后 store 键摘要提醒；超限返回值结构化缩短 + 完整 JSON 落盘 `tool-outputs/` |
+
+后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、工具结果 `is_error` 贯通、压缩摘要请求边界等。
 
 ## 快速开始
 
@@ -156,11 +184,12 @@ explore = "fallback"
 
 ### `/stats` 与用量账本
 
-- `/stats` 按 5 小时 / 日 / 周 / 近 30 天切换（`1`–`4`），按模型/用途/会话分组（`g` 循环）；`y` 复制当前标签页。
-- 每次模型调用（主循环 + recap/turn summary/title/goal/compaction 等 sidecar）追加一行到 `~/.grok/cache/model-usage.jsonl`，带 `session_id` 和 `purpose`；旧行按主循环、`unknown` 会话计。
+- `/stats` 按 5 小时 / 日 / 周 / 近 30 天切换（`1`–`4`），按模型/用途/会话分组（`g` 循环）；`y` 复制当前标签页；有 Code Mode 运行时追加 `runs / failed / nested calls / avg nested/run / avg duration` 汇总行。
+- 每次模型调用（主循环 + recap/turn summary/title/goal/compaction 等 sidecar）追加一行到 `~/.grok/cache/model-usage.jsonl`，带 `session_id`、`purpose`、`turn_id`、`step_index`、`stop_reason`、`attempts`；旧行缺省按主循环、`unknown` 会话计。
+- Code Mode 每次 run/wait/terminate 追加一行到 `~/.grok/cache/codemode-usage.jsonl`（2 MiB 上限、35 天修剪），含 nested calls、耗时、code/output/value 字节、截断与失败分类。
 - 成本只在模型分组显示：models.dev 主源、OpenRouter 兜底，只留原厂价；缓存 `~/.grok/cache/prices.cache`，TTL 一天。
 - 状态行内置 `api-calls` / `api-retries` / `tokens` / `cache` / `cache-misses` / `think` / `perf`；`perf` 是上一回合 `ttft · tok/s`。
-- 缓存断崖写入 `~/.grok/cache/cache-breaks.jsonl`，原因分 `model_switch` / `history_rewrite` / `unknown`；`/stats` 显示断崖数与断崖后未缓存 token。
+- 缓存断崖写入 `~/.grok/cache/cache-breaks.jsonl`，原因分 `model_switch` / `history_rewrite` / `new_turn_cold` / `idle_expiry` / `unknown`；`/stats` 显示断崖数与断崖后未缓存 token。
 - CLI：`grok2 stats --days 7 --model deepseek --limit 20 --json`。
 
 ### 压缩交接卡
@@ -171,6 +200,7 @@ explore = "fallback"
 - 预算按 zcode 式输出预留：`max(21k, 窗口×8%)`，不超过模型 max output（缺省 32k token）。
 - 全量压缩前历史追加到 `<workspace>/.handoff/auto-compaction/<session>.jsonl`；同目录 `<session>.index.jsonl` 每块一行，记录代次、触发方式、`line_start`/`line_end`、字节范围、工具名、用户消息 preview。
 - 内置 agent 提示要求先读索引，再只读命中块的行区间；目录自动写 `.gitignore`（`*`）。
+- 压缩卡含 `summary_raw_chars` / `summary_capped` / `handoff_path` 遥测；压缩请求带 `prompt_cache_key = session_id` 复用前缀缓存。
 - `GROK_COMPACTION_HANDOFF=0` 关闭新的自动记录；已有记录仍可读。
 
 ### Replay diet 与空闲压缩
@@ -202,10 +232,13 @@ replay diet 的阈值仍可用 `GROK_REPLAY_DIET_MIN_CALLS` / `GROK_REPLAY_DIET_
 ```
 
 - 间隔支持 `60s` / `5m` / `2h` / `1d`；墙钟支持 `19:00`（每天）、`weekdays 19:00`（周一至周五，也认 `workdays`/`mon-fri`/AM/PM）。
-- 模型工具：`scheduler_create`（可带 `task_id` 原地更新、`fire_immediately`）、`scheduler_list`、`scheduler_delete`。
-- 单会话最多 50 条；interval 任务 7 天 TTL，墙钟任务不设 TTL；`durable: true` 让任务在会话 resume 后恢复。TUI 进程退出即停。
+- 模型工具：`scheduler_create`（可带 `task_id` 原地更新、`fire_immediately`）、`scheduler_list`、`scheduler_delete`；三者直接声明，不经 `search_tool`。
+- 单会话最多 50 条；interval 任务 7 天 TTL，墙钟任务不设 TTL；`durable: true` 让任务在会话 resume 后恢复。`/loop` 任务随 TUI 进程退出停止（常驻计划走下方的 `grok schedule`）。
 - 每次 fire 起一个 loop subagent，串在父会话 chain 上。`/loop` 在输入时显示 schedule/prompt 预览，模型调用 `scheduler_create` 后以实际返回替换。
-- **host 常驻计划**（TUI 关闭也跑、OS timer 拉起 headless）设计已定稿，尚未实现：见 [`docs-local/scheduled-headless-runner.md`](docs-local/scheduled-headless-runner.md)。模型工具拿不到这条路径；常驻计划只能由本地交互用户创建。
+- **host 常驻计划（`grok schedule`，TUI 关闭也跑）** 已落地 S1–S3：`grok2 schedule add`（交互 TTY；`--every/--daily/--weekdays/--at/--cron`、`--prompt/--prompt-file`、`--skill`、`--cwd`、`--model`、`--gate/--gate-file`、`--deliver existing:<session-id>|new_once|new-each:keep=N`）、`list/show/edit/pause/resume/run-now/records/remove/install-timer/uninstall-timer/status/rekey`。
+  - 作业 JSON 用 HMAC-SHA256 签名，密钥为 owner-only `~/.grok/schedules/keys/master.key`（`rekey` 轮换并归档旧密钥）；run 台账在 `~/.grok/schedules/scheduler.db`（`run_key` 去重、心跳/超时/退避、连续 3 次失败暂停、90 天/1000 条清理）。
+  - timer：Windows 使用当前用户计划任务（schtasks）；Linux/macOS 的 systemd/launchd 已实现但未冒烟。无 TUI 时走 headless 或 inbox 交付；模型工具不能创建常驻计划，只能建议用户运行 CLI。
+  - S4/已知偏差：`/schedule` 页面、通知、TUI inbox 自动认领、trial run、gate 首错会话说明、`keep_sessions` 裁剪、DPAPI/OS keychain 尚未落地，详见 [`docs-local/scheduled-headless-runner.md`](docs-local/scheduled-headless-runner.md)。
 
 ### `/loop-detect`
 
@@ -218,20 +251,29 @@ loop_detect_abort = true    # false = 只记录；GROK_LOOP_DETECT_ABORT 等价
 
 记录写入 `~/.grok/cache/loop-detect.jsonl`，`/stats` 显示 `loop detects N · aborted N · recorded only N`。
 
+流内回复循环守卫（v1.0.103）另外按回复流实时检测短句轮播（如 `Now. Writing. Go.`）与长无断点重复（`mcp mcp mcp…`），按 text/reasoning 分别计数并写入 `stream_reply_loop_text` / `stream_reply_loop_reasoning` 行（`phase: stop`、`aborted: false`）；当前为 record-only，不中断流，`/stats` 在有命中时追加 `stream text N · stream reasoning M`。
+
 ## Code Mode（实验）
 
-v1.0.92 起源码包含 Code Mode M3：模型可以用一条脚本串联多个工具，而不是逐条发工具调用。
+`codemode` 工具让模型用一条脚本串联多个工具调用，减少多轮往返与工具声明注入。默认构建已带 `codemode-monty` feature（工作区工具链 1.98，Monty）；运行时默认关闭，顶层会话用 `[codemode] enabled = true`（优先）或 `GROK_CODEMODE=1` 开启，子代理固定关闭。
 
-- **工具**：`codemode`，输入 `{ code }`。脚本里可调用只读内建（Read/Search/ListDir/List/Lsp/MemorySearch/MemoryGet/WebSearch/WebFetch）与全部 MCP 工具；`help()` / `ALL_TOOLS` 每次按真实目录渲染。
-- **运行时**：Monty 在专用 OS 线程执行，HostCall 经 channel 回会话；30 秒 deadline、最多 50 次嵌套调用、输出 32 KiB 截断；取消不悬挂。
-- **嵌套门**：与直接调用共用 PreToolUse（config/client hooks 的 deny/ask/rewrite）、plan-mode、permission、PostToolUse/PostToolUseFailure；拒绝/工具错误映射为脚本可见异常，不写会话历史、不产普通 ACP tool row。
-- **目录排除**：codemode/workflow/task/search_tool/use_tool/plan/scheduler/update_goal/feedback/monitor/media 不在脚本目录内。
-- **开启条件**：顶层会话 + `[codemode] enabled = true`（或 `GROK_CODEMODE=1`；配置优先）。默认构建已包含 feature `codemode-monty`（工作区工具链 1.98，Monty 1.7）；运行时默认仍关闭。
+- **工具面**：脚本可调用读写/编辑/删除/移动/搜索/终端/LSP/记忆/Web/MCP，以及 Skill、后台任务查询/等待/终止（`BackgroundTaskAction`/`WaitTasksAction`/`KillTaskAction`）；`codemode/workflow/task/search_tool/use_tool/plan/scheduler/update_goal/feedback/monitor/media` 不在脚本目录内。
+- **发现与别名**：`help("name")` 返回完整参数文档（wire 名、类型、enum/default/minimum 约束与说明）；`help(topic)`/`search(query, limit=10)` 按 BM25 排序（名称权重×2，参数/描述参与检索，保留多词 AND），结果带 `signature`/`callable`/`read_only`；`ALL_TOOLS` 列出全部可调用签名。非法 Python 标识符参数（如 `-i`/`-A`）自动归一为 `_i`/`_A` 别名，冲突时落入 raw `**kwargs` 透传；单工具声明上限 1 KiB，超限截断并提示 `help("name")`。
+- **运行时与限额**：Monty 在专用 OS 线程执行，HostCall 经 channel 回会话；默认 30 s deadline、50 次嵌套调用、32 KiB 输出。按次输入 `timeout_ms`/`max_output_bytes` 可调（clamp 到 `[codemode] max_timeout_ms` 默认 600000、`max_output_bytes_cap` 默认 262144）；也可在脚本首行写 `# @codemode: {"timeout_ms": 60000, "max_output_bytes": 65536}`（别名 `# @options:`，显式字段优先；非法值返回 `codemode_invalid_input`）。
+- **并发与 cell**：`asyncio.gather` 异步批量调用（按 `max_parallel` 分块并发）；持久 cell（`cell="<id>"` + `yield_control()`/`action="wait"`/`action="terminate"`，每 cell 专用线程）；`max_cells` 默认 16、空闲 `cell_idle_timeout_ms` 默认 30 分钟回收；`text()`/`image()`（最多 5 张）/`exit()` 辅助函数。
+- **store 与压缩后摘要**：会话级 `store(key, value, desc=None)` / `load(key)`（默认 200 项 / 1 MiB；`desc` 可选，重写时传 `None` 或省略会保留旧描述）；每次成功写入刷新按 key 排序的索引，压缩时在隐藏 reminder 中注入 `## Code Mode Store` / `PTC stored values:` 段（key、JSON 类型、字节大小、≤100 字符描述），让压缩后的模型知道还能 `load` 什么。当前 store 为进程内会话级，重启/rewind/fork 后不保留；`save_run_code_script` 尚未实现。
+- **返回值缩短与落盘**：输出超过 `max_output_bytes` 时按结构逐级缩短（先长字符串头尾保留并标 `…[N chars cut]…`，再数组/对象保留首尾并标省略项数，再折叠深层嵌套；无空白且 ≤256 B 的原子 token 如路径/ID 不切），结果附 `[codemode result truncated: showing X of Y bytes. …]` 注记。完整返回值以缩进 JSON 写入会话 `tool-outputs/codemode-<call_id>.json`，注记提示用 `read_file` 按 offset 续读；落盘失败只报告不抛错，并记 `shell.codemode.return_spill` 日志。
+- **嵌套门与进度**：与直接调用共用 PreToolUse（config/client hooks 的 deny/ask/rewrite）、plan-mode、permission、PostToolUse/PostToolUseFailure；拒绝/工具错误映射为脚本可见异常；嵌套调用发合成 ACP 进度更新（id `codemode:<parent>:<seq>`），不写模型对话历史、不产普通 ACP tool row。
+- **曝光与模型门控**：`[codemode]` 支持 `default_exposure`、`[[codemode.rules]]`（wire glob / `namespace:<ns>` / `kind:<kind>`，后匹配覆盖先匹配）、`pinned`、`models`/`exclude_models`、`code_mode_only` 等；sampler 按策略过滤直接工具定义，并在未启用的模型上隐藏 `codemode`。
+- **账本与观测**：每次 run/wait/terminate 写一行 `~/.grok/cache/codemode-usage.jsonl`（2 MiB 上限、35 天修剪），`/stats` 追加 runs/failed/nested calls/平均耗时汇总；结构化日志 `shell.codemode.started/completed/failed/nested_call/return_spill`。
 
 ```toml
 # ~/.grok/config.toml
 [codemode]
 enabled = true     # 优先于 GROK_CODEMODE
+# 可选：max_parallel=4、max_tool_calls=50、timeout_ms=30000、
+# max_output_bytes=32768、max_cells=16、cell_idle_timeout_ms=1800000、
+# max_store_entries=200、max_store_bytes=1048576 等
 ```
 
 ```bash
@@ -295,7 +337,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 
 | 入口 | 用途 |
 |---|---|
-| `/stats` | 时间窗 × 模型/用途/会话；成本、缓存命中、缓存断崖、TTFT/TPS、loop detect 汇总 |
+| `/stats` | 时间窗 × 模型/用途/会话；成本、缓存命中、缓存断崖、TTFT/TPS、loop detect 汇总（含流内 `stream text/reasoning` 分项）、Code Mode 汇总 |
 | `grok2 stats` | 同源 CLI，`--days`/`--model`/`--limit`/`--json` |
 | `/usage` | 7 家供应商套餐余量或 DeepSeek 余额；按 `base_url` host 自动判定，TTL 缓存，过期先显旧值再后台刷新 |
 | `[api_dump]` | 异常请求/响应/SSE 前缀落盘，`index.ndjson` 一行一文件；429 排除；凭据打码 |
@@ -304,7 +346,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | `grok2 doctor` | 终端、剪贴板、颜色、输入能力检查 |
 | `grok2 inspect` | 本目录实际生效的配置层（含 requirements/managed） |
 
-用量账本落在 `~/.grok/cache/model-usage.jsonl`；缓存断崖在 `cache-breaks.jsonl`；loop detect 在 `loop-detect.jsonl`；价格缓存在 `prices.cache`。`limit-probe` 还会被动落盘限流头/429 现场，供离线反推 TTL/RPM/TPM。
+用量账本落在 `~/.grok/cache/model-usage.jsonl`（含 `turn_id`/`step_index`/`stop_reason`/`attempts`）；缓存断崖在 `cache-breaks.jsonl`；loop detect 在 `loop-detect.jsonl`（含 `stream_reply_loop_text/reasoning`）；Code Mode 在 `codemode-usage.jsonl`；价格缓存在 `prices.cache`。`limit-probe` 还会被动落盘限流头/429 现场，供离线反推 TTL/RPM/TPM。
 
 ## 默认与开关差异
 
@@ -321,7 +363,9 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | replay diet | 无 | 开 | 关闭：`[compaction] replay_diet = false` / `GROK_REPLAY_DIET=0` |
 | idle-wait / 冷窗口压缩 | 无 | 开 | 关闭：`[compaction] idle_wait_compact = false`、`idle_microcompact = false` |
 | 客户端循环检测终止 | 无 | 开 | 只记录：`[features] loop_detect_abort = false` |
+| 流内回复循环守卫 | 无 | 开（record-only） | 仅记账进 `/stats`，暂不中止流 |
 | 工具输出压缩 | 无 | 关 | 开启：`[tool_output_compression] enabled = true` |
+| 路径不存在建议 | 无 | 开（全仓相似 ≤3 条） | 关闭：`[tools] path_not_found_hints = false` / `GROK_PATH_NOT_FOUND_HINTS=0` |
 | Code Mode | 无 | 关 | 开启：默认构建已含 `codemode-monty`；设 `[codemode] enabled = true`（或 `GROK_CODEMODE=1`） |
 
 命名差异：`/login` 更名 `/grok`（Grok 账号登录），不留旧名。
@@ -345,9 +389,10 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | `[shell] backend` | `pwsh` \| `powershell` \| `bash` \| `gash` \| `cmd`（仅 Windows） |
 | `[compaction] replay_diet` / `idle_wait_compact` / `idle_microcompact` | 长回合裁剪 / 空闲压缩开关 |
 | `[features] idle_auto_compact` / `loop_detect_abort` / `lsp_tools` | 阈值空闲压缩 / 循环检测终止 / LSP 总开关 |
+| `[tools] path_not_found_hints` | 路径不存在时全仓相似建议（默认开；`GROK_PATH_NOT_FOUND_HINTS` 覆盖） |
 | `[tool_output_compression]` | 工具输出压缩（默认关，实验） |
 | `[api_dump]` | 异常 API 落盘（默认开，含体积/文件数上限） |
-| `[codemode] enabled` | Code Mode 总开关（默认关；配置优先于 `GROK_CODEMODE`；需 feature 构建） |
+| `[codemode]` | Code Mode 总开关与控制器：`enabled`、`max_parallel`、`max_tool_calls`、`timeout_ms`/`max_timeout_ms`、`max_output_bytes`/`max_output_bytes_cap`、`max_code_bytes`、`max_store_bytes`/`max_store_entries`、`prompt_max_bytes`、`max_cells`、`cell_idle_timeout_ms`；曝光 `default_exposure`/`[[codemode.rules]]`/`pinned`/`models`/`exclude_models`/`code_mode_only` |
 | `[ui.status_line] type` / `items` | 状态行开关与段集合 |
 | `[notifications]` | 桌面通知与提示音（opt-in） |
 | `[cli] auto_update` | 恢复自动更新（默认关） |
@@ -359,6 +404,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | 命令/参数 | 说明 |
 |---|---|
 | `grok2 stats [--days N] [--model TEXT] [--limit N] [--json]` | 本地用量/成本/性能报表 |
+| `grok2 schedule add/list/show/edit/pause/resume/run-now/records/remove/install-timer/uninstall-timer/status/rekey` | host 常驻计划管理（S1–S3）；`add`/`edit`/`install-timer` 要求交互 TTY，支持 `--json` 的查询子命令 |
 | `--non-interactive-denial continue` | headless 专用：审批阻塞转 PolicyDeny 并续跑 |
 | `grok2 models` | 模型与认证状态 |
 | `grok2 inspect` / `grok2 doctor` | 配置层检查 / 终端能力检查（上游已有，排障常用） |
@@ -370,7 +416,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 |---|---|
 | `/auth` | 供应商五步配置面板 |
 | `/usage` | 套餐余量/余额面板（7 家） |
-| `/stats` | 用量、成本、缓存、性能、断崖、loop detect |
+| `/stats` | 用量、成本、缓存、性能、断崖、loop detect、Code Mode 汇总 |
 | `/lang` | 中英界面切换 |
 | `/style` | 极简输出风格覆盖层 |
 | `/lsp` | LSP 状态/启停/勾选/清理 |
@@ -382,7 +428,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | `/rewind` | 分支树 undo/redo（行为增强） |
 | `/queue` 的 `[Send now]` | 排队 prompt 立即插话 |
 
-**工具增量**：`lsp_rename`、`codemode`（feature）、`expand_output`（工具输出压缩开启时）；`scheduler_create/list/delete` 增加墙钟日程与 TUI 预览。
+**工具增量**：`lsp_rename`、`codemode`（feature）、`expand_output`（工具输出压缩开启时）；`scheduler_create/list/delete` 增加墙钟日程与 TUI 预览；工具调用支持 `run_command`/`run_terminal_cmd` 别名、`read_file` 路径参数别名、未知工具大小写/近似拼写建议；`grep` 支持多 `glob`/`exclude` 与通配拦截。
 
 ## 与上游同步、构建与开发
 
@@ -409,7 +455,7 @@ cargo run -p xai-grok-pager-bin               # 直接跑 TUI
 ### 内置文档与专题
 
 - **TUI 内文档**：`/docs`，或直接读 `crates/codegen/xai-grok-pager/docs/user-guide/`。重点：[`11-custom-models.md`](crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md)（第三方模型全量）、[`29-local-enhancements.md`](crates/codegen/xai-grok-pager/docs/user-guide/29-local-enhancements.md)（本地增强总表）、[`26-config-reference.md`](crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)（配置全表）、[`10-hooks.md`](crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md)（hooks 事件）、[`25-status-line.md`](crates/codegen/xai-grok-pager/docs/user-guide/25-status-line.md)（状态行）。
-- **仓库专题**：[`docs-local/PATCHES.md`](docs-local/PATCHES.md)（补丁账本）、[`docs-local/scheduled-headless-runner.md`](docs-local/scheduled-headless-runner.md)（host 定时任务定稿）、[`docs-local/codemode-port/implementation-plan-2026-12-12.md`](docs-local/codemode-port/implementation-plan-2026-12-12.md)（Code Mode）、[`docs-local/compaction-handoff-2026-12-13.md`](docs-local/compaction-handoff-2026-12-13.md)（压缩交接卡）、[`docs-local/token-economy-port/`](docs-local/token-economy-port/)（token 经济）、[`docs-local/WIN-TEST-GATE.md`](docs-local/WIN-TEST-GATE.md)（Windows 测试门控）。
+- **仓库专题**：[`docs-local/PATCHES.md`](docs-local/PATCHES.md)（补丁账本）、[`docs-local/scheduled-headless-runner.md`](docs-local/scheduled-headless-runner.md)（host 定时任务）、[`docs-local/codemode-port/implementation-plan-2026-12-12.md`](docs-local/codemode-port/implementation-plan-2026-12-12.md)（Code Mode 设计）与 [`docs-local/codemode-port/adoption-2026-12-15.md`](docs-local/codemode-port/adoption-2026-12-15.md)（Code Mode 落地/缺口）、[`docs-local/minimax-code-2026-12/README.md`](docs-local/minimax-code-2026-12/README.md)（MiniMax 吸收规格与落地记录）、[`docs-local/tool-call-accuracy-2026-12.md`](docs-local/tool-call-accuracy-2026-12.md)（工具调用准确率取证）、[`docs-local/pi-fff-adoption-2026-12.md`](docs-local/pi-fff-adoption-2026-12.md)（路径建议/grep 引导）、[`docs-local/compaction-handoff-2026-12-13.md`](docs-local/compaction-handoff-2026-12-13.md)（压缩交接卡）、[`docs-local/token-economy-port/`](docs-local/token-economy-port/)（token 经济）、[`docs-local/WIN-TEST-GATE.md`](docs-local/WIN-TEST-GATE.md)（Windows 测试门控）。
 
 ## 来源与许可
 
