@@ -325,6 +325,7 @@ pub fn build_messages_request(req: &ConversationRequest) -> crate::messages::Mes
                 pending_tool_results.push(ContentBlock::ToolResult {
                     tool_use_id: sanitize_tool_call_id(&t.tool_call_id),
                     content,
+                    is_error: t.is_error.then_some(true),
                     cache_control: None,
                 });
             }

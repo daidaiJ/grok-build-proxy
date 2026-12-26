@@ -125,6 +125,8 @@ pub enum ContentBlock {
     ToolResult {
         tool_use_id: String,
         content: ToolResultContent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_error: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<CacheControl>,
     },

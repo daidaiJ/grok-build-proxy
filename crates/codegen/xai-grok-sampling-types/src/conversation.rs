@@ -304,6 +304,10 @@ pub struct ToolResultItem {
     /// When non-empty, the API conversion layers embed these directly in the tool result message rather than in a separate follow-up user message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ContentPart>,
+    /// Whether the tool call failed logically or at execution (Bash non-zero, MCP error, dispatch error).
+    /// Omitted when false so older conversations serialize byte-identically; cold replay defaults to false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
 }
 
 /// A server-side tool call from the backend agentic sampler.
@@ -1406,10 +1410,20 @@ impl ConversationItem {
 
     /// Create a tool result message
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self::tool_result_with_status(tool_call_id, content, false)
+    }
+
+    /// Create a tool result message with an explicit error flag.
+    pub fn tool_result_with_status(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
         Self::ToolResult(ToolResultItem {
             tool_call_id: tool_call_id.into(),
             content: Arc::<str>::from(content.into()),
             images: Vec::new(),
+            is_error,
         })
     }
 
@@ -1421,10 +1435,21 @@ impl ConversationItem {
         content: impl Into<String>,
         images: Vec<ContentPart>,
     ) -> Self {
+        Self::tool_result_with_images_and_status(tool_call_id, content, images, false)
+    }
+
+    /// Create a tool result message with inline images and an explicit error flag.
+    pub fn tool_result_with_images_and_status(
+        tool_call_id: impl Into<String>,
+        content: impl Into<String>,
+        images: Vec<ContentPart>,
+        is_error: bool,
+    ) -> Self {
         Self::ToolResult(ToolResultItem {
             tool_call_id: tool_call_id.into(),
             content: Arc::<str>::from(content.into()),
             images,
+            is_error,
         })
     }
 
@@ -5097,6 +5122,7 @@ mod tests {
                     images: vec![ContentPart::Image {
                         url: Arc::from("data:image/jpeg;base64,BBB"),
                     }],
+                    is_error: false,
                 }),
             ],
             ..Default::default()
@@ -5163,5 +5189,29 @@ mod tests {
             user.content.iter().any(|p| matches!(p, ContentPart::Text { text } if text.as_ref() == IMAGE_STRIP_PLACEHOLDER)),
             "None note keeps the generic placeholder, got {user:?}"
         );
+    }
+
+    #[test]
+    fn tool_result_is_error_defaults_false_without_wire_noise() {
+        let legacy: ToolResultItem =
+            serde_json::from_str(r#"{"tool_call_id":"c1","content":"boom"}"#).unwrap();
+        assert!(!legacy.is_error, "old JSONL rows default to false");
+
+        let ok_json =
+            serde_json::to_string(&ConversationItem::tool_result("c1", "fine")).unwrap();
+        assert!(
+            !ok_json.contains("is_error"),
+            "false is omitted: {ok_json}"
+        );
+        let err_json = serde_json::to_string(&ConversationItem::tool_result_with_status(
+            "c1", "boom", true,
+        ))
+        .unwrap();
+        assert!(err_json.contains("\"is_error\":true"), "{err_json}");
+        let restored: ConversationItem = serde_json::from_str(&err_json).unwrap();
+        let ConversationItem::ToolResult(restored) = restored else {
+            panic!("expected tool result");
+        };
+        assert!(restored.is_error);
     }
 }

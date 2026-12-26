@@ -326,6 +326,42 @@ fn test_btw_cross_api_messages_no_regressions() {
 }
 
 #[test]
+fn test_tool_result_is_error_maps_to_anthropic_only_when_true() {
+    let build = |is_error: bool| {
+        let req = ConversationRequest::from_items(vec![
+            ConversationItem::user("Run it"),
+            ConversationItem::assistant_tool_calls(vec![ToolCall {
+                id: "call_1".into(),
+                name: "run_terminal_command".to_string(),
+                arguments: "{}".into(),
+            }]),
+            ConversationItem::tool_result_with_status("call_1", "command failed", is_error),
+        ]);
+        serde_json::to_value(build_messages_request(&req)).unwrap()
+    };
+
+    let errored = build(true);
+    let errored_blocks = errored["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .collect::<Vec<_>>();
+    let error_block = errored_blocks
+        .iter()
+        .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == "call_1")
+        .expect("tool_result block");
+    assert_eq!(error_block["is_error"], serde_json::json!(true));
+
+    let ok = build(false);
+    let ok_text = serde_json::to_string(&ok).unwrap();
+    assert!(
+        !ok_text.contains("\"is_error\""),
+        "successful tool result must omit is_error: {ok_text}"
+    );
+}
+
+#[test]
 fn test_tool_result_with_images_to_anthropic() {
     let req = ConversationRequest::from_items(vec![
         ConversationItem::user("Read this"),
@@ -436,6 +472,7 @@ fn tool_result_msg(id: &str) -> crate::messages::Message {
         content: crate::messages::MessageContent::Blocks(vec![crate::messages::ContentBlock::ToolResult {
             tool_use_id: id.to_owned(),
             content: crate::messages::ToolResultContent::Text("result".to_owned()),
+            is_error: None,
             cache_control: None,
         }]),
     }
