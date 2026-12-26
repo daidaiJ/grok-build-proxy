@@ -12,6 +12,7 @@ pub mod declarations;
 pub mod names;
 pub mod result;
 pub mod runtime;
+pub mod store;
 pub mod types;
 
 pub use catalog::{Catalog, CatalogError, CatalogTool};
@@ -24,8 +25,15 @@ pub use names::{
     ALL_TOOLS_CONSTANT, HELP_FUNCTION, RESERVED_NAMES, format_unknown_name_message, is_helper,
     python_identifier, suggest_names,
 };
-pub use result::{render_result_text, truncate_utf8};
+pub use result::{
+    ReturnSpill, ReturnTruncationReport, render_result_text, render_result_text_with_spill,
+    truncate_utf8,
+};
 pub use runtime::mock::{MockCall, MockRuntime, MockScenario, RecordedCall, RecordingBridge};
+pub use store::{
+    STORED_DESC_CHARS, StoreIndexEntry, StoreValueType, format_stored_values_block,
+    normalize_stored_desc,
+};
 #[cfg(feature = "codemode-monty")]
 pub use runtime::monty::{MontyRuntime, MontyTool};
 #[cfg(feature = "codemode-monty")]

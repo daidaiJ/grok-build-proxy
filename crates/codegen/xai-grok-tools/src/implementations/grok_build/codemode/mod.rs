@@ -626,7 +626,7 @@ Helpers (no tool-call cost):
 - `text(value)` append to output and return the string
 - `image(data_uri)` attach a base64 image (up to 5)
 - `exit(value)` end the script early with a result
-- `store(key, value)` / `load(key)` persistent session store across scripts/cells
+- `store(key, value, desc=None)` / `load(key)` persistent session store across scripts/cells; optional one-line `desc` labels the value in the post-compaction key summary
 - `yield_control(value)` inside a `cell` suspends it; resume later with `action="wait"`
 
 Cells: pass `cell="<id>"` to keep variables/imports across calls; `action="wait"` resumes after `yield_control`; `action="terminate"` deletes the cell. Omit `cell` for a one-shot script. Async scripts may use `asyncio.gather(...)` to run up to the configured concurrency limit.

@@ -1944,6 +1944,29 @@ impl SessionActor {
         } else {
             system_reminder
         };
+        #[cfg(feature = "codemode-monty")]
+        let system_reminder = {
+            let toolset = self.tool_bridge_handle().toolset();
+            let store_block = match toolset
+                .get_resource_cloned::<crate::session::acp_session::codemode::CodeModeStoreIndex>()
+                .await
+            {
+                Some(index) => {
+                    xai_grok_codemode::format_stored_values_block(&index.snapshot())
+                }
+                None => None,
+            };
+            match store_block {
+                Some(section) => {
+                    crate::session::helpers::compaction_context::splice_reminder_section(
+                        system_reminder,
+                        &section,
+                        self.reminder_wrapper_tag(),
+                    )
+                }
+                None => system_reminder,
+            }
+        };
         if let Some(ref recovery_backend) = memory_backend_impl {
             let n = recovery_backend
                 .search_counter

@@ -348,6 +348,7 @@ pub struct RecordingBridge {
     emitted: Vec<String>,
     cancelled: bool,
     store: BTreeMap<String, Value>,
+    store_descs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -383,6 +384,10 @@ impl RecordingBridge {
     pub fn store_get(&self, key: &str) -> Option<Value> {
         self.store.get(key).cloned()
     }
+
+    pub fn store_desc(&self, key: &str) -> Option<&str> {
+        self.store_descs.get(key).map(String::as_str)
+    }
 }
 
 impl HostCallBridge for RecordingBridge {
@@ -407,8 +412,16 @@ impl HostCallBridge for RecordingBridge {
         self.store.get(key).cloned()
     }
 
-    fn store_set(&mut self, key: &str, value: Value) -> Result<(), HostCallError> {
+    fn store_set(
+        &mut self,
+        key: &str,
+        value: Value,
+        desc: Option<&str>,
+    ) -> Result<(), HostCallError> {
         self.store.insert(key.to_string(), value);
+        if let Some(desc) = desc {
+            self.store_descs.insert(key.to_string(), desc.to_string());
+        }
         Ok(())
     }
 

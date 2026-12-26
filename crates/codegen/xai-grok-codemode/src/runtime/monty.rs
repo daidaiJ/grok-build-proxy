@@ -610,16 +610,28 @@ impl MontyRuntime {
             STORE_FUNCTION => {
                 let Some(key) = helper_arg(args, 0, "key").and_then(|value| value.as_str().map(str::to_string)) else {
                     return InternalCall::Value(Err(type_error(
-                        "store(key, value) expects a string key",
+                        "store(key, value, desc) expects a string key",
                     )));
                 };
                 let Some(value) = helper_arg(args, 1, "value") else {
                     return InternalCall::Value(Err(type_error(
-                        "store(key, value) requires two arguments",
+                        "store(key, value, desc) requires two arguments",
                     )));
                 };
+                let desc = match helper_arg(args, 2, "desc") {
+                    None => None,
+                    Some(value) if value.type_name() == "NoneType" => None,
+                    Some(value) => match value.as_str() {
+                        Some(desc) => Some(desc.to_string()),
+                        None => {
+                            return InternalCall::Value(Err(type_error(
+                                "store(key, value, desc) expects `desc` to be a string",
+                            )));
+                        }
+                    },
+                };
                 let json = monty_to_json(value);
-                match host.store_set(&key, json.clone()) {
+                match host.store_set(&key, json.clone(), desc.as_deref()) {
                     Ok(()) => InternalCall::Value(Ok(json_to_monty(&json))),
                     Err(error) => InternalCall::Value(Err(MontyException::new(
                         ExcType::RuntimeError,
@@ -1626,6 +1638,38 @@ mod tests {
         assert!(result.error.is_none(), "{result:?}");
         assert_eq!(result.value, Some(json!({"n": 2})));
         assert_eq!(bridge.store_get("k"), Some(json!({"n": 2})));
+    }
+
+    #[test]
+    fn store_accepts_an_optional_description_and_keeps_it_on_rewrite() {
+        let mut runtime = MontyRuntime::new(vec![]).with_help("help", json!([]));
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request(
+                "store('k', {'n': 2}, 'cached rows')\nstore('k', {'n': 3}, None)\nreturn load('k')",
+            ),
+            &mut bridge,
+        );
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(result.value, Some(json!({"n": 3})));
+        assert_eq!(bridge.store_desc("k"), Some("cached rows"));
+    }
+
+    #[test]
+    fn store_rejects_a_non_string_description() {
+        let mut runtime = MontyRuntime::new(vec![]).with_help("help", json!([]));
+        let mut bridge = RecordingBridge::default();
+        let result = run_request(
+            &mut runtime,
+            &request("store('k', 1, 2)"),
+            &mut bridge,
+        );
+        let error = result.error.expect("error");
+        assert!(
+            error.message.contains("expects `desc` to be a string"),
+            "{error:?}"
+        );
     }
 
     #[test]

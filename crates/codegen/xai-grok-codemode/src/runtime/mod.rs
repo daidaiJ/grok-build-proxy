@@ -45,11 +45,12 @@ pub trait HostCallBridge {
         None
     }
 
-    /// Persistent session store write (`store(key, value)`).
+    /// Persistent session store write (`store(key, value, desc)`).
     fn store_set(
         &mut self,
         _key: &str,
         _value: serde_json::Value,
+        _desc: Option<&str>,
     ) -> Result<(), HostCallError> {
         Err(HostCallError::rejected(
             "the persistent Code Mode store is not available in this runtime",

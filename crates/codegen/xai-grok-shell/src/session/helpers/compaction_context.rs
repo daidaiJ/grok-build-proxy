@@ -266,6 +266,31 @@ fn to_system_reminder_inner(
     reminder::wrap_system_reminder(sections)
 }
 
+/// Insert a section inside the last reminder tag, append it when the existing
+/// reminder has no closing tag, or wrap it alone when no reminder exists yet.
+pub fn splice_reminder_section(
+    existing: Option<String>,
+    section: &str,
+    tag: &str,
+) -> Option<String> {
+    if section.trim().is_empty() {
+        return existing;
+    }
+    match existing {
+        Some(mut reminder) => {
+            let closing = format!("</{tag}>");
+            if let Some(pos) = reminder.rfind(&closing) {
+                reminder.insert_str(pos, &format!("\n\n{section}\n"));
+            } else {
+                reminder.push_str("\n\n");
+                reminder.push_str(section);
+            }
+            Some(reminder)
+        }
+        None => Some(format!("<{tag}>\n{section}\n</{tag}>")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,6 +650,31 @@ mod tests {
             text,
             "<system-reminder>\n## Running Background Tasks\nThese tasks are still running:\n- \"task-1\": `cargo test` (running, run_terminal_command)\n\n## Running Subagents\nThese subagents were launched before this compaction and are still running. Use `get_task_output` with the subagent_id to check their status or retrieve results. Use `kill_task` with the subagent_id to cancel a subagent.\n- \"child-1\": `find files` (running for 5s, explore)\n</system-reminder>"
         );
+    }
+
+    #[test]
+    fn splice_reminder_section_inserts_before_last_closing_tag() {
+        let existing = "<system-reminder>\n## A\na\n</system-reminder>".to_string();
+        let out = splice_reminder_section(Some(existing), "## B\nb", "system-reminder")
+            .expect("reminder");
+        assert!(out.contains("## A\na"), "{out}");
+        assert!(out.ends_with("## B\nb\n</system-reminder>"), "{out}");
+        assert_eq!(out.matches("</system-reminder>").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn splice_reminder_section_wraps_alone_and_appends_without_a_closing_tag() {
+        let wrapped = splice_reminder_section(None, "## B\nb", "system-reminder")
+            .expect("wrapped reminder");
+        assert_eq!(wrapped, "<system-reminder>\n## B\nb\n</system-reminder>");
+
+        let appended = splice_reminder_section(Some("plain".to_string()), "## B\nb", "system-reminder")
+            .expect("appended reminder");
+        assert_eq!(appended, "plain\n\n## B\nb");
+
+        let empty = splice_reminder_section(Some("plain".to_string()), "   ", "system-reminder")
+            .expect("unchanged reminder");
+        assert_eq!(empty, "plain");
     }
 
     #[test]

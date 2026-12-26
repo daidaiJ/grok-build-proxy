@@ -390,7 +390,12 @@ impl SessionActor {
                     xai_grok_tools::implementations::grok_build::codemode::CodemodeRuntimeConfig,
                 >()
                 .await;
-            (handle, config)
+            let store_index = toolset
+                .get_resource_cloned::<
+                    crate::session::acp_session::codemode::CodeModeStoreIndex,
+                >()
+                .await;
+            (handle, config, store_index)
         };
         *self.agent.borrow_mut() = new_agent;
         *self.active_agent_type.lock() = Some(new_agent_name.clone());
@@ -443,6 +448,10 @@ impl SessionActor {
             #[cfg(feature = "codemode-monty")]
             if let Some(config) = codemode_resources.1.clone() {
                 bridge.update_resource(config).await;
+            }
+            #[cfg(feature = "codemode-monty")]
+            if let Some(store_index) = codemode_resources.2.clone() {
+                bridge.update_resource(store_index).await;
             }
             if !self.goal_runs_on_workflow_engine() {
                 bridge

@@ -8,4 +8,5 @@ pub(super) mod catalog;
 pub(super) mod nested;
 pub(super) mod service;
 
+pub(crate) use service::CodeModeStoreIndex;
 pub(super) use service::spawn;

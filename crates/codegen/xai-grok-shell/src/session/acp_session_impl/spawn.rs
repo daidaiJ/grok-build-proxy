@@ -99,7 +99,18 @@ async fn spawn_codemode_service(
         .tool_bridge()
         .update_resource(config)
         .await;
-    crate::session::acp_session::codemode::spawn(std::sync::Arc::downgrade(session), rx);
+    let store_index = crate::session::acp_session::codemode::CodeModeStoreIndex::new();
+    session
+        .agent
+        .borrow()
+        .tool_bridge()
+        .update_resource(store_index.clone())
+        .await;
+    crate::session::acp_session::codemode::spawn(
+        std::sync::Arc::downgrade(session),
+        rx,
+        store_index,
+    );
 }
 
 fn configured_memory_retrieval_mode(

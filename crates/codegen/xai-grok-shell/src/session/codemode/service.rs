@@ -8,8 +8,9 @@
 //! per-cell thread until terminated.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -20,7 +21,8 @@ use xai_grok_codemode::types::{
     HostCallError,
 };
 use xai_grok_codemode::{
-    MontyRuntime, MontyTool, ReplSession, render_result_text, run_request,
+    MontyRuntime, MontyTool, ReplSession, ReturnSpill, StoreIndexEntry, StoreValueType,
+    normalize_stored_desc, render_result_text_with_spill, run_request,
 };
 use xai_grok_tools::codemode_usage_ledger::{self, CodemodeRunRecord};
 use xai_grok_tools::implementations::grok_build::codemode::{
@@ -31,11 +33,37 @@ use super::super::SessionActor;
 use super::catalog::SessionCatalog;
 use super::nested;
 
+/// Toolset resource shared with compaction: the keys currently in the
+/// session store, without their values, refreshed on every successful write.
+#[derive(Clone, Default)]
+pub(crate) struct CodeModeStoreIndex {
+    entries: Arc<Mutex<Vec<StoreIndexEntry>>>,
+}
+
+impl CodeModeStoreIndex {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn replace(&self, entries: Vec<StoreIndexEntry>) {
+        *self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = entries;
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<StoreIndexEntry> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 /// Persistent per-session state owned by the service loop.
 #[derive(Default)]
 pub(super) struct CodeModeSessionState {
     store: BTreeMap<String, Value>,
+    store_descs: BTreeMap<String, String>,
     store_bytes: usize,
+    store_index: Option<CodeModeStoreIndex>,
     cells: HashMap<String, CellHandle>,
 }
 
@@ -57,14 +85,37 @@ impl Drop for CellHandle {
 }
 
 impl CodeModeSessionState {
+    fn with_store_index(mut self, store_index: CodeModeStoreIndex) -> Self {
+        self.store_index = Some(store_index);
+        self
+    }
+
     fn store_get(&self, key: &str) -> Option<Value> {
         self.store.get(key).cloned()
+    }
+
+    fn refresh_store_index(&self) {
+        let Some(index) = &self.store_index else {
+            return;
+        };
+        let entries = self
+            .store
+            .iter()
+            .map(|(key, value)| StoreIndexEntry {
+                key: key.clone(),
+                value_type: StoreValueType::of(value),
+                bytes: serde_json::to_vec(value).map(|bytes| bytes.len()).unwrap_or(0),
+                desc: self.store_descs.get(key).cloned(),
+            })
+            .collect();
+        index.replace(entries);
     }
 
     fn store_set(
         &mut self,
         key: String,
         value: Value,
+        desc: Option<&str>,
         max_bytes: usize,
         max_entries: usize,
     ) -> Result<(), HostCallError> {
@@ -90,7 +141,11 @@ impl CodeModeSessionState {
             )));
         }
         self.store_bytes = projected;
-        self.store.insert(key, value);
+        self.store.insert(key.clone(), value);
+        if let Some(desc) = desc {
+            self.store_descs.insert(key, normalize_stored_desc(desc));
+        }
+        self.refresh_store_index();
         Ok(())
     }
 
@@ -185,9 +240,13 @@ fn cell_worker_loop(jobs: std::sync::mpsc::Receiver<CellJob>) {
 }
 
 /// Registers the service loop on the session's local set.
-pub(crate) fn spawn(weak: Weak<SessionActor>, mut rx: mpsc::UnboundedReceiver<CodeModeEnvelope>) {
+pub(crate) fn spawn(
+    weak: Weak<SessionActor>,
+    mut rx: mpsc::UnboundedReceiver<CodeModeEnvelope>,
+    store_index: CodeModeStoreIndex,
+) {
     tokio::task::spawn_local(async move {
-        let mut state = CodeModeSessionState::default();
+        let mut state = CodeModeSessionState::default().with_store_index(store_index);
         while let Some((request, ack)) = rx.recv().await {
             let response = match weak.upgrade() {
                 Some(session) => run_one_with_state(&session, &mut state, request).await,
@@ -361,6 +420,7 @@ async fn run_one_inner(
                 ..CodeResult::default()
             };
             return finish_result(
+                session,
                 &run_meta,
                 result,
                 false,
@@ -368,7 +428,8 @@ async fn run_one_inner(
                 &limits,
                 started,
                 0,
-            );
+            )
+            .await;
         }
         CodeModeAction::Wait => {
             let Some(cell) = cell_id else {
@@ -427,6 +488,7 @@ async fn run_one_inner(
                     ..CodeResult::default()
                 };
                 return finish_result(
+                    session,
                     &run_meta,
                     result,
                     false,
@@ -434,7 +496,8 @@ async fn run_one_inner(
                     &limits,
                     started,
                     0,
-                );
+                )
+                .await;
             }
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             if let Some(cell) = cell_id {
@@ -585,6 +648,7 @@ async fn pump_events(
                 match event {
                     Some(WorkerEvent::Done(result)) => {
                         return finish_result(
+                            session,
                             meta,
                             *result,
                             timed_out,
@@ -592,7 +656,8 @@ async fn pump_events(
                             limits,
                             started,
                             calls,
-                        );
+                        )
+                        .await;
                     }
                     Some(WorkerEvent::Call { name, args, reply }) => {
                         let outcome = if calls >= limits.max_tool_calls {
@@ -722,10 +787,16 @@ async fn pump_events(
                     Some(WorkerEvent::StoreGet { key, reply }) => {
                         let _ = reply.send(state.store_get(&key));
                     }
-                    Some(WorkerEvent::StoreSet { key, value, reply }) => {
+                    Some(WorkerEvent::StoreSet {
+                        key,
+                        value,
+                        desc,
+                        reply,
+                    }) => {
                         let outcome = state.store_set(
                             key,
                             value,
+                            desc.as_deref(),
                             config.max_store_bytes,
                             config.max_store_entries,
                         );
@@ -741,6 +812,7 @@ async fn pump_events(
                             ..CodeResult::default()
                         };
                         return finish_result(
+                            session,
                             meta,
                             result,
                             timed_out,
@@ -748,7 +820,8 @@ async fn pump_events(
                             limits,
                             started,
                             calls,
-                        );
+                        )
+                        .await;
                     }
                 }
             }
@@ -760,6 +833,7 @@ async fn pump_events(
         ..CodeResult::default()
     };
     finish_result(
+        session,
         meta,
         result,
         timed_out,
@@ -768,6 +842,7 @@ async fn pump_events(
         started,
         calls,
     )
+    .await
 }
 
 async fn run_batch_calls(
@@ -883,7 +958,8 @@ fn log_nested_call(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish_result(
+async fn finish_result(
+    session: &SessionActor,
     meta: &CodemodeRunMeta<'_>,
     mut result: CodeResult,
     timed_out: bool,
@@ -900,13 +976,51 @@ fn finish_result(
     if result.duration_ms == 0 {
         result.duration_ms = elapsed_ms(started);
     }
-    let text = render_result_text(&result, limits.max_output_bytes);
     let value_bytes = result
         .value
         .as_ref()
         .and_then(|value| serde_json::to_vec(value).ok())
         .map(|bytes| bytes.len())
         .unwrap_or(0);
+    let (mut text, report) = render_result_text_with_spill(&result, limits.max_output_bytes, None);
+    if report.is_some()
+        && let Some(value) = result.value.as_ref()
+    {
+        let spill = spill_return_artifact(session, meta.parent_call_id, value).await;
+        match &spill {
+            ReturnSpill::Saved { path } => {
+                xai_grok_telemetry::unified_log::info(
+                    "shell.codemode.return_spill",
+                    Some(meta.session_id),
+                    Some(json!({
+                        "parent_call_id": meta.parent_call_id,
+                        "action": meta.action.as_str(),
+                        "cell": meta.cell,
+                        "status": "saved",
+                        "path": path,
+                        "value_bytes": value_bytes,
+                    })),
+                );
+            }
+            ReturnSpill::Failed { error } => {
+                xai_grok_telemetry::unified_log::warn(
+                    "shell.codemode.return_spill",
+                    Some(meta.session_id),
+                    Some(json!({
+                        "parent_call_id": meta.parent_call_id,
+                        "action": meta.action.as_str(),
+                        "cell": meta.cell,
+                        "status": "failed",
+                        "error": error,
+                        "value_bytes": value_bytes,
+                    })),
+                );
+            }
+        }
+        let (rendered, _) =
+            render_result_text_with_spill(&result, limits.max_output_bytes, Some(&spill));
+        text = rendered;
+    }
     let failed_nested_calls = result
         .tool_calls
         .iter()
@@ -992,6 +1106,78 @@ fn finish_result(
     CodeModeRunAck::Completed { text }
 }
 
+async fn spill_return_artifact(
+    session: &SessionActor,
+    call_id: &str,
+    value: &Value,
+) -> ReturnSpill {
+    let session_info = session.session_info.clone();
+    let call_id = call_id.to_string();
+    let value = value.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        let session_dir = crate::session::persistence::ensure_owner_only_session_dir(&session_info)
+            .map_err(|error| format!("session directory unavailable: {error}"))?;
+        write_return_artifact(&session_dir, &call_id, &value)
+    })
+    .await;
+    match outcome {
+        Ok(Ok(path)) => ReturnSpill::Saved {
+            path: path.to_string_lossy().into_owned(),
+        },
+        Ok(Err(error)) => ReturnSpill::Failed { error },
+        Err(error) => ReturnSpill::Failed {
+            error: format!("artifact write task failed: {error}"),
+        },
+    }
+}
+
+fn write_return_artifact(
+    session_dir: &Path,
+    call_id: &str,
+    value: &Value,
+) -> Result<PathBuf, String> {
+    let dir = session_dir.join("tool-outputs");
+    xai_grok_config::create_dir_all_owner_only(&dir)
+        .map_err(|error| format!("create tool-outputs directory: {error}"))?;
+    let path = dir.join(format!(
+        "codemode-{}.json",
+        sanitize_artifact_call_id(call_id)
+    ));
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|error| format!("encode return value: {error}"))?;
+    xai_grok_config::fs_atomic::write_user_file_atomically(&path, &text, Some(0o600))
+        .map_err(|error| format!("write artifact: {error}"))?;
+    Ok(path)
+}
+
+fn sanitize_artifact_call_id(call_id: &str) -> String {
+    const MAX_CHARS: usize = 96;
+    let mut out = String::new();
+    let mut changed = false;
+    for (index, ch) in call_id.chars().enumerate() {
+        if index >= MAX_CHARS {
+            changed = true;
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            out.push(ch);
+        } else {
+            changed = true;
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push_str("call");
+    }
+    if changed {
+        let hash = call_id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        out.push_str(&format!("-{hash:016x}"));
+    }
+    out
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -1014,6 +1200,7 @@ enum WorkerEvent {
     StoreSet {
         key: String,
         value: Value,
+        desc: Option<String>,
         reply: std::sync::mpsc::SyncSender<Result<(), HostCallError>>,
     },
     Done(Box<CodeResult>),
@@ -1093,12 +1280,18 @@ impl HostCallBridge for ChannelBridge {
         reply_rx.recv().ok().flatten()
     }
 
-    fn store_set(&mut self, key: &str, value: Value) -> Result<(), HostCallError> {
+    fn store_set(
+        &mut self,
+        key: &str,
+        value: Value,
+        desc: Option<&str>,
+    ) -> Result<(), HostCallError> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         self.tx
             .send(WorkerEvent::StoreSet {
                 key: key.to_string(),
                 value,
+                desc: desc.map(str::to_string),
                 reply: reply_tx,
             })
             .map_err(|_| HostCallError::Cancelled)?;
@@ -1667,5 +1860,176 @@ mod tests {
         state.prune_idle_cells(500, 1_000);
         assert!(state.cells.contains_key("fresh"));
         assert!(!state.cells.contains_key("stale"));
+    }
+
+    #[test]
+    fn store_index_snapshot_tracks_sorted_keys_types_sizes_and_descriptions() {
+        let index = CodeModeStoreIndex::new();
+        let mut state = CodeModeSessionState::default().with_store_index(index.clone());
+        state
+            .store_set("b".to_string(), json!({"n": 1}), Some("first"), 4096, 8)
+            .expect("store b");
+        state
+            .store_set("a".to_string(), json!([1, 2, 3]), None, 4096, 8)
+            .expect("store a");
+
+        let snapshot = index.snapshot();
+        let keys: Vec<&str> = snapshot.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, vec!["a", "b"]);
+        let first = snapshot.first().expect("first entry");
+        assert_eq!(first.value_type, StoreValueType::Array);
+        assert_eq!(
+            first.bytes,
+            serde_json::to_vec(&json!([1, 2, 3]))
+                .expect("serialize array")
+                .len()
+        );
+        assert_eq!(first.desc, None);
+        let second = snapshot.get(1).expect("second entry");
+        assert_eq!(second.value_type, StoreValueType::Object);
+        assert_eq!(second.desc.as_deref(), Some("first"));
+        assert_eq!(
+            second.bytes,
+            serde_json::to_vec(&json!({"n": 1}))
+                .expect("serialize object")
+                .len()
+        );
+
+        state
+            .store_set("b".to_string(), json!({"n": 2}), None, 4096, 8)
+            .expect("rewrite b");
+        let updated = index
+            .snapshot()
+            .into_iter()
+            .find(|entry| entry.key == "b")
+            .expect("updated b");
+        assert_eq!(updated.desc.as_deref(), Some("first"));
+        assert_eq!(
+            updated.bytes,
+            serde_json::to_vec(&json!({"n": 2}))
+                .expect("serialize updated")
+                .len()
+        );
+
+        let long_desc = "d".repeat(1_100);
+        state
+            .store_set(
+                "b".to_string(),
+                json!(true),
+                Some(&long_desc),
+                4096,
+                8,
+            )
+            .expect("long description");
+        let capped = index
+            .snapshot()
+            .into_iter()
+            .find(|entry| entry.key == "b")
+            .expect("capped b");
+        assert_eq!(capped.value_type, StoreValueType::Boolean);
+        assert_eq!(
+            capped.desc.as_deref().map(|desc| desc.chars().count()),
+            Some(1024)
+        );
+
+        let before = index.snapshot();
+        let rejected = state.store_set(
+            "c".to_string(),
+            json!("x".repeat(5_000)),
+            None,
+            100,
+            8,
+        );
+        assert!(rejected.is_err());
+        assert_eq!(index.snapshot(), before);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn script_store_description_reaches_the_compaction_index() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let actor = actor_with(vec![ToolConfig::for_tool::<ReadFileTool>()]).await;
+                let index = CodeModeStoreIndex::new();
+                let mut state = CodeModeSessionState::default().with_store_index(index.clone());
+                let text = completed_text(
+                    run_one_with_state(
+                        &actor,
+                        &mut state,
+                        request(
+                            "store('persisted', {'n': 7}, 'row cache')\nstore('other', 2)\nstore('persisted', {'n': 8}, None)\nreturn load('persisted')['n']",
+                        ),
+                    )
+                    .await,
+                );
+                assert!(text.contains("result: 8"), "{text}");
+                let snapshot = index.snapshot();
+                let keys: Vec<&str> = snapshot.iter().map(|entry| entry.key.as_str()).collect();
+                assert_eq!(keys, vec!["other", "persisted"]);
+                let persisted = snapshot
+                    .iter()
+                    .find(|entry| entry.key == "persisted")
+                    .expect("persisted entry");
+                assert_eq!(persisted.value_type, StoreValueType::Object);
+                assert_eq!(persisted.desc.as_deref(), Some("row cache"));
+            })
+            .await;
+    }
+
+    #[test]
+    fn write_return_artifact_writes_pretty_json_into_tool_outputs() {
+        let dir = std::env::temp_dir().join(format!(
+            "codemode-artifact-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let value = json!({"rows": [1, 2], "note": "ok"});
+        let path = write_return_artifact(&dir, "call/../1", &value).expect("artifact");
+        assert!(
+            path.starts_with(dir.join("tool-outputs")),
+            "{}",
+            path.display()
+        );
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("file name");
+        assert!(name.starts_with("codemode-"), "{name}");
+        assert!(name.ends_with(".json"), "{name}");
+        assert!(!name.contains(".."), "{name}");
+        let raw = std::fs::read_to_string(&path).expect("read artifact");
+        let parsed: Value = serde_json::from_str(&raw).expect("parse artifact");
+        assert_eq!(parsed, value);
+        assert!(raw.contains("\n  \"rows\""), "pretty JSON expected: {raw}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_return_artifact_reports_directory_failures() {
+        let dir = std::env::temp_dir().join(format!(
+            "codemode-artifact-fail-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(dir.join("tool-outputs"), "blocked").expect("write blocker");
+        let error =
+            write_return_artifact(&dir, "call-1", &json!({"a": 1})).expect_err("write must fail");
+        assert!(error.contains("create tool-outputs directory"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_artifact_call_id_keeps_safe_ids_and_caps_long_ones() {
+        assert_eq!(sanitize_artifact_call_id("call-1_ok"), "call-1_ok");
+        let dirty = sanitize_artifact_call_id("call/../1");
+        assert!(dirty.starts_with("call____1-"), "{dirty}");
+        assert!(!dirty.contains(".."), "{dirty}");
+        let capped = sanitize_artifact_call_id(&"a".repeat(200));
+        assert!(
+            (100..130).contains(&capped.len()),
+            "unexpected length {}",
+            capped.len()
+        );
+        assert!(capped.starts_with("aaa"));
     }
 }
