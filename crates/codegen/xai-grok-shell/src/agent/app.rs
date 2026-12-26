@@ -1319,8 +1319,20 @@ pub async fn run_leader(
                         ConfigUpdate::Skills(skills) => {
                             info!(
                                 paths = skills.paths.len(),
-                                "Skills config change detected by watcher"
+                                "Skills config change detected by watcher — reloading skills for all sessions"
                             );
+                            let line = internal_reload_request_line(
+                                "config-reload-skills",
+                                InternalMethod::ReloadSkills,
+                                serde_json::json!({}),
+                            );
+                            let mut tx = acp_tx_for_config.lock().await;
+                            if let Err(e) = tx.write_all(line.as_bytes()).await {
+                                warn!(
+                                    error = %e,
+                                    "failed to inject skills reload into ACP stream"
+                                );
+                            }
                         }
                         ConfigUpdate::Compat(_compat) => {
                             info!(
@@ -1788,6 +1800,20 @@ mod tests {
             Some(&serde_json::json!("config-reload-models"))
         );
         assert_eq!(msg.get("jsonrpc"), Some(&serde_json::json!("2.0")));
+        let line = internal_reload_request_line(
+            "config-reload-skills",
+            InternalMethod::ReloadSkills,
+            serde_json::json!({}),
+        );
+        let msg: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(
+            msg.get("method").and_then(|v| v.as_str()),
+            Some("_x.ai/internal/reload_skills")
+        );
+        assert_eq!(
+            msg.get("id"),
+            Some(&serde_json::json!("config-reload-skills"))
+        );
         let line = internal_reload_request_line(
             "config-reload-project-mcp",
             InternalMethod::ReloadProjectMcpServers,
