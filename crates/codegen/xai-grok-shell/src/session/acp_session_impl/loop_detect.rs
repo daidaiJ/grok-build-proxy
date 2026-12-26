@@ -12,8 +12,9 @@
 //! is left out: it rewrites history and would have to join the prefix-invariant
 //! tests.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::sync::{LazyLock, Mutex};
 
 /// Complete AB cycles before the reminder. 3 cycles = 6 steps (A B A B A B).
 pub(super) const NUDGE_AFTER_ALTERNATING_CYCLES: u32 = 3;
@@ -26,9 +27,18 @@ pub(super) const HARD_STOP_CONTENT_STREAK: u32 = 5;
 /// Ignore (and reset) streaks shorter than this. Short "ok"/"done" replies are
 /// not a chant, and encrypted-only reasoning items yield an empty string.
 pub(super) const MIN_STREAK_CHARS: usize = 50;
+/// Consecutive same-family tool errors with changing arguments before the reminder.
+pub(super) const NUDGE_AFTER_SAME_ERROR_FAMILY: u32 = 4;
+/// Consecutive same-family tool errors with changing arguments before the silent hard stop.
+pub(super) const HARD_STOP_SAME_ERROR_FAMILY: u32 = 8;
+/// Ledger kind for the repeated same-family tool-error detector.
+pub(super) const SAME_ERROR_FAMILY_KIND: &str = "same_error_family";
+const MAX_TRACKED_SESSIONS: usize = 128;
+const MAX_OBSERVATIONS_PER_SESSION: usize = 256;
 
 const _: () = assert!(NUDGE_AFTER_ALTERNATING_CYCLES < HARD_STOP_ALTERNATING_CYCLES);
 const _: () = assert!(NUDGE_AFTER_CONTENT_STREAK < HARD_STOP_CONTENT_STREAK);
+const _: () = assert!(NUDGE_AFTER_SAME_ERROR_FAMILY < HARD_STOP_SAME_ERROR_FAMILY);
 
 pub(super) const ALTERNATING_NUDGE: &str = "You have been alternating between the same two \
      tool calls without making progress. Stop this A/B pattern. Take a different action, \
@@ -42,6 +52,12 @@ pub(super) const CONTENT_NUDGE: &str = "Your last few replies repeated the same 
 pub(super) const THINKING_NUDGE: &str = "Your reasoning has been repeating the same block. \
      Stop looping on that thought. Take a new action or summarize the blocker for the user. \
      This turn will be halted automatically if the repetition continues.";
+
+pub(super) const SAME_ERROR_FAMILY_NUDGE: &str = "You have hit the same kind of tool error \
+     several times with different arguments without making progress. Stop retrying the same \
+     approach: read the error, change your plan, or tell the user what is blocking you. This \
+     reminder applies only to the current turn; do not write it to Memory or Skills. This turn \
+     will be halted automatically if the same error continues.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoopKind {
@@ -180,6 +196,304 @@ impl TextStreak {
         self.run_len = 0;
         self.nudged = false;
         self.stop_noted = false;
+    }
+}
+
+/// One tool result observed for the same-error-family detector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StepObservation {
+    pub(super) tool_name: String,
+    /// Serialized authored arguments. `None` when a projected Code Mode child
+    /// call carried no object arguments, so action identity cannot be compared.
+    pub(super) action_key: Option<String>,
+    /// Classified error family, or `None` when the call succeeded.
+    pub(super) error_family: Option<String>,
+}
+
+/// Cross-call observation buffer. Tool execution (`tool_calls.rs` and Code Mode's
+/// `nested.rs`) records here; the turn loop owns the detector and drains after each
+/// `execute_tool_calls`. Cleared at the start of every turn.
+static STEP_OBSERVATIONS: LazyLock<Mutex<HashMap<String, VecDeque<StepObservation>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn lock_observations() -> std::sync::MutexGuard<'static, HashMap<String, VecDeque<StepObservation>>> {
+    STEP_OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn clear_observations(session_id: &str) {
+    lock_observations().remove(session_id);
+}
+
+pub(super) fn record_observation(session_id: &str, observation: StepObservation) {
+    if session_id.is_empty() {
+        return;
+    }
+    let mut map = lock_observations();
+    if !map.contains_key(session_id) && map.len() >= MAX_TRACKED_SESSIONS {
+        if let Some(evicted) = map.keys().next().cloned() {
+            map.remove(&evicted);
+        }
+    }
+    let queue = map.entry(session_id.to_owned()).or_default();
+    if queue.len() >= MAX_OBSERVATIONS_PER_SESSION {
+        queue.pop_front();
+    }
+    queue.push_back(observation);
+}
+
+pub(super) fn drain_observations(session_id: &str) -> Vec<StepObservation> {
+    lock_observations()
+        .remove(session_id)
+        .map(|queue| queue.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// Action identity for a tool call: compact JSON for a non-empty object argument map.
+pub(super) fn action_key_from_args(args: &serde_json::Value) -> Option<String> {
+    match args {
+        serde_json::Value::Object(map) if !map.is_empty() => serde_json::to_string(args).ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn failure_observation(
+    tool_name: &str,
+    action_key: Option<String>,
+    error_text: &str,
+) -> StepObservation {
+    StepObservation {
+        tool_name: tool_name.to_owned(),
+        action_key,
+        error_family: Some(classify_error_family(tool_name, error_text)),
+    }
+}
+
+pub(super) fn success_observation(
+    tool_name: &str,
+    action_key: Option<String>,
+) -> StepObservation {
+    StepObservation {
+        tool_name: tool_name.to_owned(),
+        action_key,
+        error_family: None,
+    }
+}
+
+const ERROR_CATEGORIES: &[(&str, &[&str])] = &[
+    (
+        "permission_plan",
+        &[
+            "permission denied",
+            "plan mode",
+            "not allowed",
+            "operation not permitted",
+            "access denied",
+            "user declined",
+            "denied by",
+            "requires approval",
+        ],
+    ),
+    (
+        "command_not_found",
+        &[
+            "command not found",
+            "not recognized as an internal or external command",
+            "no such command",
+            "executable not found",
+        ],
+    ),
+    ("not_git_repository", &["not a git repository"]),
+    (
+        "no_match",
+        &[
+            "no matches found",
+            "no match found",
+            "the string to replace was not found",
+            "not found in the file",
+            "no such string",
+            "multiple matches",
+            "found multiple",
+            "more than one match",
+            "ambiguous",
+            "not unique",
+            "string to replace was found multiple times",
+        ],
+    ),
+    (
+        "not_found",
+        &[
+            "no such file",
+            "file not found",
+            "does not exist",
+            "cannot find",
+            "path not found",
+            "not found",
+            "404",
+        ],
+    ),
+    ("already_exists", &["already exists", "file exists"]),
+    (
+        "invalid_arguments",
+        &[
+            "invalid arguments",
+            "invalid argument",
+            "invalid json",
+            "failed to parse",
+            "parse error",
+            "unexpected argument",
+            "missing required",
+            "required property",
+            "schema validation",
+            "validation error",
+            "argument validation",
+            "malformed",
+        ],
+    ),
+    ("timeout", &["timed out", "timeout", "deadline exceeded"]),
+    (
+        "connection",
+        &[
+            "connection refused",
+            "connection reset",
+            "failed to connect",
+            "connect error",
+            "network error",
+            "network is unreachable",
+            "dns",
+            "socket",
+        ],
+    ),
+    (
+        "unauthorized",
+        &["unauthorized", "authentication", "invalid api key", "401"],
+    ),
+    ("forbidden", &["forbidden", "403"]),
+    ("rate_limit", &["rate limit", "too many requests", "429"]),
+];
+
+fn normalize_error_text(text: &str) -> String {
+    let lowered = text.to_lowercase().replace('_', " ");
+    let mut out = String::with_capacity(lowered.len());
+    let mut last_space = true;
+    for ch in lowered.chars() {
+        if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Group tool failures into stable `tool:category` keys. Generic parser/execution
+/// failures fall back to the normalized first line, truncated to keep keys bounded.
+pub(super) fn classify_error_family(tool_name: &str, error_text: &str) -> String {
+    let normalized = normalize_error_text(error_text);
+    for &(category, needles) in ERROR_CATEGORIES {
+        if needles.iter().any(|needle| normalized.contains(*needle)) {
+            return format!("{tool_name}:{category}");
+        }
+    }
+    let first_line = error_text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(error_text);
+    let normalized_first = normalize_error_text(first_line);
+    let mut fallback: String = normalized_first.chars().take(120).collect();
+    if normalized_first.chars().count() > 120 {
+        fallback.push('…');
+    }
+    if fallback.is_empty() {
+        fallback.push_str("unknown");
+    }
+    format!("{tool_name}:{fallback}")
+}
+
+/// Consecutive same-family tool failures with changing arguments.
+///
+/// Exact repetitions are already covered by the identical-tool-call detector;
+/// this catches retries that vary arguments while hitting the same error class.
+/// A success or a different family resets the run.
+#[derive(Default)]
+pub(super) struct SameErrorFamilyRun {
+    family: Option<String>,
+    tool_name: Option<String>,
+    prev_action: Option<String>,
+    has_variation: bool,
+    run_len: u32,
+    nudged: bool,
+    stop_noted: bool,
+}
+
+impl SameErrorFamilyRun {
+    pub(super) fn observe(&mut self, observation: &StepObservation) {
+        let Some(family) = observation.error_family.as_deref() else {
+            self.reset();
+            return;
+        };
+        if self.family.as_deref() == Some(family) {
+            self.run_len = self.run_len.saturating_add(1);
+            let varied = match (
+                self.prev_action.as_deref(),
+                observation.action_key.as_deref(),
+            ) {
+                (Some(prev), Some(current)) => prev != current,
+                // A projected child call without arguments has no action identity;
+                // count it by error family rather than suppressing the detector.
+                _ => true,
+            };
+            self.has_variation |= varied;
+        } else {
+            self.family = Some(family.to_owned());
+            self.tool_name = Some(observation.tool_name.clone());
+            self.run_len = 1;
+            self.has_variation = false;
+            self.nudged = false;
+            self.stop_noted = false;
+        }
+        self.prev_action = observation.action_key.clone();
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn run_len(&self) -> u32 {
+        self.run_len
+    }
+
+    pub(super) fn family(&self) -> Option<&str> {
+        self.family.as_deref()
+    }
+
+    pub(super) fn tool_name(&self) -> Option<&str> {
+        self.tool_name.as_deref()
+    }
+
+    pub(super) fn take_nudge(&mut self) -> bool {
+        let fire = self.run_len >= NUDGE_AFTER_SAME_ERROR_FAMILY
+            && self.has_variation
+            && !self.nudged;
+        self.nudged |= fire;
+        fire
+    }
+
+    pub(super) fn should_hard_stop(&self) -> bool {
+        self.run_len >= HARD_STOP_SAME_ERROR_FAMILY && self.has_variation
+    }
+
+    pub(super) fn take_stop(&mut self) -> bool {
+        let fire = self.should_hard_stop() && !self.stop_noted;
+        self.stop_noted |= fire;
+        fire
     }
 }
 
@@ -421,5 +735,153 @@ mod tests {
         let text_row = rows.get(1).expect("text stream reply loop row");
         assert_eq!(text_row.kind, "stream_reply_loop_text");
         assert!(!text_row.aborted);
+    }
+
+    fn err_obs(action: &str, text: &str) -> StepObservation {
+        failure_observation("run_terminal_command", Some(action.to_owned()), text)
+    }
+
+    #[test]
+    fn same_error_family_needs_action_variation_and_nudges_at_four_stops_at_eight() {
+        let mut run = SameErrorFamilyRun::default();
+        for action in ["a", "b", "c"] {
+            run.observe(&err_obs(action, "command not found"));
+            assert!(!run.take_nudge());
+            assert!(!run.should_hard_stop());
+        }
+        run.observe(&err_obs("d", "command not found"));
+        assert_eq!(run.run_len(), 4);
+        assert_eq!(run.family(), Some("run_terminal_command:command_not_found"));
+        assert_eq!(run.tool_name(), Some("run_terminal_command"));
+        assert!(run.take_nudge());
+        assert!(!run.take_nudge());
+        assert!(!run.should_hard_stop());
+        for i in 5..8 {
+            run.observe(&err_obs(&format!("arg-{i}"), "command not found"));
+            assert!(!run.should_hard_stop());
+        }
+        run.observe(&err_obs("arg-8", "command not found"));
+        assert_eq!(run.run_len(), 8);
+        assert!(run.should_hard_stop());
+        assert!(run.take_stop());
+        assert!(!run.take_stop());
+    }
+
+    #[test]
+    fn same_error_family_requires_changing_arguments() {
+        let mut run = SameErrorFamilyRun::default();
+        for _ in 0..5 {
+            run.observe(&err_obs("same", "command not found"));
+        }
+        assert_eq!(run.run_len(), 5);
+        assert!(!run.take_nudge(), "identical args belong to the exact-repeat detector");
+        assert!(!run.should_hard_stop());
+        run.observe(&err_obs("different", "command not found"));
+        assert_eq!(run.run_len(), 6);
+        assert!(run.take_nudge());
+        assert!(!run.should_hard_stop());
+    }
+
+    #[test]
+    fn same_error_family_resets_on_success_or_family_change() {
+        let mut run = SameErrorFamilyRun::default();
+        for action in ["a", "b", "c", "d"] {
+            run.observe(&err_obs(action, "command not found"));
+        }
+        assert!(run.take_nudge());
+        run.observe(&success_observation(
+            "run_terminal_command",
+            Some("e".to_owned()),
+        ));
+        assert_eq!(run.run_len(), 0);
+        assert!(run.family().is_none());
+        assert!(!run.should_hard_stop());
+
+        for action in ["a", "b", "c"] {
+            run.observe(&err_obs(action, "command not found"));
+        }
+        run.observe(&err_obs("d", "permission denied"));
+        assert_eq!(run.run_len(), 1);
+        assert_eq!(run.family(), Some("run_terminal_command:permission_plan"));
+        assert!(!run.take_nudge());
+    }
+
+    #[test]
+    fn same_error_family_counts_projected_child_calls_without_arguments() {
+        let mut run = SameErrorFamilyRun::default();
+        let projected = StepObservation {
+            tool_name: "read_file".to_owned(),
+            action_key: None,
+            error_family: Some(classify_error_family("read_file", "No such file")),
+        };
+        for _ in 0..4 {
+            run.observe(&projected);
+        }
+        assert_eq!(run.run_len(), 4);
+        assert!(run.take_nudge());
+    }
+
+    #[test]
+    fn error_family_classifier_groups_by_tool_and_category() {
+        assert_eq!(
+            classify_error_family("run_terminal_command", "bash: nope: command not found"),
+            "run_terminal_command:command_not_found"
+        );
+        assert_eq!(
+            classify_error_family(
+                "search_replace",
+                "The string to replace was not found in the file, use read_file"
+            ),
+            "search_replace:no_match"
+        );
+        assert_eq!(
+            classify_error_family("read_file", "No such file or directory (os error 2)"),
+            "read_file:not_found"
+        );
+        assert_eq!(
+            classify_error_family("read_file", "permission denied"),
+            "read_file:permission_plan"
+        );
+        assert_eq!(
+            classify_error_family("bash", "invalid_arguments: schema validation failed"),
+            "bash:invalid_arguments"
+        );
+        assert_eq!(
+            classify_error_family("bash", "Command timed out after 30s"),
+            "bash:timeout"
+        );
+        assert_ne!(
+            classify_error_family("read_file", "permission denied"),
+            classify_error_family("bash", "permission denied"),
+            "same category under different tools stays distinct"
+        );
+        assert_eq!(
+            classify_error_family("bash", "Exit code: 1\nunique details"),
+            "bash:exit code: 1"
+        );
+        let long = "X".repeat(200);
+        let fallback = classify_error_family("bash", &long);
+        assert!(fallback.starts_with("bash:xxx"), "{fallback}");
+        assert!(fallback.ends_with('…'), "fallback is bounded: {fallback}");
+    }
+
+    #[test]
+    fn observation_queue_drains_and_clears_per_session() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let next_id = || format!("loop-detect-test-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let sid = next_id();
+        let other = next_id();
+        clear_observations(&sid);
+        clear_observations(&other);
+        record_observation(&sid, success_observation("a", None));
+        record_observation(&sid, err_obs("{}", "command not found"));
+        record_observation(&other, success_observation("b", None));
+        assert_eq!(drain_observations(&sid).len(), 2);
+        assert!(drain_observations(&sid).is_empty());
+        assert_eq!(drain_observations(&other).len(), 1);
+        record_observation(&sid, success_observation("a", None));
+        clear_observations(&sid);
+        assert!(drain_observations(&sid).is_empty());
     }
 }

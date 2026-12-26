@@ -11,11 +11,12 @@ use agent_client_protocol as acp;
 use serde_json::Value;
 use xai_grok_codemode::{Catalog, HostCallError};
 use xai_grok_hooks::event::HookEventName;
+use xai_grok_tools::types::ToolInput;
 use xai_grok_workspace::permission::{Decision, PermissionRequest};
 
 use super::super::mcp_file_input::McpFilePreparation;
 use super::super::tool_calls::{
-    PlanEditGate, access_kind_for_resolved_tool, is_mcp_error_result, plan_mode_edit_gate,
+    PlanEditGate, access_kind_for_resolved_tool, is_tool_error_result, plan_mode_edit_gate,
     resolve_unattended_denial,
 };
 use super::super::tool_dispatch::dispatch_observed;
@@ -28,13 +29,50 @@ pub(super) struct NestedResult {
     pub(super) text: String,
     /// Structured tool output, serialized for the script.
     pub(super) output: Value,
+    /// Classified failure family for loop detection; `None` when the call succeeded.
+    pub(super) error_family: Option<String>,
 }
 
-/// Executes one script tool call.
-///
-/// Refusals and tool errors become [`HostCallError::Rejected`] so the script can
-/// catch them; cancellation propagates as [`HostCallError::Cancelled`].
+/// Executes one script tool call and records its outcome for same-error-family
+/// loop detection. Refusals and tool errors become [`HostCallError::Rejected`] so
+/// the script can catch them; cancellation propagates as [`HostCallError::Cancelled`].
 pub(super) async fn execute(
+    session: &SessionActor,
+    catalog: &Catalog,
+    parent_call_id: &str,
+    seq: u32,
+    wire_name: &str,
+    args: Value,
+) -> Result<NestedResult, HostCallError> {
+    let action_key = super::super::loop_detect::action_key_from_args(&args);
+    let outcome = execute_entry(session, catalog, parent_call_id, seq, wire_name, args).await;
+    match &outcome {
+        Ok(result) => {
+            super::super::loop_detect::record_observation(
+                session.session_info.id.0.as_ref(),
+                super::super::loop_detect::StepObservation {
+                    tool_name: wire_name.to_owned(),
+                    action_key,
+                    error_family: result.error_family.clone(),
+                },
+            );
+        }
+        Err(HostCallError::Cancelled) => {}
+        Err(error) => {
+            super::super::loop_detect::record_observation(
+                session.session_info.id.0.as_ref(),
+                super::super::loop_detect::failure_observation(
+                    wire_name,
+                    action_key,
+                    &error.to_string(),
+                ),
+            );
+        }
+    }
+    outcome
+}
+
+async fn execute_entry(
     session: &SessionActor,
     catalog: &Catalog,
     parent_call_id: &str,
@@ -143,6 +181,30 @@ async fn execute_inner(
     let resolved_tool_name = dispatch_target_name
         .clone()
         .unwrap_or_else(|| wire_name.to_string());
+    let bash_sleep_input = match &tool_input {
+        ToolInput::Bash(input) => Some(input.clone()),
+        _ => None,
+    };
+    if let Some(input) = bash_sleep_input {
+        let bridge = session.agent.borrow().tool_bridge().clone();
+        let contract = bridge.toolset().get_contract_version(wire_name);
+        if !xai_grok_tools::versions::is_legacy_contract(contract.as_deref()) {
+            let params = bridge
+                .read_resource::<xai_grok_tools::types::resources::Params<
+                    xai_grok_tools::implementations::grok_build::bash::BashParams,
+                >>()
+                .await
+                .map(|p| p.0)
+                .unwrap_or_default();
+            if let Some(message) =
+                xai_grok_tools::implementations::grok_build::bash::foreground_sleep_block_message(
+                    &input, &params,
+                )
+            {
+                return Err(HostCallError::rejected(message));
+            }
+        }
+    }
     let mcp_preparation = McpFilePreparation::Ordinary;
 
     let mut hook_ask = None;
@@ -288,8 +350,14 @@ async fn execute_inner(
 
     match result {
         Ok(tool_result) => {
-            let mcp_failed = is_mcp_error_result(&tool_result.output);
-            let (text, mut notes) = if mcp_failed {
+            let tool_failed = is_tool_error_result(&tool_result.output);
+            let error_family = tool_failed.then(|| {
+                super::super::loop_detect::classify_error_family(
+                    wire_name,
+                    &tool_result.output.to_prompt_format(),
+                )
+            });
+            let (text, mut notes) = if tool_failed {
                 let contexts = session
                     .dispatch_tool_failure(
                         &prepared,
@@ -321,7 +389,11 @@ async fn execute_inner(
                     note.hook_name, note.text
                 ));
             }
-            Ok(NestedResult { text, output })
+            Ok(NestedResult {
+                text,
+                output,
+                error_family,
+            })
         }
         Err(error) => {
             let error = anyhow::Error::from(error);

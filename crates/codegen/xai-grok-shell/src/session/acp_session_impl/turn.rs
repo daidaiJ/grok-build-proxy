@@ -2466,9 +2466,10 @@ impl SessionActor {
                 .filter(|tc| tc.name == STRUCTURED_OUTPUT_TOOL)
             {
                 self.chat_state_handle
-                    .push_tool_result(ConversationItem::tool_result(
+                    .push_tool_result(ConversationItem::tool_result_with_status(
                         tc.id.as_ref().to_owned(),
                         "Call StructuredOutput alone, exactly once, after all other tools finish.",
+                        true,
                     ));
             }
             tool_calls.retain(|tc| tc.name != STRUCTURED_OUTPUT_TOOL);
@@ -2484,19 +2485,20 @@ impl SessionActor {
         {
             *retries += 1;
             self.chat_state_handle
-                .push_tool_result(ConversationItem::tool_result(
+                .push_tool_result(ConversationItem::tool_result_with_status(
                     call_id,
                     format!("{err}\nFix the arguments and call StructuredOutput again."),
+                    true,
                 ));
             return StructuredOutputStep::Retry;
         }
+        let (message, is_error) = match &validated {
+            Ok(_) => ("Structured output accepted.".to_string(), false),
+            Err(err) => (err.clone(), true),
+        };
         self.chat_state_handle
-            .push_tool_result(ConversationItem::tool_result(
-                call_id,
-                match &validated {
-                    Ok(_) => "Structured output accepted.".to_string(),
-                    Err(err) => err.clone(),
-                },
+            .push_tool_result(ConversationItem::tool_result_with_status(
+                call_id, message, is_error,
             ));
         StructuredOutputStep::Complete(validated)
     }
@@ -2809,6 +2811,8 @@ impl SessionActor {
         let mut alternating_tool_calls = super::loop_detect::AlternatingToolCallRun::default();
         let mut content_streak = super::loop_detect::TextStreak::default();
         let mut thinking_streak = super::loop_detect::TextStreak::default();
+        super::loop_detect::clear_observations(self.session_info.id.0.as_ref());
+        let mut same_error_family = super::loop_detect::SameErrorFamilyRun::default();
         let mut todo_gate_fires: u32 = 0;
         let mut length_salvage_streak = LengthSalvageStreak::default();
         let mut auth_retry_schedule = AuthRetrySchedule::new();
@@ -2924,6 +2928,49 @@ impl SessionActor {
                         "kind": super::loop_detect::LoopKind::Alternating.as_str(),
                         "run_len": cycles,
                         "abort": abort,
+                    })),
+                );
+                if abort {
+                    self.finalize_turn_bookkeeping(
+                        req_id,
+                        std::mem::take(&mut turn_span_totals),
+                        turn_sampling,
+                    )
+                    .await;
+                    return Ok(TurnOutcome::StationarityEnded);
+                }
+            }
+            if same_error_family.take_stop() {
+                let run_len = same_error_family.run_len();
+                let family = same_error_family.family().unwrap_or_default().to_owned();
+                let tool_name = same_error_family.tool_name().unwrap_or_default().to_owned();
+                let model_id = self.current_model_id().await;
+                let abort = super::loop_detect::record_crossing(
+                    self.session_info.id.0.as_ref(),
+                    &model_id,
+                    super::loop_detect::SAME_ERROR_FAMILY_KIND,
+                    xai_grok_tools::loop_detect_ledger::LoopDetectPhase::Stop,
+                    run_len,
+                );
+                tracing::warn!(
+                    session_id = %self.session_info.id,
+                    kind = super::loop_detect::SAME_ERROR_FAMILY_KIND,
+                    tool_name = %tool_name,
+                    family = %family,
+                    run_len,
+                    abort,
+                    "loop detect: stop threshold after repeated same-family tool errors"
+                );
+                xai_grok_telemetry::unified_log::warn(
+                    "shell.turn.loop_detect_stop",
+                    Some(self.session_info.id.0.as_ref()),
+                    Some(serde_json::json!({
+                        "loop_index": loop_index,
+                        "kind": super::loop_detect::SAME_ERROR_FAMILY_KIND,
+                        "run_len": run_len,
+                        "abort": abort,
+                        "tool_name": tool_name,
+                        "family": family,
                     })),
                 );
                 if abort {
@@ -3063,6 +3110,43 @@ impl SessionActor {
                 );
                 if abort {
                     self.push_system_reminder(super::loop_detect::LoopKind::Alternating.reminder());
+                }
+            }
+            if same_error_family.take_nudge() {
+                let run_len = same_error_family.run_len();
+                let family = same_error_family.family().unwrap_or_default().to_owned();
+                let tool_name = same_error_family.tool_name().unwrap_or_default().to_owned();
+                let model_id = self.current_model_id().await;
+                let abort = super::loop_detect::record_crossing(
+                    self.session_info.id.0.as_ref(),
+                    &model_id,
+                    super::loop_detect::SAME_ERROR_FAMILY_KIND,
+                    xai_grok_tools::loop_detect_ledger::LoopDetectPhase::Nudge,
+                    run_len,
+                );
+                tracing::warn!(
+                    session_id = %self.session_info.id,
+                    kind = super::loop_detect::SAME_ERROR_FAMILY_KIND,
+                    tool_name = %tool_name,
+                    family = %family,
+                    run_len,
+                    abort,
+                    "loop detect: nudging model after repeated same-family tool errors"
+                );
+                xai_grok_telemetry::unified_log::warn(
+                    "shell.turn.loop_detect_nudge",
+                    Some(self.session_info.id.0.as_ref()),
+                    Some(serde_json::json!({
+                        "loop_index": loop_index,
+                        "kind": super::loop_detect::SAME_ERROR_FAMILY_KIND,
+                        "run_len": run_len,
+                        "abort": abort,
+                        "tool_name": tool_name,
+                        "family": family,
+                    })),
+                );
+                if abort {
+                    self.push_system_reminder(super::loop_detect::SAME_ERROR_FAMILY_NUDGE);
                 }
             }
             if !salvage.awaiting_continuation() {
@@ -4264,6 +4348,11 @@ impl SessionActor {
                 self.execute_tool_calls(tool_call_responses, requested_model)
                     .await
             };
+            for observation in
+                super::loop_detect::drain_observations(self.session_info.id.0.as_ref())
+            {
+                same_error_family.observe(&observation);
+            }
             match execute_tool_calls_result {
                 Ok(ToolLoop::PermissionReject { tool_name, reason }) => {
                     return Ok(TurnOutcome::Cancelled {

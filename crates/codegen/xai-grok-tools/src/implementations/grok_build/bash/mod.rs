@@ -800,6 +800,302 @@ fn contains_background_operator(command: &str) -> bool {
     false
 }
 // ───────────────────────────────────────────────────────────────────────────
+// Foreground long-sleep block
+// ───────────────────────────────────────────────────────────────────────────
+
+const MAX_FOREGROUND_SLEEP_PARSE_LEN: usize = 10_000;
+const FOREGROUND_SLEEP_MIN_SECONDS: f64 = 25.0;
+const FOREGROUND_SLEEP_ADVICE: &str = "To wait for a condition, run an until-loop with run_in_background: true (e.g. `until <check>; do sleep 2; done`); you are notified when it exits. To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.";
+
+/// Reject a foreground top-level `sleep N` (N >= 25s) with guidance to use a
+/// background until-loop. Background requests, non-POSIX dialects, legacy
+/// contracts, and toolsets with backgrounding disabled are left alone.
+pub fn foreground_sleep_block_message(
+    input: &BashToolInput,
+    params: &BashParams,
+) -> Option<String> {
+    if !params.enabled_background
+        || input.is_background
+        || input.timeout == Some(0)
+        || input.block_until_ms == Some(0)
+        || !matches!(
+            xai_grok_config::shell::ampersand_semantics(),
+            AmpersandSemantics::PosixBackground
+        )
+    {
+        return None;
+    }
+    let reason = describe_blocked_foreground_sleep(&input.command)?;
+    Some(format!("Blocked: {reason}. {FOREGROUND_SLEEP_ADVICE}"))
+}
+
+fn describe_blocked_foreground_sleep(command: &str) -> Option<String> {
+    let parts = split_top_level_bash_commands(command);
+    let first = parts.first()?.trim();
+    let tokens = tokenize_shell_words(first);
+    if tokens.len() != 2 || tokens.first().map(String::as_str) != Some("sleep") {
+        return None;
+    }
+    let seconds = parse_sleep_seconds(tokens.get(1)?.as_str())?;
+    if !seconds.is_finite() || seconds < FOREGROUND_SLEEP_MIN_SECONDS {
+        return None;
+    }
+    let seconds_text = format!("{seconds}");
+    let rest = parts
+        .iter()
+        .skip(1)
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let reason = if rest.is_empty() {
+        format!("standalone sleep {seconds_text}")
+    } else {
+        format!("sleep {seconds_text} followed by: {rest}")
+    };
+    Some(reason)
+}
+
+fn parse_sleep_seconds(token: &str) -> Option<f64> {
+    let bytes = token.as_bytes();
+    let mut i = 0usize;
+    let mut digits = 0usize;
+    while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+        i += 1;
+        digits += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    let mut saw_dot = false;
+    if bytes.get(i) == Some(&b'.') {
+        saw_dot = true;
+        i += 1;
+        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            i += 1;
+        }
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    let numeric = if saw_dot && token.ends_with('.') {
+        token.strip_suffix('.')?
+    } else {
+        token
+    };
+    numeric.parse::<f64>().ok()
+}
+
+fn starts_shell_comment(chars: &[char], index: usize) -> bool {
+    let Some(prev) = index.checked_sub(1).and_then(|j| chars.get(j)).copied() else {
+        return true;
+    };
+    prev.is_whitespace() || matches!(prev, ';' | '&' | '|' | '(')
+}
+
+fn push_shell_part(parts: &mut Vec<String>, current: &mut String) {
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_owned());
+    }
+    current.clear();
+}
+
+fn tokenize_shell_words(segment: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = segment.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && !in_single {
+            current.push(ch);
+            if let Some(next) = chars.next() {
+                current.push(next);
+            }
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            current.push(ch);
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            current.push(ch);
+            continue;
+        }
+        if ch.is_whitespace() && !in_single && !in_double {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn redirect_token_needs_target(token: &str) -> Option<bool> {
+    if let Some(rest) = token.strip_prefix("&>>") {
+        return Some(rest.is_empty());
+    }
+    if let Some(rest) = token.strip_prefix("&>") {
+        return Some(rest.is_empty());
+    }
+    let bytes = token.as_bytes();
+    let mut fd_end = 0usize;
+    while bytes.get(fd_end).is_some_and(|b| b.is_ascii_digit()) {
+        fd_end += 1;
+    }
+    let operator_part = token.get(fd_end..)?;
+    if !operator_part.starts_with('<') && !operator_part.starts_with('>') {
+        return None;
+    }
+    for operator in [
+        "<<<", "<<-", ">>", ">&", "<&", "<>", ">|", "<<", ">", "<",
+    ] {
+        if let Some(rest) = operator_part.strip_prefix(operator) {
+            return Some(rest.is_empty());
+        }
+    }
+    None
+}
+
+fn strip_redirects_from_command(segment: &str) -> String {
+    let tokens = tokenize_shell_words(segment);
+    let mut kept = Vec::new();
+    let mut i = 0usize;
+    while let Some(token) = tokens.get(i) {
+        if let Some(needs_target) = redirect_token_needs_target(token) {
+            i += 1;
+            if needs_target && i < tokens.len() {
+                i += 1;
+            }
+        } else {
+            kept.push(token.as_str());
+            i += 1;
+        }
+    }
+    kept.join(" ")
+}
+
+/// Split into top-level commands while preserving quotes, comments, and
+/// subshell/control text. The top-level `sleep` check only accepts an exact
+/// two-token first command after redirects are removed.
+fn split_top_level_bash_commands(command: &str) -> Vec<String> {
+    if command.chars().count() > MAX_FOREGROUND_SLEEP_PARSE_LEN {
+        return vec![command.to_owned()];
+    }
+    let chars: Vec<char> = command.chars().collect();
+    let mut raw_parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut paren_depth = 0usize;
+    let mut parse_error = false;
+    let mut i = 0usize;
+    while let Some(&ch) = chars.get(i) {
+        if ch == '\\' && !in_single {
+            current.push(ch);
+            if let Some(&next) = chars.get(i + 1) {
+                current.push(next);
+            }
+            i += 2;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if ch == '#' && starts_shell_comment(&chars, i) {
+                while chars.get(i).is_some_and(|c| *c != '\n') {
+                    i += 1;
+                }
+                continue;
+            }
+            match ch {
+                '(' => {
+                    paren_depth += 1;
+                    current.push(ch);
+                    i += 1;
+                    continue;
+                }
+                ')' => {
+                    if paren_depth == 0 {
+                        parse_error = true;
+                        break;
+                    }
+                    paren_depth -= 1;
+                    current.push(ch);
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if paren_depth == 0 {
+                if ch == ';' || ch == '\n' {
+                    push_shell_part(&mut raw_parts, &mut current);
+                    i += 1;
+                    continue;
+                }
+                if ch == '|' {
+                    let next = chars.get(i + 1).copied();
+                    push_shell_part(&mut raw_parts, &mut current);
+                    i += if matches!(next, Some('|' | '&')) { 2 } else { 1 };
+                    continue;
+                }
+                if ch == '&' {
+                    let next = chars.get(i + 1).copied();
+                    if next == Some('&') {
+                        push_shell_part(&mut raw_parts, &mut current);
+                        i += 2;
+                        continue;
+                    }
+                    if next == Some('>') {
+                        current.push(ch);
+                        i += 1;
+                        continue;
+                    }
+                    let prev = i.checked_sub(1).and_then(|j| chars.get(j)).copied();
+                    if matches!(prev, Some('>' | '<')) {
+                        current.push(ch);
+                        i += 1;
+                        continue;
+                    }
+                    push_shell_part(&mut raw_parts, &mut current);
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        current.push(ch);
+        i += 1;
+    }
+    if parse_error || in_single || in_double || paren_depth != 0 {
+        return vec![command.to_owned()];
+    }
+    push_shell_part(&mut raw_parts, &mut current);
+    raw_parts
+        .into_iter()
+        .map(|part| strip_redirects_from_command(&part))
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+// ───────────────────────────────────────────────────────────────────────────
 // Self-matching pkill/pgrep detection
 // ───────────────────────────────────────────────────────────────────────────
 
@@ -1918,6 +2214,11 @@ impl xai_tool_runtime::Tool for BashTool {
             Self::fold_single_knob_into_legacy_knobs(&mut input, &mut params);
             tracing::Span::current().record("is_background", input.is_background);
         }
+        if !version.is_legacy()
+            && let Some(message) = foreground_sleep_block_message(&input, &params)
+        {
+            return Err(xai_tool_runtime::ToolError::invalid_arguments(message));
+        }
         let params = params;
 
         let config_timeout = Duration::from_millis(Self::effective_default_timeout_ms(&params));
@@ -2315,6 +2616,139 @@ mod tests {
                 DEFAULT_MAX_TIMEOUT_MS,
             ),
             std::time::Duration::MAX
+        );
+    }
+
+    fn sleep_input(
+        command: &str,
+        is_background: bool,
+        timeout: Option<u64>,
+        block_until_ms: Option<u64>,
+    ) -> BashToolInput {
+        BashToolInput {
+            command: command.to_owned(),
+            timeout,
+            description: "wait".to_owned(),
+            is_background,
+            block_until_ms,
+        }
+    }
+
+    #[test]
+    fn foreground_sleep_detection_matches_rules() {
+        let blocked = [
+            ("sleep 25", "standalone sleep 25"),
+            ("sleep 25.", "standalone sleep 25"),
+            ("sleep 0025", "standalone sleep 25"),
+            ("sleep 25.0", "standalone sleep 25"),
+            ("sleep 25.50", "standalone sleep 25.5"),
+            ("  sleep  30 ", "standalone sleep 30"),
+            ("sleep 30 > /dev/null 2>&1", "standalone sleep 30"),
+            ("sleep 30 &", "standalone sleep 30"),
+            ("# wait for the server\nsleep 30", "standalone sleep 30"),
+            ("sleep 30 && make", "sleep 30 followed by: make"),
+            ("sleep 30; make", "sleep 30 followed by: make"),
+            ("sleep 30\nmake", "sleep 30 followed by: make"),
+            ("sleep 30 | cat", "sleep 30 followed by: cat"),
+            ("sleep 30 |& cat", "sleep 30 followed by: cat"),
+            ("sleep 30 & wait", "sleep 30 followed by: wait"),
+            (
+                "sleep 30 && npm test > log.txt || echo failed",
+                "sleep 30 followed by: npm test echo failed",
+            ),
+            (
+                "sleep 30 | cat && (make)",
+                "sleep 30 followed by: cat (make)",
+            ),
+        ];
+        for (command, expected) in blocked {
+            assert_eq!(
+                describe_blocked_foreground_sleep(command).as_deref(),
+                Some(expected),
+                "command={command:?}"
+            );
+        }
+
+        let allowed = [
+            "sleep 24",
+            "sleep 24.9",
+            "sleep 0",
+            "sleep 25s",
+            "sleep 1m",
+            "sleep .5",
+            "sleep 1e2",
+            "sleep \"30\"",
+            "FOO=1 sleep 30",
+            "/bin/sleep 30",
+            "timeout 40 sleep 30",
+            "time sleep 30",
+            "! sleep 30",
+            "(sleep 30)",
+            "{ sleep 30; }",
+            "sh -c 'sleep 60'",
+            "echo a; sleep 30",
+            "until curl -s localhost:3000; do sleep 30; done",
+            "sleep 30 && (",
+            "",
+        ];
+        for command in allowed {
+            assert_eq!(
+                describe_blocked_foreground_sleep(command),
+                None,
+                "command={command:?}"
+            );
+        }
+
+        let long_spaces = format!("sleep 30{}", " ".repeat(10_001));
+        assert_eq!(
+            describe_blocked_foreground_sleep(&long_spaces).as_deref(),
+            Some("standalone sleep 30")
+        );
+        let long_compound = format!("sleep 30;{}", " echo x".repeat(2_000));
+        assert_eq!(describe_blocked_foreground_sleep(&long_compound), None);
+    }
+
+    #[test]
+    fn foreground_sleep_block_respects_background_and_shell_flags() {
+        if !matches!(
+            xai_grok_config::shell::ampersand_semantics(),
+            xai_grok_config::shell::AmpersandSemantics::PosixBackground
+        ) {
+            return;
+        }
+        let params = BashParams::default();
+        let foreground = sleep_input("sleep 30", false, None, None);
+        let message = foreground_sleep_block_message(&foreground, &params)
+            .expect("foreground long sleep must be blocked");
+        assert!(
+            message.starts_with("Blocked: standalone sleep 30. To wait for a condition"),
+            "unexpected message: {message}"
+        );
+        assert!(message.contains("run_in_background: true"));
+        assert!(message.contains("Do not chain shorter sleeps"));
+        assert!(
+            foreground_sleep_block_message(&sleep_input("sleep 30", false, Some(0), None), &params)
+                .is_none(),
+            "timeout: 0 requests background"
+        );
+        assert!(
+            foreground_sleep_block_message(
+                &sleep_input("sleep 30", false, None, Some(0)),
+                &params
+            )
+            .is_none(),
+            "block_until_ms: 0 requests background"
+        );
+        assert!(
+            foreground_sleep_block_message(&sleep_input("sleep 30", true, None, None), &params)
+                .is_none(),
+            "is_background bypasses the foreground block"
+        );
+        let mut disabled = BashParams::default();
+        disabled.enabled_background = false;
+        assert!(
+            foreground_sleep_block_message(&foreground, &disabled).is_none(),
+            "background guidance is unavailable when backgrounding is disabled"
         );
     }
 

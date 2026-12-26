@@ -65,11 +65,11 @@ fn is_mcp_create_pull_request(tool_name: &str) -> bool {
         None => tool_name == "create_pull_request",
     }
 }
-/// An MCP tool that returned an error result routes to `PostToolUseFailure`
-/// instead of `PostToolUse`. Built-in logical errors (a non-zero
-/// `run_terminal_command` exit, a file-not-found) stay on `PostToolUse`.
-pub(super) fn is_mcp_error_result(output: &ToolsToolOutput) -> bool {
-    matches!(output, ToolsToolOutput::MCP(_)) && output.is_error()
+/// Any tool result with the shared logical-error flag (`ToolOutput::is_error`) routes to
+/// `PostToolUseFailure` instead of `PostToolUse`: MCP error results, non-zero shell exits,
+/// failed reads/edits, and similar failures. The same predicate sets `ToolResultItem.is_error`.
+pub(super) fn is_tool_error_result(output: &ToolsToolOutput) -> bool {
+    output.is_error()
 }
 /// Maps a typed tool result onto the fixed span/log outcome set (`success` / `error` / `unconfirmed`).
 /// A delivery the tool could not confirm still dispatched successfully, so it reports `unconfirmed`, never `error`.
@@ -388,6 +388,66 @@ impl SessionActor {
         );
         call.function.name = canonical;
     }
+    fn observe_direct_tool_result(
+        &self,
+        prepared: &PreparedToolCall,
+        result: &Result<ToolRunResult, xai_tool_runtime::ToolError>,
+    ) {
+        let observed_name = prepared
+            .dispatch_target_name
+            .as_deref()
+            .unwrap_or(&prepared.tool_name);
+        let codemode = xai_grok_tools::implementations::grok_build::CODEMODE_TOOL_NAME;
+        if prepared.tool_name == codemode || observed_name == codemode {
+            return;
+        }
+        let action_key = Some(prepared.raw_arguments.clone());
+        let observation = match result {
+            Ok(tool_result) => {
+                if tool_result.output.is_error() {
+                    super::loop_detect::failure_observation(
+                        observed_name,
+                        action_key,
+                        &tool_result.output.to_prompt_format(),
+                    )
+                } else {
+                    super::loop_detect::success_observation(observed_name, action_key)
+                }
+            }
+            Err(err) => {
+                if err.kind == xai_tool_runtime::ToolErrorKind::Cancelled {
+                    return;
+                }
+                let text = format!("{} {}", err.kind.as_str(), err.detail);
+                super::loop_detect::failure_observation(observed_name, action_key, &text)
+            }
+        };
+        super::loop_detect::record_observation(self.session_info.id.0.as_ref(), observation);
+    }
+    async fn foreground_sleep_rejection(
+        &self,
+        tool_input: &ToolInput,
+        tool_name: &str,
+    ) -> Option<String> {
+        let ToolInput::Bash(input) = tool_input else {
+            return None;
+        };
+        let bridge = self.tool_bridge_handle();
+        let contract = bridge.toolset().get_contract_version(tool_name);
+        if xai_grok_tools::versions::is_legacy_contract(contract.as_deref()) {
+            return None;
+        }
+        let params = bridge
+            .read_resource::<xai_grok_tools::types::resources::Params<
+                xai_grok_tools::implementations::grok_build::bash::BashParams,
+            >>()
+            .await
+            .map(|p| p.0)
+            .unwrap_or_default();
+        xai_grok_tools::implementations::grok_build::bash::foreground_sleep_block_message(
+            input, &params,
+        )
+    }
     #[tracing::instrument(
         name = "tools.execute",
         skip_all,
@@ -594,8 +654,9 @@ impl SessionActor {
                         format!("Tool execution cancelled for tool `{}`", call.function.name)
                     }
                 };
-                self.chat_state_handle
-                    .push_tool_result(ConversationItem::tool_result(call.id.clone(), message));
+                self.chat_state_handle.push_tool_result(
+                    ConversationItem::tool_result_with_status(call.id.clone(), message, true),
+                );
                 continue;
             }
             self.emit_event(crate::session::events::Event::ToolStarted {
@@ -1154,6 +1215,7 @@ impl SessionActor {
             } else {
                 (None, None)
             };
+            self.observe_direct_tool_result(&prepared, &result);
             let tool_loop = match result {
                 Ok(tool_result) => {
                     let effective_tool_name = tool_result
@@ -1162,8 +1224,8 @@ impl SessionActor {
                         .or_else(|| prepared.dispatch_target_name.clone())
                         .unwrap_or_else(|| prepared.tool_name.clone());
                     let drained = DrainedToolSuccess::new(tool_result);
-                    let mcp_failed = is_mcp_error_result(drained.output());
-                    let (model_output_override, deferred_hook_scrollback) = if mcp_failed {
+                    let tool_error = is_tool_error_result(drained.output());
+                    let (model_output_override, deferred_hook_scrollback) = if tool_error {
                         post_tool_use_failure_contexts = self
                             .dispatch_tool_failure(
                                 &prepared,
@@ -1781,6 +1843,14 @@ impl SessionActor {
         let resolved_tool_name = dispatch_target_name
             .clone()
             .unwrap_or_else(|| call.function.name.clone());
+        if let Some(message) = self
+            .foreground_sleep_rejection(&tool_input, &call.function.name)
+            .await
+        {
+            self.handle_tool_not_executed(&call.id, &tool_call_id, message)
+                .await?;
+            return Ok(Err(ToolLoop::Continue));
+        }
         let mut raw_arguments = call.function.arguments.clone();
         let mut rewriting_hook: Option<String> = None;
         let mut hook_ask: Option<HookAsk> = None;
@@ -2990,6 +3060,14 @@ impl SessionActor {
         raw_arguments: &str,
         model_id: &str,
     ) -> Result<(), acp::Error> {
+        super::loop_detect::record_observation(
+            self.session_info.id.0.as_ref(),
+            super::loop_detect::failure_observation(
+                function_name,
+                Some(raw_arguments.to_owned()),
+                &format!("{} {}", err.kind.as_str(), err),
+            ),
+        );
         tracing::error!(
             session_id = %self.session_info.id.0,
             tool_name = function_name,
@@ -3015,7 +3093,11 @@ impl SessionActor {
             None,
         )
         .await;
-        let tool_chat = ConversationItem::tool_result(call_id.to_string(), message);
+        let tool_chat = ConversationItem::tool_result_with_status(
+            call_id.to_string(),
+            message,
+            true,
+        );
         self.chat_state_handle.push_tool_result(tool_chat);
         Ok(())
     }
@@ -3285,13 +3367,15 @@ impl SessionActor {
         };
         let prompt_text =
             mcp_argument_coercion::append_coercion_reminder(prompt_text, coercion_note);
+        let is_error = result.output.is_error();
         let tool_chat = if inline_images.is_empty() {
-            ConversationItem::tool_result(call_id.to_string(), prompt_text)
+            ConversationItem::tool_result_with_status(call_id.to_string(), prompt_text, is_error)
         } else {
-            ConversationItem::tool_result_with_images(
+            ConversationItem::tool_result_with_images_and_status(
                 call_id.to_string(),
                 prompt_text,
                 inline_images,
+                is_error,
             )
         };
         self.chat_state_handle.push_tool_result(tool_chat);
@@ -3694,7 +3778,11 @@ impl SessionActor {
             None,
         )
         .await;
-        let tool_chat = ConversationItem::tool_result(call_id.to_string(), message);
+        let tool_chat = ConversationItem::tool_result_with_status(
+            call_id.to_string(),
+            message,
+            true,
+        );
         self.chat_state_handle.push_tool_result(tool_chat);
         vec![]
     }
@@ -3732,7 +3820,11 @@ impl SessionActor {
         );
         self.send_update(acp::SessionUpdate::ToolCallUpdate(tool_update), None)
             .await;
-        let tool_chat = ConversationItem::tool_result(model_call_id.to_owned(), reason);
+        let tool_chat = ConversationItem::tool_result_with_status(
+            model_call_id.to_owned(),
+            reason,
+            true,
+        );
         self.chat_state_handle.push_tool_result(tool_chat);
         Ok(())
     }
@@ -3775,18 +3867,18 @@ mod execute_tool_call_parts_tests {
     }
 }
 #[cfg(test)]
-mod mcp_error_routing_tests {
-    use super::is_mcp_error_result;
-    use xai_grok_tools::types::output::{MCPOutput, TodoWriteOutput, ToolOutput};
+mod tool_error_routing_tests {
+    use super::is_tool_error_result;
+    use xai_grok_tools::types::output::{BashOutput, MCPOutput, SearchReplaceOutput, ToolOutput};
     #[test]
-    fn only_mcp_error_results_route_to_post_tool_use_failure() {
+    fn error_results_route_to_post_tool_use_failure() {
         let mcp_error = ToolOutput::MCP(MCPOutput::errored(
             "search".into(),
             "memory".into(),
             "boom".into(),
         ));
         assert!(
-            is_mcp_error_result(&mcp_error),
+            is_tool_error_result(&mcp_error),
             "MCP error result → failure"
         );
         let mcp_ok = ToolOutput::MCP(MCPOutput::okay_output(
@@ -3795,17 +3887,52 @@ mod mcp_error_routing_tests {
             "ok".into(),
         ));
         assert!(
-            !is_mcp_error_result(&mcp_ok),
+            !is_tool_error_result(&mcp_ok),
             "MCP success stays PostToolUse"
         );
-        let builtin_error = ToolOutput::Todo(TodoWriteOutput::DuplicateId("dup".into()));
+        let bash_nonzero = ToolOutput::Bash(BashOutput {
+            output: b"failed".to_vec(),
+            output_for_prompt: "failed".into(),
+            exit_code: 1,
+            command: "false".into(),
+            truncated: false,
+            signal: None,
+            timed_out: false,
+            description: None,
+            current_dir: ".".into(),
+            output_file: String::new(),
+            total_bytes: 6,
+            output_delta: None,
+            was_bare_echo: false,
+        });
         assert!(
-            builtin_error.is_error(),
-            "guard: builtin is a logical error"
+            is_tool_error_result(&bash_nonzero),
+            "non-zero shell exit → failure"
         );
+        let bash_zero = ToolOutput::Bash(BashOutput {
+            output: b"ok".to_vec(),
+            output_for_prompt: "ok".into(),
+            exit_code: 0,
+            command: "true".into(),
+            truncated: false,
+            signal: None,
+            timed_out: false,
+            description: None,
+            current_dir: ".".into(),
+            output_file: String::new(),
+            total_bytes: 2,
+            output_delta: None,
+            was_bare_echo: false,
+        });
         assert!(
-            !is_mcp_error_result(&builtin_error),
-            "built-in logical error stays PostToolUse"
+            !is_tool_error_result(&bash_zero),
+            "zero shell exit stays PostToolUse"
+        );
+        let edit_error =
+            ToolOutput::SearchReplace(SearchReplaceOutput::InvalidInput("not found".into()));
+        assert!(
+            is_tool_error_result(&edit_error),
+            "failed edit → failure"
         );
     }
 }
