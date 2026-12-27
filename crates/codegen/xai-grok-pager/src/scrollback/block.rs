@@ -542,6 +542,22 @@ impl RenderBlock {
         RenderBlock::UserPrompt(UserPromptBlock::interjection(text))
     }
 
+    /// Stamp the owning prompt id on a user-prompt block; no-op for other variants.
+    pub fn with_prompt_id(mut self, prompt_id: impl Into<String>) -> Self {
+        if let RenderBlock::UserPrompt(ub) = &mut self {
+            ub.prompt_id = Some(prompt_id.into());
+        }
+        self
+    }
+
+    /// [`Self::with_prompt_id`] for an optional id; `None` leaves the block untouched.
+    pub fn with_prompt_id_opt(self, prompt_id: Option<&str>) -> Self {
+        match prompt_id {
+            Some(pid) => self.with_prompt_id(pid),
+            None => self,
+        }
+    }
+
     pub fn agent_message(text: impl Into<String>) -> Self {
         RenderBlock::AgentMessage(AgentMessageBlock::new(text))
     }

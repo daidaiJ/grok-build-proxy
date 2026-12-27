@@ -117,7 +117,7 @@ pub(crate) fn start_pending_schedule_run(app: &mut AppView, agent_id: AgentId) -
     let text = prepared.prompt.clone();
     let entry_id = agent
         .scrollback
-        .push_block(RenderBlock::cron_prompt(text.clone()));
+        .push_block(RenderBlock::cron_prompt(text.clone()).with_prompt_id(prompt_id.as_str()));
     if let Some(index) = agent.scrollback.index_of_id(entry_id) {
         let page_flip = crate::appearance::cache::load_page_flip_on_send();
         agent.scrollback.follow_new_turn(Some(index), page_flip);

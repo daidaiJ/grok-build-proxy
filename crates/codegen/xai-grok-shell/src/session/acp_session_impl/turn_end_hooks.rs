@@ -141,10 +141,11 @@ pub(super) fn cancel_reason_for_completion(
         }),
         PromptCompletionKind::MaxTurnsReached { .. } => Some(StopCancelledReason::MaxTurns),
         PromptCompletionKind::StationarityEnded => Some(StopCancelledReason::NoProgress),
-        // `Completed` fires `Stop`; the other two never ran a turn.
+        // `Completed` fires `Stop`; the other three never ran a turn.
         PromptCompletionKind::Completed
         | PromptCompletionKind::Rewound
-        | PromptCompletionKind::RemovedFromQueue => None,
+        | PromptCompletionKind::RemovedFromQueue
+        | PromptCompletionKind::Interjected => None,
     }
 }
 

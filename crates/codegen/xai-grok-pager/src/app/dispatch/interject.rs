@@ -77,9 +77,9 @@ fn dispatch_interject_on_inner(
     // Record its id so the broadcast echo (`x.ai/session/interjection`) is deduped instead of rendering a second copy on this pane
     let interjection_id = uuid::Uuid::new_v4().to_string();
     agent.self_interjection_ids.insert(interjection_id.clone());
-    let entry_id = agent
-        .scrollback
-        .push_block(RenderBlock::interjection_prompt(&text));
+    let entry_id = agent.scrollback.push_block(
+        RenderBlock::interjection_prompt(&text).with_prompt_id(interjection_id.as_str()),
+    );
     agent
         .interjection_painted_blocks
         .insert(interjection_id.clone(), entry_id);

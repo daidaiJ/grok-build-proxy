@@ -292,3 +292,122 @@
             "an interjection from another pane must render"
         );
     }
+
+    #[test]
+    fn interjection_duplicate_broadcast_is_idempotent() {
+        let mut app = make_app_with_agent("sess-view");
+        let first = handle_ext_notification(
+            &interjection_ext_with_id("sess-view", "only once", Some("ij-dup")),
+            &mut app,
+        );
+        assert!(first);
+        let second = handle_ext_notification(
+            &interjection_ext_with_id("sess-view", "only once", Some("ij-dup")),
+            &mut app,
+        );
+        assert!(!second, "duplicate broadcast must be a no-op");
+        let agent = app.agents.get(&AgentId(0)).unwrap();
+        let prompts: Vec<_> = (0..agent.scrollback.len())
+            .filter_map(|i| match agent.scrollback.entry(i).map(|e| &e.block) {
+                Some(RenderBlock::UserPrompt(b)) => Some(b.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompts, vec!["only once".to_string()]);
+        assert!(agent.already_handled_interjection("ij-dup"));
+    }
+
+    #[test]
+    fn interjection_claim_matches_prompt_id_without_text_fallback() {
+        let mut app = make_app_with_agent("sess-view");
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        // An earlier same-text bubble owned by another prompt must not be claimed.
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("same words").with_prompt_id("p-old"));
+        let affected = handle_ext_notification(
+            &interjection_ext_with_id("sess-view", "same words", Some("p-new")),
+            &mut app,
+        );
+        assert!(affected, "a new interjection block must be pushed");
+        let agent = app.agents.get(&AgentId(0)).unwrap();
+        let rows: Vec<(Option<String>, bool)> = (0..agent.scrollback.len())
+            .filter_map(|i| match agent.scrollback.entry(i).map(|e| &e.block) {
+                Some(RenderBlock::UserPrompt(b)) => Some((b.prompt_id.clone(), b.is_interjection)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (Some("p-old".to_string()), false),
+                (Some("p-new".to_string()), true)
+            ],
+            "the foreign bubble stays untouched; the new interjection owns its own block"
+        );
+
+        // A block already stamped with the interjection's prompt id is converted in place.
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("already echoed").with_prompt_id("p-claim"));
+        let before = agent.scrollback.len();
+        let affected = handle_ext_notification(
+            &interjection_ext_with_id("sess-view", "already echoed", Some("p-claim")),
+            &mut app,
+        );
+        assert!(!affected, "claiming converts the existing block in place");
+        let agent = app.agents.get(&AgentId(0)).unwrap();
+        assert_eq!(agent.scrollback.len(), before, "no duplicate block pushed");
+        match &agent.scrollback.get(before - 1).unwrap().block {
+            RenderBlock::UserPrompt(ub) => {
+                assert!(ub.is_interjection);
+                assert_eq!(ub.prompt_id.as_deref(), Some("p-claim"));
+            }
+            other => panic!("expected UserPrompt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn interjection_claim_clears_only_its_own_send_now_state() {
+        let mut app = make_app_with_agent("sess-view");
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent.expect_send_now_cancel = Some("p-other".into());
+        agent.follow_without_jump_prompt_id = Some("p-other".into());
+        agent.send_now_awaiting_confirm = Some("p-claim".into());
+        agent.note_awaiting_interjection_claim("p-claim");
+        let entry_id = agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("claim me").with_prompt_id("p-claim"));
+        agent
+            .send_now_painted_blocks
+            .insert("p-claim".into(), (entry_id, false));
+        agent
+            .send_now_echo_pending
+            .insert("p-claim".into(), "claim me".into());
+
+        let affected = handle_ext_notification(
+            &interjection_ext_with_id("sess-view", "claim me", Some("p-claim")),
+            &mut app,
+        );
+        assert!(!affected, "claim converts the painted block in place");
+        let agent = app.agents.get(&AgentId(0)).unwrap();
+        assert!(!agent.send_now_painted_blocks.contains_key("p-claim"));
+        assert!(!agent.send_now_echo_pending.contains_key("p-claim"));
+        assert!(!agent.is_awaiting_interjection_claim("p-claim"));
+        assert!(agent.send_now_awaiting_confirm.is_none());
+        assert_eq!(
+            agent.expect_send_now_cancel.as_deref(),
+            Some("p-other"),
+            "another prompt's cancel expectation must survive"
+        );
+        assert_eq!(
+            agent.follow_without_jump_prompt_id.as_deref(),
+            Some("p-other")
+        );
+        let entry = agent.scrollback.get_by_id(entry_id).unwrap();
+        match &entry.block {
+            RenderBlock::UserPrompt(ub) => assert!(ub.is_interjection),
+            other => panic!("expected UserPrompt, got {other:?}"),
+        }
+    }

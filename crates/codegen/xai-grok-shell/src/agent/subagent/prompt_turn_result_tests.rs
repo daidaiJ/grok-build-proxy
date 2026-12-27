@@ -293,6 +293,16 @@ fn every_completion_kind_maps_to_the_terminal_contract() {
                 false,
             ),
         ),
+        (
+            PromptCompletionKind::Interjected,
+            (
+                false,
+                true,
+                Some("Subagent turn was merged into the running turn as an interjection"),
+                true,
+                false,
+            ),
+        ),
     ];
 
     for (kind, expected) in cases {

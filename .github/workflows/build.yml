@@ -144,6 +144,28 @@ jobs:
           apply_compaction_completed deferred_compaction
           apply_auth_meta usage_command_stays billing_fetched subscription_watch
           credit_bar commands::loop display_name_from_argv0 schedule_cmd schedule_inbox
+      # promptId attribution / scoped echo skip / idempotent interjection claims (v1.0.108).
+      - name: Test promptId attribution and interjection claims
+        run: >-
+          cargo test --locked -p xai-grok-pager --
+          scoped_expect_user_echo scoped_echo_backfill rendered_user_echo
+          expect_user_echo_skips_one echo_prompt_index_backfill
+          hidden_user_message_keeps_the_pending_echo_skip
+          send_now_echo_lookup awaiting_interjection_claim handled_interjection_ids
+          interjection_duplicate_broadcast interjection_claim_matches
+          interjection_claim_clears interjection_notification_dedups
+          interjection_notification_with_foreign interjection_does_not_rewrite
+          replay_interjection_chunk shim_interject_fallback
+          queue_changed_removal_retires queue_changed_keeps_self_originated
+          goal_send_now_painted_block_survives
+          send_now_during_active_goal_does_not_arm
+          explicit_interjected interjected_key_is_ignored
+          shim_never_reuses shim_reuses_and_backfills
+          combined_paint_does_not_reuse
+          shim_reuses_already_painted shim_reuses_painted_block
+          shim_fallback_skips_blocks shim_drops_echo_duplicate
+          shim_swaps_stale_painted shim_keeps_edited_paint
+          shim_clears_echo_skip_only
 
   windows:
     runs-on: windows-latest

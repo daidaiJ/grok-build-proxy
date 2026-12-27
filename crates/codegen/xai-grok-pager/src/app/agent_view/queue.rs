@@ -9,6 +9,12 @@ use crate::app::app_view::InputOutcome;
 use crate::views::queue_mutation::ServerRowCapabilities;
 use crossterm::event::KeyEvent;
 
+/// Cap on prompts awaiting an interjection claim after an explicit `interjected=true` PromptResponse.
+/// A claim resolves at the next broadcast; the cap only bounds memory on a lost broadcast.
+const MAX_AWAITING_INTERJECTION_CLAIMS: usize = 64;
+/// Cap on interjection ids remembered for duplicate suppression (FIFO).
+const MAX_HANDLED_INTERJECTION_IDS: usize = 128;
+
 impl AgentView {
     /// Remove a local queue row: fix selection, drop the entry, hide the pane if the merged view emptied.
     /// Returns the removed prompt, if any.
@@ -140,17 +146,79 @@ impl AgentView {
         self.follow_without_jump_prompt_id = None;
     }
 
+    /// Clear the send-now expectations only when they were armed for `prompt_id`
+    /// (another prompt's pending cancel marker must survive this prompt's outcome).
+    pub(crate) fn clear_send_now_expectation_for(&mut self, prompt_id: &str) {
+        if self.expect_send_now_cancel.as_deref() == Some(prompt_id) {
+            self.expect_send_now_cancel = None;
+        }
+        if self.follow_without_jump_prompt_id.as_deref() == Some(prompt_id) {
+            self.follow_without_jump_prompt_id = None;
+        }
+    }
+
     /// This is the active-goal Send Now flow: painted optimistically without arming a cancel expectation.
     /// The queue-echo reconcile (`queue/changed`) and the non-running `PromptResponse` (`RemovedFromQueue`) paths must not retire it early.
     /// Those paths would otherwise drop the block and re-push the message at the scrollback end (flicker and reorder).
     pub(crate) fn is_send_now_awaiting_interjection_claim(&self, prompt_id: &str) -> bool {
-        self.send_now_painted_blocks.contains_key(prompt_id)
-            && self.is_self_originated_prompt(prompt_id)
-            && self.expect_send_now_cancel.as_deref() != Some(prompt_id)
-            && self
-                .goal_state
-                .as_ref()
-                .is_some_and(|g| matches!(g.status, crate::app::agent::GoalDisplayStatus::Active))
+        self.is_awaiting_interjection_claim(prompt_id)
+            || (self.send_now_painted_blocks.contains_key(prompt_id)
+                && self.is_self_originated_prompt(prompt_id)
+                && self.expect_send_now_cancel.as_deref() != Some(prompt_id)
+                && self.goal_state.as_ref().is_some_and(|g| {
+                    matches!(g.status, crate::app::agent::GoalDisplayStatus::Active)
+                }))
+    }
+
+    /// Record that `prompt_id`'s non-running response explicitly reported `interjected=true`:
+    /// its painted block must survive queue removal until the interjection broadcast claims it.
+    pub(crate) fn note_awaiting_interjection_claim(&mut self, prompt_id: &str) {
+        if self.is_awaiting_interjection_claim(prompt_id) {
+            return;
+        }
+        if self.awaiting_interjection_claims.len() >= MAX_AWAITING_INTERJECTION_CLAIMS {
+            let _ = self.awaiting_interjection_claims.pop_front();
+        }
+        self.awaiting_interjection_claims
+            .push_back(prompt_id.to_string());
+    }
+
+    pub(crate) fn is_awaiting_interjection_claim(&self, prompt_id: &str) -> bool {
+        self.awaiting_interjection_claims
+            .iter()
+            .any(|id| id == prompt_id)
+    }
+
+    /// Consume the awaiting-claim marker; `true` when it was present.
+    pub(crate) fn take_awaiting_interjection_claim(&mut self, prompt_id: &str) -> bool {
+        let Some(pos) = self
+            .awaiting_interjection_claims
+            .iter()
+            .position(|id| id == prompt_id)
+        else {
+            return false;
+        };
+        self.awaiting_interjection_claims.remove(pos).is_some()
+    }
+
+    /// Whether an interjection broadcast for `interjection_id` was already applied
+    /// (duplicate-delivery guard).
+    pub(crate) fn already_handled_interjection(&self, interjection_id: &str) -> bool {
+        self.handled_interjection_ids
+            .iter()
+            .any(|id| id == interjection_id)
+    }
+
+    /// Remember that `interjection_id` was applied; later duplicates are ignored.
+    pub(crate) fn note_handled_interjection(&mut self, interjection_id: &str) {
+        if self.already_handled_interjection(interjection_id) {
+            return;
+        }
+        if self.handled_interjection_ids.len() >= MAX_HANDLED_INTERJECTION_IDS {
+            let _ = self.handled_interjection_ids.pop_front();
+        }
+        self.handled_interjection_ids
+            .push_back(interjection_id.to_string());
     }
 
     /// The current wait is a foreground subagent await: sendable, but excluded from the parked look.
@@ -238,14 +306,18 @@ impl AgentView {
 
     pub(crate) fn take_send_now_user_echo(&mut self, text: &str, prompt_id: Option<&str>) -> bool {
         let echo = text.trim();
-        if let Some(id) = prompt_id
-            && self
+        // A prompt-id-bearing echo is only ever an echo of that exact send-now; never fall back
+        // to a text scan (an identical message for another prompt must render its own bubble).
+        if let Some(id) = prompt_id {
+            if self
                 .send_now_echo_pending
                 .get(id)
                 .is_some_and(|pending| pending == echo)
-        {
-            self.send_now_echo_pending.remove(id);
-            return true;
+            {
+                self.send_now_echo_pending.remove(id);
+                return true;
+            }
+            return false;
         }
         let matched = self
             .send_now_echo_pending
@@ -473,6 +545,7 @@ impl AgentView {
     /// Remove the optimistic block for a send-now'd prompt that will never run (send failure, removal); a leftover would duplicate on requeue.
     pub(crate) fn retire_send_now_painted_block(&mut self, prompt_id: &str) {
         self.send_now_echo_pending.remove(prompt_id);
+        self.take_awaiting_interjection_claim(prompt_id);
         if let Some((id, _)) = self.send_now_painted_blocks.remove(prompt_id) {
             self.scrollback.remove_entry(id);
         }
@@ -2243,5 +2316,66 @@ mod watcher_tests {
                 workflows: 1,
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod interjection_state_tests {
+    use super::super::test_agent_view;
+
+    #[test]
+    fn send_now_echo_lookup_with_prompt_id_has_no_text_fallback() {
+        let mut agent = test_agent_view(Some("s1"), std::path::PathBuf::from("/tmp"));
+        agent
+            .send_now_echo_pending
+            .insert("p-1".into(), "ty".into());
+        assert!(
+            !agent.take_send_now_user_echo("ty", Some("p-2")),
+            "a prompt-id echo must not claim another prompt's pending send-now by text"
+        );
+        assert!(agent.send_now_echo_pending.contains_key("p-1"));
+        assert!(
+            !agent.take_send_now_user_echo("other", Some("p-1")),
+            "the right id with drifted text is not an echo"
+        );
+        assert!(agent.send_now_echo_pending.contains_key("p-1"));
+        assert!(agent.take_send_now_user_echo("ty", Some("p-1")));
+        assert!(agent.send_now_echo_pending.is_empty());
+    }
+
+    #[test]
+    fn legacy_send_now_echo_lookup_keeps_text_scan() {
+        let mut agent = test_agent_view(Some("s1"), std::path::PathBuf::from("/tmp"));
+        agent
+            .send_now_echo_pending
+            .insert("p-1".into(), "ty".into());
+        assert!(agent.take_send_now_user_echo("ty", None));
+        assert!(agent.send_now_echo_pending.is_empty());
+    }
+
+    #[test]
+    fn awaiting_interjection_claim_is_bounded_and_retired_with_paint() {
+        let mut agent = test_agent_view(Some("s1"), std::path::PathBuf::from("/tmp"));
+        for i in 0..68 {
+            agent.note_awaiting_interjection_claim(&format!("p-{i}"));
+        }
+        assert_eq!(agent.awaiting_interjection_claims.len(), 64);
+        assert!(!agent.is_awaiting_interjection_claim("p-0"));
+        assert!(agent.is_awaiting_interjection_claim("p-67"));
+        agent.note_awaiting_interjection_claim("p-67");
+        assert_eq!(agent.awaiting_interjection_claims.len(), 64, "idempotent");
+        agent.retire_send_now_painted_block("p-67");
+        assert!(!agent.is_awaiting_interjection_claim("p-67"));
+    }
+
+    #[test]
+    fn handled_interjection_ids_are_bounded_and_dedupe() {
+        let mut agent = test_agent_view(Some("s1"), std::path::PathBuf::from("/tmp"));
+        for i in 0..132 {
+            agent.note_handled_interjection(&format!("ij-{i}"));
+        }
+        assert_eq!(agent.handled_interjection_ids.len(), 128);
+        assert!(!agent.already_handled_interjection("ij-0"));
+        assert!(agent.already_handled_interjection("ij-131"));
     }
 }

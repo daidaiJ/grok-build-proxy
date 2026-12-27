@@ -21,6 +21,7 @@ fn args<'a>(
         cancel_trigger: None,
         structured_output: None,
         completion_kind: None,
+        interjected: None,
     }
 }
 
@@ -235,6 +236,7 @@ fn structured_output_maps_to_camelcase_meta_keys() {
 fn removed_from_queue_stamps_completion_kind() {
     let none = build_prompt_response_meta(args("s", "p", 0, "m"));
     assert!(none.get("completionKind").is_none());
+    assert!(none.get("interjected").is_none());
     let meta = build_prompt_response_meta(PromptResponseMetaArgs {
         completion_kind: Some(crate::session::commands::REMOVED_FROM_QUEUE_KIND.to_string()),
         ..args("s", "p", 0, "m")
@@ -242,5 +244,30 @@ fn removed_from_queue_stamps_completion_kind() {
     assert_eq!(
         meta.get("completionKind").and_then(|v| v.as_str()),
         Some("removedFromQueue")
+    );
+}
+
+#[test]
+fn interjected_lands_beside_removed_from_queue() {
+    let meta = build_prompt_response_meta(PromptResponseMetaArgs {
+        completion_kind: Some(crate::session::commands::REMOVED_FROM_QUEUE_KIND.to_string()),
+        interjected: Some(true),
+        ..args("s", "p", 0, "m")
+    });
+    assert_eq!(
+        meta.get(crate::session::commands::INTERJECTED_KEY)
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    let not_interjected = build_prompt_response_meta(PromptResponseMetaArgs {
+        completion_kind: Some(crate::session::commands::REMOVED_FROM_QUEUE_KIND.to_string()),
+        interjected: Some(false),
+        ..args("s", "p", 0, "m")
+    });
+    assert_eq!(
+        not_interjected
+            .get(crate::session::commands::INTERJECTED_KEY)
+            .and_then(|v| v.as_bool()),
+        Some(false)
     );
 }

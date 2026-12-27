@@ -254,12 +254,13 @@ impl SessionActor {
         );
         broadcast_queue |= had_message_fallbacks;
         // Owned (dequeued at the front) completions only
-        // The unknown-prompt branch above is a stale completion the Cancel path already finalized, and `RemovedFromQueue` never ran
+        // The unknown-prompt branch above is a stale completion the Cancel path already finalized, and `RemovedFromQueue`/`Interjected` never ran
         let finalizes_turn = owned_completion
             && !matches!(
                 result,
                 Ok(PromptTurnOk {
-                    completion_kind: PromptCompletionKind::RemovedFromQueue,
+                    completion_kind: PromptCompletionKind::RemovedFromQueue
+                        | PromptCompletionKind::Interjected,
                     ..
                 })
             );

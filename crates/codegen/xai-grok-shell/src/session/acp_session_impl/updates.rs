@@ -657,6 +657,15 @@ impl SessionActor {
             "agentTimestampMs": agent_timestamp_ms,
         })
     }
+    /// [`Self::build_notification_meta`] plus the `promptId` of the prompt that produced the notification.
+    /// Host-turn user echoes have no `current_prompt_id` yet (and persisted echoes are replayed without one), so stamp it explicitly.
+    pub(super) fn build_notification_meta_for_prompt(&self, prompt_id: &str) -> serde_json::Value {
+        let mut meta = self.build_notification_meta();
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("promptId".to_string(), serde_json::Value::from(prompt_id));
+        }
+        meta
+    }
     /// Handle xAI session notifications: store them in persistence.
     /// These are client-side events (like diff reviews) that should be part of session history.
     /// Exception: `SubagentProgress` ticks are transient and return before the store.
@@ -1235,6 +1244,46 @@ mod xai_event_id_stamping_tests {
                 let persist_only_id = persisted_xai_event_id(&mut prx);
                 assert!(persist_only_id.starts_with("test-actor-"));
                 assert_ne!(inbound_id, persist_only_id);
+            })
+            .await;
+    }
+    /// Host-turn user echoes must carry `promptId` so the pager can attribute the bubble to its prompt (dedup/adoption).
+    /// Both the persisted echo (replay) and the live broadcast metadata are built through the same helper.
+    #[tokio::test]
+    async fn host_turn_user_echo_meta_carries_prompt_id() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (gateway_tx, _gateway_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+                let (persistence_tx, mut prx) =
+                    tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+                let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+                actor.persist_host_turn_user_echo("hello", "prompt-42");
+                match prx.try_recv().expect("the host-turn echo must persist") {
+                    PersistenceMsg::Update(crate::session::storage::SessionUpdate::Acp(notif)) => {
+                        assert!(matches!(
+                            &notif.update,
+                            acp::SessionUpdate::UserMessageChunk(_)
+                        ));
+                        assert_eq!(
+                            notif
+                                .meta
+                                .as_ref()
+                                .and_then(|m| m.get("promptId"))
+                                .and_then(|v| v.as_str()),
+                            Some("prompt-42")
+                        );
+                    }
+                    _ => panic!("expected an Acp user echo update"),
+                }
+                assert_eq!(
+                    actor
+                        .build_notification_meta_for_prompt("prompt-7")
+                        .get("promptId")
+                        .and_then(|v| v.as_str()),
+                    Some("prompt-7")
+                );
             })
             .await;
     }

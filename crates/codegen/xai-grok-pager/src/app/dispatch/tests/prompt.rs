@@ -4924,6 +4924,253 @@ fn goal_send_now_painted_block_survives_queue_changed_removal() {
     );
 }
 
+/// New shell wire: a non-running `removedFromQueue` response with `interjected=true` keeps a send-now painted
+/// block (even with no active goal) until the interjection broadcast claims it; queue removal and duplicate
+/// broadcasts do not drop or duplicate the bubble.
+#[test]
+fn explicit_interjected_response_keeps_painted_block_until_claim() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    dispatch(Action::SendPrompt("first".into()), &mut app);
+    let running_pid = agent_ref(&app, id)
+        .session
+        .current_prompt_id
+        .clone()
+        .expect("idle drain starts a running turn");
+    {
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.front_message_committed = true;
+        assert!(
+            agent.goal_state.is_none(),
+            "no active goal: only the wire verdict protects the block"
+        );
+    }
+    let effects = dispatch(
+        Action::SendPromptNow {
+            text: "merge me".into(),
+            images: vec![],
+            image_notice: None,
+        },
+        &mut app,
+    );
+    let painted_pid = match effects.as_slice() {
+        [Effect::SendPromptNow { prompt_id, .. }] => prompt_id.clone(),
+        other => panic!("expected SendPromptNow, got {other:?}"),
+    };
+    let block_entry = agent_ref(&app, id).send_now_painted_blocks[&painted_pid].0;
+
+    let mut meta = serde_json::Map::new();
+    meta.insert("promptId".into(), painted_pid.clone().into());
+    meta.insert(
+        crate::app::turn_completion::COMPLETION_KIND_KEY.into(),
+        crate::app::turn_completion::REMOVED_FROM_QUEUE_KIND.into(),
+    );
+    meta.insert(
+        crate::app::turn_completion::INTERJECTED_KEY.into(),
+        true.into(),
+    );
+    dispatch(
+        Action::TaskComplete(TaskResult::PromptResponse {
+            agent_id: id,
+            result: Ok(acp::PromptResponse::new(acp::StopReason::Cancelled).meta(Some(meta))),
+            http_status: None,
+            prompt_id: None,
+        }),
+        &mut app,
+    );
+
+    {
+        let agent = agent_ref(&app, id);
+        assert!(
+            agent.send_now_painted_blocks.contains_key(&painted_pid),
+            "interjected=true keeps the painted block for the broadcast claim"
+        );
+        assert!(agent.scrollback.index_of_id(block_entry).is_some());
+        assert!(agent.is_awaiting_interjection_claim(&painted_pid));
+        assert!(
+            agent.is_send_now_awaiting_interjection_claim(&painted_pid),
+            "the awaiting claim protects the block without a goal"
+        );
+        assert!(
+            agent.expect_send_now_cancel.is_none(),
+            "the interjected verdict clears this prompt's cancel expectation"
+        );
+    }
+
+    // The queue broadcast dropping the row must not retire the awaiting block.
+    let params = serde_json::json!({
+        "sessionId": "test-session",
+        "entries": [],
+        "runningPromptId": running_pid,
+    });
+    let (response_tx, _rx) = tokio::sync::oneshot::channel();
+    crate::app::acp_handler::handle(
+        AcpClientMessage::ExtNotification(xai_acp_lib::AcpArgs {
+            request: acp::ExtNotification::new(
+                "x.ai/queue/changed",
+                std::sync::Arc::from(serde_json::value::to_raw_value(&params).unwrap()),
+            ),
+            response_tx,
+        }),
+        &mut app,
+    );
+    assert!(
+        agent_ref(&app, id)
+            .send_now_painted_blocks
+            .contains_key(&painted_pid),
+        "a queue removal must keep the awaiting-claim block"
+    );
+
+    // The interjection broadcast claims the painted block in place; a duplicate is a no-op.
+    let interject = serde_json::json!({
+        "sessionId": "test-session",
+        "text": "merge me",
+        "interjectionId": painted_pid.clone(),
+    });
+    for _ in 0..2 {
+        let (response_tx, _rx) = tokio::sync::oneshot::channel();
+        crate::app::acp_handler::handle(
+            AcpClientMessage::ExtNotification(xai_acp_lib::AcpArgs {
+                request: acp::ExtNotification::new(
+                    "x.ai/session/interjection",
+                    std::sync::Arc::from(serde_json::value::to_raw_value(&interject).unwrap()),
+                ),
+                response_tx,
+            }),
+            &mut app,
+        );
+    }
+
+    let agent = agent_ref(&app, id);
+    assert!(!agent.is_awaiting_interjection_claim(&painted_pid));
+    assert!(!agent.send_now_painted_blocks.contains_key(&painted_pid));
+    assert!(agent.already_handled_interjection(&painted_pid));
+    let entry = agent.scrollback.get_by_id(block_entry).unwrap();
+    match &entry.block {
+        RenderBlock::UserPrompt(ub) => {
+            assert!(ub.is_interjection);
+            assert_eq!(ub.prompt_id.as_deref(), Some(painted_pid.as_str()));
+        }
+        other => panic!("expected the painted UserPrompt, got {other:?}"),
+    }
+    let prompt_count = (0..agent.scrollback.len())
+        .filter(|i| {
+            matches!(
+                agent.scrollback.entry(*i).map(|e| &e.block),
+                Some(RenderBlock::UserPrompt(_))
+            )
+        })
+        .count();
+    assert_eq!(
+        prompt_count, 2,
+        "first prompt + converted painted block, no duplicate from the second broadcast"
+    );
+}
+
+/// `interjected=false` retires the painted block even under the legacy active-goal heuristic.
+#[test]
+fn explicit_interjected_false_retires_painted_block_during_goal() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    dispatch(Action::SendPrompt("first".into()), &mut app);
+    {
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.front_message_committed = true;
+        agent.goal_state = Some(crate::app::agent::GoalDisplayState::test_stub());
+    }
+    let effects = dispatch(
+        Action::SendPromptNow {
+            text: "goal steer".into(),
+            images: vec![],
+            image_notice: None,
+        },
+        &mut app,
+    );
+    let painted_pid = match effects.as_slice() {
+        [Effect::SendPromptNow { prompt_id, .. }] => prompt_id.clone(),
+        other => panic!("expected SendPromptNow, got {other:?}"),
+    };
+    let block_entry = agent_ref(&app, id).send_now_painted_blocks[&painted_pid].0;
+    assert!(
+        agent_ref(&app, id).is_send_now_awaiting_interjection_claim(&painted_pid),
+        "legacy goal heuristic would keep this block"
+    );
+
+    let mut meta = serde_json::Map::new();
+    meta.insert("promptId".into(), painted_pid.clone().into());
+    meta.insert(
+        crate::app::turn_completion::COMPLETION_KIND_KEY.into(),
+        crate::app::turn_completion::REMOVED_FROM_QUEUE_KIND.into(),
+    );
+    meta.insert(
+        crate::app::turn_completion::INTERJECTED_KEY.into(),
+        false.into(),
+    );
+    dispatch(
+        Action::TaskComplete(TaskResult::PromptResponse {
+            agent_id: id,
+            result: Ok(acp::PromptResponse::new(acp::StopReason::Cancelled).meta(Some(meta))),
+            http_status: None,
+            prompt_id: None,
+        }),
+        &mut app,
+    );
+
+    let agent = agent_ref(&app, id);
+    assert!(
+        !agent.send_now_painted_blocks.contains_key(&painted_pid),
+        "an explicit interjected=false removal retires the block despite the active goal"
+    );
+    assert!(agent.scrollback.index_of_id(block_entry).is_none());
+    assert!(!agent.is_awaiting_interjection_claim(&painted_pid));
+}
+
+/// `interjected` is only read beside `completionKind=removedFromQueue`; a bare key changes nothing.
+#[test]
+fn interjected_key_is_ignored_without_removed_from_queue_kind() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    dispatch(Action::SendPrompt("first".into()), &mut app);
+    app.agents.get_mut(&id).unwrap().front_message_committed = true;
+    let effects = dispatch(
+        Action::SendPromptNow {
+            text: "merge me".into(),
+            images: vec![],
+            image_notice: None,
+        },
+        &mut app,
+    );
+    let painted_pid = match effects.as_slice() {
+        [Effect::SendPromptNow { prompt_id, .. }] => prompt_id.clone(),
+        other => panic!("expected SendPromptNow, got {other:?}"),
+    };
+    let block_entry = agent_ref(&app, id).send_now_painted_blocks[&painted_pid].0;
+
+    let mut meta = serde_json::Map::new();
+    meta.insert("promptId".into(), painted_pid.clone().into());
+    meta.insert(
+        crate::app::turn_completion::INTERJECTED_KEY.into(),
+        true.into(),
+    );
+    dispatch(
+        Action::TaskComplete(TaskResult::PromptResponse {
+            agent_id: id,
+            result: Ok(acp::PromptResponse::new(acp::StopReason::Cancelled).meta(Some(meta))),
+            http_status: None,
+            prompt_id: None,
+        }),
+        &mut app,
+    );
+
+    let agent = agent_ref(&app, id);
+    assert!(
+        !agent.send_now_painted_blocks.contains_key(&painted_pid),
+        "interjected is only honored beside completionKind=removedFromQueue"
+    );
+    assert!(agent.scrollback.index_of_id(block_entry).is_none());
+    assert!(!agent.is_awaiting_interjection_claim(&painted_pid));
+}
+
 /// Send-now during a reconnect outage must not fire into the dead channel; the payload is requeued locally (the producer already consumed it).
 #[test]
 fn send_prompt_now_during_reconnect_requeues_locally() {

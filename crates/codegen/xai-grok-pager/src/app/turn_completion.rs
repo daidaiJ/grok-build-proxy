@@ -30,6 +30,9 @@ pub(crate) const COMPLETION_KIND_KEY: &str = xai_grok_shell::session::commands::
 /// `_meta.completionKind` of [`xai_grok_shell::session::commands::PromptCompletionKind::RemovedFromQueue`].
 pub(crate) const REMOVED_FROM_QUEUE_KIND: &str =
     xai_grok_shell::session::commands::REMOVED_FROM_QUEUE_KIND;
+/// `_meta.interjected` on a non-running `PromptResponse`: `true` means the queued prompt became a mid-turn
+/// interjection (keep its painted block for the `x.ai/session/interjection` claim), `false` means a real removal.
+pub(crate) const INTERJECTED_KEY: &str = xai_grok_shell::session::commands::INTERJECTED_KEY;
 
 /// Unknown tokens stay [`TurnStopReason::Unknown`], which maps to `TurnCompleted` (live `_` arm).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

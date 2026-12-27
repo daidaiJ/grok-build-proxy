@@ -1523,6 +1523,12 @@ pub struct AgentView {
     pub(crate) send_now_painted_blocks:
         std::collections::HashMap<String, (crate::scrollback::EntryId, bool)>,
     pub(crate) send_now_echo_pending: std::collections::HashMap<String, String>,
+    /// Send-now prompt ids whose non-running `PromptResponse` explicitly reported `interjected=true`; their painted
+    /// block is kept until the `x.ai/session/interjection` broadcast claims it. FIFO-bounded (cap 64).
+    pub(crate) awaiting_interjection_claims: std::collections::VecDeque<String>,
+    /// Interjection ids already applied to scrollback, so duplicate `x.ai/session/interjection` broadcasts are ignored.
+    /// FIFO-bounded (cap 128).
+    pub(crate) handled_interjection_ids: std::collections::VecDeque<String>,
     /// Cached official-marketplace candidates for the plugin CTA, populated on session start independently of the Extensions modal.
     /// session start independently of the Extensions modal.
     pub plugin_cta: PluginCtaState,

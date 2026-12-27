@@ -158,6 +158,15 @@ pub(super) fn reduce_prompt_turn_result(
                 result.output = Arc::from(final_text);
                 result.output_usage_incomplete = true;
             }
+            PromptCompletionKind::Interjected => {
+                result.success = false;
+                result.cancelled = true;
+                result.error = Some(
+                    "Subagent turn was merged into the running turn as an interjection".to_string(),
+                );
+                result.output = Arc::from(final_text);
+                result.output_usage_incomplete = true;
+            }
         },
         Ok(Err(error)) => {
             result.success = false;

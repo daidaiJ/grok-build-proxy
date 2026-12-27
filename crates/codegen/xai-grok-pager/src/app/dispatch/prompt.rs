@@ -1515,6 +1515,37 @@ pub(super) fn handle_prompt_response(
                         app.pending_running_adoptions.insert(agent_id, p);
                     }
                 }
+                // Explicit interjection verdict stamped only beside `completionKind = removedFromQueue`:
+                // `Some(true)` — the queued prompt became a mid-turn interjection; clear its send-now expectation,
+                //   mark the awaited claim (so the painted block survives `note_queue_echo_retired`) and wait for the broadcast.
+                // `Some(false)` — a real removal; always retire the painted block (overrides the legacy goal heuristic).
+                // `None` — older shell; keep the legacy `is_send_now_awaiting_interjection_claim` heuristic.
+                let interjected = result.as_ref().ok().and_then(|pr| {
+                    let meta = pr.meta.as_ref()?;
+                    if meta
+                        .get(crate::app::turn_completion::COMPLETION_KIND_KEY)?
+                        .as_str()?
+                        != crate::app::turn_completion::REMOVED_FROM_QUEUE_KIND
+                    {
+                        return None;
+                    }
+                    meta.get(crate::app::turn_completion::INTERJECTED_KEY)?
+                        .as_bool()
+                });
+                let awaiting_claim = match interjected {
+                    Some(true) => {
+                        agent.clear_send_now_expectation_for(response_pid);
+                        if !agent.already_handled_interjection(response_pid) {
+                            agent.note_awaiting_interjection_claim(response_pid);
+                        }
+                        agent.is_send_now_awaiting_interjection_claim(response_pid)
+                    }
+                    Some(false) => {
+                        agent.clear_send_now_expectation_for(response_pid);
+                        false
+                    }
+                    None => agent.is_send_now_awaiting_interjection_claim(response_pid),
+                };
                 // This prompt's RPC resolved without becoming the running turn (removed, cancelled, rewound)
                 // Retire its optimistic echo so a later `x.ai/queue/changed` broadcast can't re-pin a stale placeholder and reorder the queue
                 if let Some(sid) = agent.session.session_id.as_ref().map(|s| s.0.to_string()) {
@@ -1528,9 +1559,9 @@ pub(super) fn handle_prompt_response(
                     agent.note_queue_echo_retired(response_pid);
                 }
                 // Resolved-without-running never adopts; explicit for the session-less arm (no note_queue_echo_retired above)
-                // Exception: an active-goal Send Now painted block still awaiting its interjection claim stays put
+                // Exception: a painted block awaiting its interjection claim stays put for the broadcast to convert
                 // Retiring it here (before that claim wins the race) would drop and re-push the message at the scrollback end
-                if !agent.is_send_now_awaiting_interjection_claim(response_pid) {
+                if !awaiting_claim {
                     agent.retire_send_now_painted_block(response_pid);
                 }
                 return vec![];

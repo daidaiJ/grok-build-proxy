@@ -61,12 +61,19 @@ pub enum PromptCompletionKind {
     /// The prompt never started a turn, so the `prompt_complete` broadcast and the roster `Idle` delta must be skipped.
     /// The `Idle` delta would flip the dashboard off `Working` while the real turn is still in flight.
     RemovedFromQueue,
+    /// A queued prompt was merged into the running turn as a mid-turn interjection instead of starting its own turn.
+    /// Wire-compatible: the `PromptResponse` keeps `_meta.completionKind = "removedFromQueue"` and adds `_meta.interjected = true`
+    /// so older clients still retire the row while newer clients keep the painted user block in place.
+    Interjected,
 }
 /// `_meta.completionKind` on a `PromptResponse`. Distinguishes a queued prompt
 /// that never ran from a real cancelled turn (both use `StopReason::Cancelled`).
 pub const COMPLETION_KIND_KEY: &str = "completionKind";
-/// `_meta.completionKind` value for [`PromptCompletionKind::RemovedFromQueue`].
+/// `_meta.completionKind` value for [`PromptCompletionKind::RemovedFromQueue`] (also sent for [`PromptCompletionKind::Interjected`]).
 pub const REMOVED_FROM_QUEUE_KIND: &str = "removedFromQueue";
+/// `_meta.interjected` on a `PromptResponse` whose queued prompt became a mid-turn interjection.
+/// Absent on other outcomes; old clients ignore the unknown key.
+pub const INTERJECTED_KEY: &str = "interjected";
 /// `_meta.cancellationCategory` of a hook-denied cancel; the pager matches it to render the blocked-by-a-hook marker.
 pub const HOOK_DENIED_CATEGORY: &str = "HookDenied";
 /// `_meta.cancellationCategory` of a max-turns end; headless matches it to drive the max-turns exit code.
@@ -135,7 +142,7 @@ impl PromptCompletionKind {
             }
             Self::MaxTurnsReached { .. } => Some(MAX_TURNS_REACHED_CATEGORY.to_string()),
             Self::StationarityEnded => Some(ACTION_STATIONARITY_CATEGORY.to_string()),
-            Self::Completed | Self::Rewound | Self::RemovedFromQueue => None,
+            Self::Completed | Self::Rewound | Self::RemovedFromQueue | Self::Interjected => None,
         }
     }
     /// The completion's `_meta.cancelTrigger`.
@@ -146,7 +153,8 @@ impl PromptCompletionKind {
             | Self::StationarityEnded
             | Self::MaxTurnsReached { .. }
             | Self::Rewound
-            | Self::RemovedFromQueue => None,
+            | Self::RemovedFromQueue
+            | Self::Interjected => None,
         }
     }
     /// The completion's `_meta.cancellationContext` (hook name, reason, trigger), stamped beside `cancellationCategory`.
@@ -1057,6 +1065,7 @@ mod cancellation_category_meta_tests {
             (PromptCompletionKind::Completed, None),
             (PromptCompletionKind::Rewound, None),
             (PromptCompletionKind::RemovedFromQueue, None),
+            (PromptCompletionKind::Interjected, None),
         ] {
             assert_eq!(
                 kind.cancellation_category_meta().as_deref(),

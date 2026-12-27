@@ -77,6 +77,7 @@ fn classifies_every_completion_kind() {
         (PromptCompletionKind::Completed, None),
         (PromptCompletionKind::Rewound, None),
         (PromptCompletionKind::RemovedFromQueue, None),
+        (PromptCompletionKind::Interjected, None),
     ];
     for (kind, expected) in cases {
         assert_eq!(cancel_reason_for_completion(&kind), expected);

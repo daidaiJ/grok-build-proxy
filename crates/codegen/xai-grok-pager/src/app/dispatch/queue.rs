@@ -463,8 +463,11 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView, notices: &mut Vec<String>
             let is_skill = queued.display_as_skill;
             let multi = xai_prompt_queue::is_combined(&queued.combined_texts);
             let (prompt_idx, prompt_entry_id, combined_entries) = if multi {
-                let (first_idx, _, last_id, all_ids) =
-                    paint_or_reuse_combined_user_bubbles(agent, &queued.combined_texts);
+                let (first_idx, _, last_id, all_ids) = paint_or_reuse_combined_user_bubbles(
+                    agent,
+                    &queued.combined_texts,
+                    Some(&prompt_id),
+                );
                 (first_idx, last_id, all_ids)
             } else {
                 let block = if is_skill {
@@ -476,7 +479,8 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView, notices: &mut Vec<String>
                     )
                 } else {
                     RenderBlock::user_prompt(&queued.text)
-                };
+                }
+                .with_prompt_id(prompt_id.as_str());
                 let id = agent.scrollback.push_block(block);
                 (agent.scrollback.len().saturating_sub(1), id, vec![id])
             };
@@ -671,12 +675,42 @@ pub(crate) fn shim_renders_own_user_block(kind: &str, text: Option<&str>) -> boo
     }
 }
 
+/// Whether a user prompt block may be claimed for `prompt_id`: unowned (legacy) blocks stay claimable,
+/// owned blocks only by their exact prompt.
+fn prompt_block_claimable(
+    ub: &crate::scrollback::blocks::UserPromptBlock,
+    prompt_id: Option<&str>,
+) -> bool {
+    match (ub.prompt_id.as_deref(), prompt_id) {
+        (None, _) => true,
+        (Some(owner), Some(target)) => owner == target,
+        (Some(_), None) => false,
+    }
+}
+
+/// Backfill the owning prompt id onto a claimed legacy block that had none.
+fn backfill_prompt_id(agent: &mut AgentView, idx: usize, prompt_id: Option<&str>) {
+    let Some(prompt_id) = prompt_id else {
+        return;
+    };
+    if let Some(RenderBlock::UserPrompt(ub)) = agent
+        .scrollback
+        .entry_mut(idx)
+        .map(|entry| &mut entry.block)
+        && ub.prompt_id.is_none()
+    {
+        ub.prompt_id = Some(prompt_id.to_string());
+    }
+}
+
 /// Trailing turn-starting `UserPrompt` matching `text`, scanning back past turn-boundary chrome.
 /// `claim_interjection` skips other interjections and keeps the oldest match.
+/// Blocks owned by a different prompt are never claimed; unowned or same-prompt blocks are.
 fn trailing_user_prompt_matching(
     agent: &AgentView,
     text: &str,
     claim_interjection: bool,
+    prompt_id: Option<&str>,
 ) -> Option<(usize, crate::scrollback::EntryId)> {
     let mut found = None;
     for idx in (0..agent.scrollback.len()).rev() {
@@ -685,19 +719,24 @@ fn trailing_user_prompt_matching(
         };
         match &entry.block {
             RenderBlock::UserPrompt(ub) if ub.text == text && ub.is_interjection => {
-                if claim_interjection {
-                    found = Some((idx, entry.id));
-                    continue;
+                if !claim_interjection || !prompt_block_claimable(ub, prompt_id) {
+                    break;
                 }
-                break;
+                found = Some((idx, entry.id));
+                continue;
             }
             RenderBlock::UserPrompt(ub) if ub.text == text && !ub.is_interjection => {
-                if !claim_interjection {
-                    return Some((idx, entry.id));
+                if claim_interjection || !prompt_block_claimable(ub, prompt_id) {
+                    break;
                 }
-                break;
+                return Some((idx, entry.id));
             }
-            RenderBlock::UserPrompt(ub) if claim_interjection && ub.is_interjection => continue,
+            RenderBlock::UserPrompt(ub) if claim_interjection && ub.is_interjection => {
+                if !prompt_block_claimable(ub, prompt_id) {
+                    break;
+                }
+                continue;
+            }
             RenderBlock::SessionEvent(_) | RenderBlock::System(_) => continue,
             _ => break,
         }
@@ -706,10 +745,12 @@ fn trailing_user_prompt_matching(
 }
 
 /// Last `n` non-interjection user prompts (oldest to newest), scanning back past turn chrome.
+/// Only blocks claimable for `prompt_id` are reused; a foreign-owned prompt stops the scan.
 /// Used to reuse multi-bubble paints when the echo already rendered.
 fn trailing_user_prompts(
     agent: &AgentView,
     n: usize,
+    prompt_id: Option<&str>,
 ) -> Option<Vec<(usize, crate::scrollback::EntryId, String)>> {
     if n == 0 {
         return None;
@@ -719,6 +760,9 @@ fn trailing_user_prompts(
         let entry = agent.scrollback.entry(idx)?;
         match &entry.block {
             RenderBlock::UserPrompt(ub) if !ub.is_interjection => {
+                if !prompt_block_claimable(ub, prompt_id) {
+                    return None;
+                }
                 out.push((idx, entry.id, ub.text.clone()));
                 if out.len() == n {
                     out.reverse();
@@ -734,29 +778,37 @@ fn trailing_user_prompts(
 
 /// Paint one user bubble per combined segment, or reuse matching trailing bubbles.
 /// Drops a single joined-body bubble if the echo raced ahead.
+/// `prompt_id` stamps painted bubbles and scopes reuse/backfill (unowned blocks are claimed and stamped).
 /// Returns `(first_idx, first_id, last_id, all_segment_ids)`, with segment ids oldest to newest.
 fn paint_or_reuse_combined_user_bubbles(
     agent: &mut AgentView,
     segments: &[String],
+    prompt_id: Option<&str>,
 ) -> (
     usize,
     crate::scrollback::EntryId,
     crate::scrollback::EntryId,
     Vec<crate::scrollback::EntryId>,
 ) {
-    if let Some(existing) = trailing_user_prompts(agent, segments.len()).filter(|rows| {
+    if let Some(existing) = trailing_user_prompts(agent, segments.len(), prompt_id).filter(|rows| {
         rows.iter()
             .map(|(_, _, t)| t.as_str())
             .eq(segments.iter().map(String::as_str))
     }) && let (Some((first_idx, first_id, _)), Some((_, last_id, _))) =
         (existing.first(), existing.last())
     {
+        let first_idx = *first_idx;
+        let first_id = *first_id;
+        let last_id = *last_id;
         let ids = existing.iter().map(|(_, id, _)| *id).collect();
-        return (*first_idx, *first_id, *last_id, ids);
+        for (idx, _, _) in &existing {
+            backfill_prompt_id(agent, *idx, prompt_id);
+        }
+        return (first_idx, first_id, last_id, ids);
     }
 
     let joined = xai_prompt_queue::join_texts(segments.iter().map(String::as_str));
-    if let Some((_, id)) = trailing_user_prompt_matching(agent, &joined, false) {
+    if let Some((_, id)) = trailing_user_prompt_matching(agent, &joined, false, prompt_id) {
         agent.scrollback.remove_entry(id);
     }
 
@@ -767,7 +819,7 @@ fn paint_or_reuse_combined_user_bubbles(
     for seg in segments {
         let id = agent
             .scrollback
-            .push_block(RenderBlock::user_prompt(seg.clone()));
+            .push_block(RenderBlock::user_prompt(seg.clone()).with_prompt_id_opt(prompt_id));
         all_ids.push(id);
         if first_idx.is_none() {
             first_idx = Some(agent.scrollback.len().saturating_sub(1));
@@ -815,7 +867,8 @@ pub(super) fn push_send_now_user_block(
     let block = match kind {
         "cron" => RenderBlock::cron_prompt(text.to_string()),
         _ => RenderBlock::user_prompt(text.to_string()),
-    };
+    }
+    .with_prompt_id(prompt_id);
     let entry_id = agent.scrollback.push_block(block);
     // Send-now keeps the viewport where it is (no entry-top jump).
     agent.scrollback.enable_follow_mode();
@@ -941,9 +994,17 @@ pub(crate) fn apply_turn_start_shim(
             agent.bash_turn = true;
             (None, false)
         }
-        "cron" => (text.as_deref().map(RenderBlock::cron_prompt), false),
+        "cron" => (
+            text.as_deref()
+                .map(|t| RenderBlock::cron_prompt(t).with_prompt_id(prompt_id.as_str())),
+            false,
+        ),
         _ if multi_segments.is_some() => (None, true),
-        _ => (text.as_deref().map(RenderBlock::user_prompt), true),
+        _ => (
+            text.as_deref()
+                .map(|t| RenderBlock::user_prompt(t).with_prompt_id(prompt_id.as_str())),
+            true,
+        ),
     };
 
     debug_assert!(
@@ -954,7 +1015,7 @@ pub(crate) fn apply_turn_start_shim(
 
     let page_flip_entry = if let Some(segments) = multi_segments {
         let (prompt_idx, first_id, last_id, all_ids) =
-            paint_or_reuse_combined_user_bubbles(agent, &segments);
+            paint_or_reuse_combined_user_bubbles(agent, &segments, Some(&prompt_id));
         if rewindable {
             let restore = text.clone().unwrap_or_else(|| {
                 xai_prompt_queue::join_texts(segments.iter().map(String::as_str))
@@ -1007,10 +1068,9 @@ pub(crate) fn apply_turn_start_shim(
                 }
                 // Drop an unarmed echo's duplicate copy of this prompt
                 // Blocks claimed by other pending send-nows are excluded (identical stacked texts)
-                if let Some((_, dup)) = text
-                    .as_deref()
-                    .and_then(|t| trailing_user_prompt_matching(agent, t, claim_interjection))
-                    && dup != id
+                if let Some((_, dup)) = text.as_deref().and_then(|t| {
+                    trailing_user_prompt_matching(agent, t, claim_interjection, Some(&prompt_id))
+                }) && dup != id
                     && !agent
                         .send_now_painted_blocks
                         .values()
@@ -1025,7 +1085,9 @@ pub(crate) fn apply_turn_start_shim(
         let reused_echo = map_painted.is_none();
         let already_painted = map_painted.or_else(|| {
             text.as_deref()
-                .and_then(|t| trailing_user_prompt_matching(agent, t, claim_interjection))
+                .and_then(|t| {
+                    trailing_user_prompt_matching(agent, t, claim_interjection, Some(&prompt_id))
+                })
                 // Never claim a block owned by another pending send-now.
                 .filter(|(_, id)| !agent.send_now_painted_blocks.values().any(|(v, _)| v == id))
         });
@@ -1033,11 +1095,15 @@ pub(crate) fn apply_turn_start_shim(
             agent.send_now_echo_pending.remove(&prompt_id);
         }
         let (prompt_idx, prompt_entry_id) = if let Some(found) = already_painted {
-            if claim_interjection
-                && let Some(RenderBlock::UserPrompt(ub)) =
-                    agent.scrollback.entry_mut(found.0).map(|e| &mut e.block)
+            if let Some(RenderBlock::UserPrompt(ub)) =
+                agent.scrollback.entry_mut(found.0).map(|e| &mut e.block)
             {
-                ub.is_interjection = false;
+                if claim_interjection {
+                    ub.is_interjection = false;
+                }
+                if ub.prompt_id.is_none() {
+                    ub.prompt_id = Some(prompt_id.clone());
+                }
             }
             found
         } else {
@@ -4134,5 +4200,92 @@ mod tests {
             !app.notification_service.is_progress_active(),
             "parked look must clear OSC 9;4 so the terminal progress bar stops"
         );
+    }
+
+    /// A trailing block owned by another prompt must not be claimed by text; the adoption pushes a fresh block.
+    #[test]
+    fn shim_never_reuses_block_owned_by_other_prompt() {
+        let mut app = test_app_with_agent();
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("same text").with_prompt_id("p-old"));
+        agent.note_self_originated_prompt("p-new");
+        apply_turn_start_shim(
+            agent,
+            "p-new".into(),
+            Some("same text".into()),
+            "prompt",
+            None,
+        );
+        assert_eq!(
+            user_prompt_count(agent, "same text"),
+            2,
+            "a block owned by another prompt must not be claimed by text"
+        );
+        let last = agent.scrollback.get(agent.scrollback.len() - 1).unwrap();
+        match &last.block {
+            RenderBlock::UserPrompt(ub) => assert_eq!(ub.prompt_id.as_deref(), Some("p-new")),
+            other => panic!("expected UserPrompt, got {other:?}"),
+        }
+    }
+
+    /// An unowned (legacy) block stays claimable and gets the owning prompt id backfilled on reuse.
+    #[test]
+    fn shim_reuses_and_backfills_unowned_legacy_block() {
+        let mut app = test_app_with_agent();
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("legacy text"));
+        agent.note_self_originated_prompt("p-legacy");
+        apply_turn_start_shim(
+            agent,
+            "p-legacy".into(),
+            Some("legacy text".into()),
+            "prompt",
+            None,
+        );
+        assert_eq!(user_prompt_count(agent, "legacy text"), 1);
+        let idx = (0..agent.scrollback.len())
+            .find(|i| {
+                matches!(
+                    agent.scrollback.entry(*i).map(|e| &e.block),
+                    Some(RenderBlock::UserPrompt(ub)) if ub.text == "legacy text"
+                )
+            })
+            .unwrap();
+        match &agent.scrollback.entry(idx).unwrap().block {
+            RenderBlock::UserPrompt(ub) => assert_eq!(ub.prompt_id.as_deref(), Some("p-legacy")),
+            other => panic!("expected UserPrompt, got {other:?}"),
+        }
+    }
+
+    /// Combined bubbles owned by another prompt are not reused; fresh bubbles carry the new prompt id.
+    #[test]
+    fn combined_paint_does_not_reuse_blocks_owned_by_other_prompt() {
+        let mut app = test_app_with_agent();
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("seg one").with_prompt_id("p-old"));
+        agent
+            .scrollback
+            .push_block(RenderBlock::user_prompt("seg two").with_prompt_id("p-old"));
+        let (_, _, _, ids) = paint_or_reuse_combined_user_bubbles(
+            agent,
+            &["seg one".to_string(), "seg two".to_string()],
+            Some("p-new"),
+        );
+        assert_eq!(ids.len(), 2);
+        assert_eq!(user_prompt_count(agent, "seg one"), 2);
+        assert_eq!(user_prompt_count(agent, "seg two"), 2);
+        for id in ids {
+            let idx = agent.scrollback.index_of_id(id).unwrap();
+            match &agent.scrollback.get(idx).unwrap().block {
+                RenderBlock::UserPrompt(ub) => assert_eq!(ub.prompt_id.as_deref(), Some("p-new")),
+                other => panic!("expected UserPrompt, got {other:?}"),
+            }
+        }
     }
 }

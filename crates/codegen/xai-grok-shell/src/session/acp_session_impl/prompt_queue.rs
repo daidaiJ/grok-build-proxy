@@ -673,7 +673,7 @@ impl SessionActor {
                 "held_queue": true,
             })),
         );
-        Self::respond_removed_prompt(respond_to);
+        Self::respond_interjected_prompt(respond_to);
         tracing::info!(
             ?source,
             prompt_id = %prompt_id,
@@ -755,6 +755,22 @@ impl SessionActor {
             total_tokens: 0,
             turn_snapshot: None,
             completion_kind: PromptCompletionKind::RemovedFromQueue,
+            structured_output: None,
+            usage: None,
+            tool_overrides: None,
+        }));
+    }
+
+    /// Resolve a prompt's pending RPC with `Ok(Interjected)` before dropping it.
+    /// The prompt's text was merged into the running turn as a mid-turn interjection, so it never starts its own turn.
+    /// Like [`Self::respond_removed_prompt`], token count is `0` and there is no `tool_overrides` echo.
+    /// The wire still reports `completionKind = "removedFromQueue"` (with `_meta.interjected = true`) for older clients.
+    pub(super) fn respond_interjected_prompt(respond_to: oneshot::Sender<PromptTurnResult>) {
+        let _ = respond_to.send(Ok(PromptTurnOk {
+            stop_reason: acp::StopReason::Cancelled,
+            total_tokens: 0,
+            turn_snapshot: None,
+            completion_kind: PromptCompletionKind::Interjected,
             structured_output: None,
             usage: None,
             tool_overrides: None,

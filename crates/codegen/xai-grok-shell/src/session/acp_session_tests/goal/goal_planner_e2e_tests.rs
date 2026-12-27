@@ -306,7 +306,7 @@ async fn send_now_restarts_planner_with_all_steering() {
                 );
                 assert!(matches!(
                     response_rx.await.unwrap().unwrap().completion_kind,
-                    PromptCompletionKind::RemovedFromQueue
+                    PromptCompletionKind::Interjected
                 ));
             }
 

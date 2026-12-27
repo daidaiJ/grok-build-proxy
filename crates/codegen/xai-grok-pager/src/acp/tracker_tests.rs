@@ -466,6 +466,118 @@ fn expect_user_echo_skips_one() {
     assert!(tracker.handle_update(user_message("world"), &meta(), &mut sb));
     assert_eq!(sb.len(), 2, "second message should be added normally");
 }
+
+/// A scoped echo skip only swallows the echo owned by its prompt and stamps that prompt id on the legacy block.
+#[test]
+fn scoped_expect_user_echo_swallows_matching_echo_and_backfills_prompt_id() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    sb.push_block(RenderBlock::user_prompt("hello"));
+    tracker.expect_user_echo_for("p-1");
+    assert!(
+        !tracker.handle_update(user_message("hello"), &meta_with_prompt_id("p-1"), &mut sb),
+        "the matching prompt's echo is swallowed"
+    );
+    assert_eq!(sb.len(), 1);
+    match &sb.get(0).unwrap().block {
+        RenderBlock::UserPrompt(block) => {
+            assert_eq!(block.prompt_id.as_deref(), Some("p-1"));
+        }
+        other => panic!("expected UserPrompt, got {other:?}"),
+    }
+    assert!(!tracker.expects_user_echo(), "skip is consumed");
+}
+
+/// A mismatched promptId echo renders normally and leaves the scoped skip armed for its target.
+#[test]
+fn scoped_expect_user_echo_ignores_other_prompt_without_consuming_skip() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    sb.push_block(RenderBlock::user_prompt("hello"));
+    tracker.expect_user_echo_for("p-1");
+    assert!(
+        tracker.handle_update(
+            user_message("from p-2"),
+            &meta_with_prompt_id("p-2"),
+            &mut sb
+        ),
+        "another prompt's echo is a normal message"
+    );
+    assert_eq!(sb.len(), 2);
+    match &sb.get(1).unwrap().block {
+        RenderBlock::UserPrompt(block) => {
+            assert_eq!(block.prompt_id.as_deref(), Some("p-2"));
+        }
+        other => panic!("expected UserPrompt, got {other:?}"),
+    }
+    assert!(
+        tracker.expects_user_echo(),
+        "the mismatched echo must not consume the pending skip"
+    );
+    assert!(
+        !tracker.handle_update(user_message("hello"), &meta_with_prompt_id("p-1"), &mut sb),
+        "the real echo is still swallowed"
+    );
+    assert_eq!(sb.len(), 2);
+    assert!(!tracker.expects_user_echo());
+}
+
+/// A legacy shell echo without promptId still matches a scoped skip.
+#[test]
+fn scoped_expect_user_echo_swallows_legacy_unscoped_echo() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    sb.push_block(RenderBlock::user_prompt("hello"));
+    tracker.expect_user_echo_for("p-1");
+    assert!(!tracker.handle_update(user_message("hello"), &meta(), &mut sb));
+    assert_eq!(sb.len(), 1);
+    assert!(!tracker.expects_user_echo());
+}
+
+/// A non-skipped echo carries its `promptId` onto the rendered user block.
+#[test]
+fn rendered_user_echo_records_prompt_id() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    assert!(tracker.handle_update(user_message("hi"), &meta_with_prompt_id("p-9"), &mut sb));
+    match &sb.get(0).unwrap().block {
+        RenderBlock::UserPrompt(block) => {
+            assert_eq!(block.prompt_id.as_deref(), Some("p-9"));
+        }
+        other => panic!("expected UserPrompt, got {other:?}"),
+    }
+}
+
+/// The echo-skip backfill skips a newer block owned by a different prompt and stamps an unowned one.
+#[test]
+fn scoped_echo_backfill_skips_foreign_owned_block() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    sb.push_block(RenderBlock::user_prompt("target").with_prompt_id("p-1"));
+    sb.push_block(RenderBlock::user_prompt("other").with_prompt_id("p-2"));
+    tracker.expect_user_echo_for("p-1");
+    let mut chunk_meta = acp::Meta::new();
+    chunk_meta.insert("promptIndex".into(), serde_json::json!(4));
+    let echo = user_message_with_chunk_meta("target", chunk_meta);
+    assert!(!tracker.handle_update(echo, &meta_with_prompt_id("p-1"), &mut sb));
+    match &sb.get(0).unwrap().block {
+        RenderBlock::UserPrompt(block) => {
+            assert_eq!(block.prompt_id.as_deref(), Some("p-1"));
+            assert_eq!(block.prompt_index, Some(4));
+        }
+        other => panic!("expected UserPrompt, got {other:?}"),
+    }
+    match &sb.get(1).unwrap().block {
+        RenderBlock::UserPrompt(block) => {
+            assert_eq!(block.prompt_id.as_deref(), Some("p-2"));
+            assert_eq!(
+                block.prompt_index, None,
+                "the foreign prompt's bubble is untouched"
+            );
+        }
+        other => panic!("expected UserPrompt, got {other:?}"),
+    }
+}
 /// The echoed promptIndex belongs to the turn-starting prompt.
 /// An interjection that lands between the local push and the echo (laggy link) must not steal the backfilled index.
 /// The shell never numbers interjections.

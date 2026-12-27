@@ -377,6 +377,9 @@ pub struct AcpUpdateTracker {
     /// When true, the next UserMessageChunk is silently ignored because we already pushed the user prompt entry from `dispatch_send_prompt`.
     /// Reset after one skip.
     skip_next_user_echo: bool,
+    /// Optional scope for the pending echo skip (`expect_user_echo_for`): only an echo owned by this prompt id matches.
+    /// `None` keeps the legacy unscoped skip.
+    skip_next_user_echo_prompt_id: Option<String>,
     /// When true, the next UserMessageChunk is a skill body that follows a skill metadata chunk.
     /// It should be silently absorbed so the raw skill instructions don't appear in scrollback.
     skip_next_skill_body: bool,
@@ -1093,11 +1096,31 @@ impl AcpUpdateTracker {
     /// Call this from `dispatch_send_prompt` after pushing the user entry directly, so the ACP echo doesn't produce a duplicate.
     pub fn expect_user_echo(&mut self) {
         self.skip_next_user_echo = true;
+        self.skip_next_user_echo_prompt_id = None;
+    }
+    /// Scope the pending echo skip to `prompt_id`.
+    ///
+    /// A live echo carrying a different `promptId` is processed normally and leaves the skip armed; a legacy shell echo
+    /// without `promptId` still matches.
+    pub fn expect_user_echo_for(&mut self, prompt_id: &str) {
+        self.skip_next_user_echo = true;
+        self.skip_next_user_echo_prompt_id = Some(prompt_id.to_string());
+    }
+    /// Whether an incoming user echo would be swallowed by the pending skip.
+    fn user_echo_skip_matches(&self, incoming_prompt_id: Option<&str>) -> bool {
+        match (
+            self.skip_next_user_echo_prompt_id.as_deref(),
+            incoming_prompt_id,
+        ) {
+            (None, _) | (_, None) => true,
+            (Some(expected), Some(incoming)) => expected == incoming,
+        }
     }
     /// Reset stale skip state when no local user block was rendered (e.g. the synthetic cron/bash adoption path).
     /// The agent's user-message broadcast then becomes the one source of the user echo instead of being dropped.
     pub fn clear_user_echo_skip(&mut self) {
         self.skip_next_user_echo = false;
+        self.skip_next_user_echo_prompt_id = None;
         self.skip_next_skill_body = false;
     }
     /// Whether [`expect_user_echo`] is pending (subagent replay tests).
@@ -1502,13 +1525,18 @@ impl AcpUpdateTracker {
                 scrollback.finish_running(entry_id);
             }
         }
-        if self.skip_next_user_echo
+        // A scoped skip only swallows the echo of its own prompt; a mismatched echo is processed normally
+        // and leaves the skip armed for its real target.
+        let skip_echo_applies =
+            self.skip_next_user_echo && self.user_echo_skip_matches(meta.prompt_id.as_deref());
+        if skip_echo_applies
             && chunk_meta_flag(&chunk, user_message_chunk_meta::HIDE_FROM_SCROLLBACK)
         {
             return false;
         }
-        if self.skip_next_user_echo {
+        if skip_echo_applies {
             self.skip_next_user_echo = false;
+            self.skip_next_user_echo_prompt_id = None;
             if text.contains("<command-name>") {
                 self.skip_next_skill_body = true;
             }
@@ -1522,13 +1550,26 @@ impl AcpUpdateTracker {
                 .is_replay
                 .then(|| meta.turn_start_ms.or(meta.agent_timestamp_ms))
                 .flatten();
-            if prompt_index.is_some() || replay_ts.is_some() {
+            let incoming_prompt_id = meta.prompt_id.as_deref();
+            if prompt_index.is_some() || replay_ts.is_some() || incoming_prompt_id.is_some() {
                 for idx in (0..scrollback.len()).rev() {
                     if let Some(entry) = scrollback.get_mut(idx)
                         && let RenderBlock::UserPrompt(ref mut block) = entry.block
                     {
                         if block.is_interjection {
                             continue;
+                        }
+                        // A block owned by a different prompt is not this echo's block.
+                        if let (Some(owner), Some(incoming)) =
+                            (block.prompt_id.as_deref(), incoming_prompt_id)
+                            && owner != incoming
+                        {
+                            continue;
+                        }
+                        if let Some(incoming) = incoming_prompt_id
+                            && block.prompt_id.is_none()
+                        {
+                            block.prompt_id = Some(incoming.to_string());
                         }
                         if let Some(pi) = prompt_index
                             && block.prompt_index.is_none()
@@ -1553,9 +1594,9 @@ impl AcpUpdateTracker {
         if let Some(segments) = combined_display_texts_from_chunk(&chunk) {
             let mut last_id = None;
             for seg in &segments {
-                last_id = Some(scrollback.push_block(RenderBlock::UserPrompt(
-                    crate::scrollback::blocks::UserPromptBlock::new(seg.clone()),
-                )));
+                let mut block = crate::scrollback::blocks::UserPromptBlock::new(seg.clone());
+                block.prompt_id = meta.prompt_id.clone();
+                last_id = Some(scrollback.push_block(RenderBlock::UserPrompt(block)));
             }
             if let (Some(pi), Some(id)) = (prompt_index, last_id)
                 && let Some(entry) = scrollback.get_by_id_mut(id)
@@ -1634,6 +1675,7 @@ impl AcpUpdateTracker {
             }
         };
         block.prompt_index = prompt_index;
+        block.prompt_id = meta.prompt_id.clone();
         let entry_id = scrollback.push_block(RenderBlock::UserPrompt(block));
         let ts_ms = meta.turn_start_ms.or(meta.agent_timestamp_ms);
         if let Some(ms) = ts_ms

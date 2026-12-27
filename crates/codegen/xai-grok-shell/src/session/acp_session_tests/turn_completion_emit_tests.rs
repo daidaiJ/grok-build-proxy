@@ -1034,6 +1034,55 @@ async fn removed_from_queue_completion_emits_no_turn_completed() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn interjected_completion_emits_no_turn_completed() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) =
+                mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+            let (persistence_tx, mut persistence_rx) = mpsc::unbounded_channel::<PersistenceMsg>();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+
+            *actor
+                .current_prompt_id
+                .lock()
+                .expect("current_prompt_id mutex poisoned") = Some("p-interjected".to_string());
+            let (item, _rx) = pending_input("p-interjected");
+            {
+                let mut state = actor.state.lock().await;
+                state.running_task = Some(running_task_stub("p-interjected"));
+                state.pending_inputs.push_back(item);
+            }
+
+            // An interjected queued prompt never started a turn either, so it must emit no durable terminal
+            actor
+                .handle_completion(
+                    "p-interjected".to_string(),
+                    TurnEpoch::default(),
+                    &completion_identity(&actor),
+                    Ok(PromptTurnOk {
+                        stop_reason: acp::StopReason::Cancelled,
+                        total_tokens: 0,
+                        turn_snapshot: None,
+                        completion_kind: PromptCompletionKind::Interjected,
+                        structured_output: None,
+                        usage: None,
+                        tool_overrides: None,
+                    }),
+                    Some(0),
+                )
+                .await;
+
+            let msgs = drain_persistence(&mut persistence_rx);
+            assert!(
+                turn_completed_fields(&msgs).is_none(),
+                "an Interjected completion never ran a turn and must emit no terminal"
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn unknown_prompt_completion_emits_no_turn_completed() {
     let local = tokio::task::LocalSet::new();
     local

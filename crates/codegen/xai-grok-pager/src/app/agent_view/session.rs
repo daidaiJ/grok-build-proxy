@@ -447,6 +447,8 @@ impl AgentView {
             send_now_awaiting_confirm: None,
             send_now_painted_blocks: std::collections::HashMap::new(),
             send_now_echo_pending: std::collections::HashMap::new(),
+            awaiting_interjection_claims: std::collections::VecDeque::new(),
+            handled_interjection_ids: std::collections::VecDeque::new(),
             follow_without_jump_prompt_id: None,
             plugin_cta: PluginCtaState::default(),
             follow_ups: None,
@@ -626,6 +628,8 @@ impl AgentView {
         self.send_now_awaiting_confirm = None;
         self.send_now_painted_blocks.clear();
         self.send_now_echo_pending.clear();
+        self.awaiting_interjection_claims.clear();
+        self.handled_interjection_ids.clear();
         self.workflow_blocks.clear();
         self.workflow_run_revisions.clear();
         self.cleared_workflow_runs.clear();
@@ -753,6 +757,11 @@ impl AgentView {
         self.prompt_ack = None;
         self.cancel_latency = None;
         self.session.start_turn(&mut self.scrollback);
+        // `start_turn` arms the legacy unscoped skip; scope it to the starting prompt so a stray echo
+        // for another prompt is rendered instead of consumed, and this prompt's own echo still dedups.
+        if let Some(prompt_id) = starting_prompt_id {
+            self.session.tracker.expect_user_echo_for(prompt_id);
+        }
     }
     /// Locally originated prompt or ExecutePlan turn. `note_self` is idempotent.
     pub(crate) fn begin_local_turn(&mut self, prompt_id: &str) {

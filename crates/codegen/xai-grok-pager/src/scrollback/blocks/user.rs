@@ -91,6 +91,9 @@ pub struct UserPromptBlock {
     /// Renders identically to a typed prompt but is excluded from shell prompt-index bookkeeping.
     /// The shell numbers only turn-starting prompts, so counting interjections would skew the positional prompt-to-entry mapping rewind uses.
     pub is_interjection: bool,
+    /// Owning prompt id (`promptId`), when known. Lets attribution and interjection claims match the exact block
+    /// without falling back to text; `None` marks a legacy/unowned block that stays claimable by text.
+    pub prompt_id: Option<String>,
     pub prompt_index: Option<usize>,
     /// Sanitized byte ranges into `text` rendered in the skill accent color (recognized `/command` tokens).
     /// Empty means plain prompt styling.
@@ -105,6 +108,7 @@ impl UserPromptBlock {
             is_bash: false,
             is_cron: false,
             is_interjection: false,
+            prompt_id: None,
             prompt_index: None,
             skill_token_ranges: Vec::new(),
         }
@@ -120,6 +124,7 @@ impl UserPromptBlock {
             is_bash: true,
             is_cron: false,
             is_interjection: false,
+            prompt_id: None,
             prompt_index: None,
             skill_token_ranges: Vec::new(),
         }
@@ -143,6 +148,7 @@ impl UserPromptBlock {
             is_bash: false,
             is_cron: false,
             is_interjection: false,
+            prompt_id: None,
             prompt_index: None,
             skill_token_ranges,
         }
@@ -158,6 +164,7 @@ impl UserPromptBlock {
             is_bash: false,
             is_cron: false,
             is_interjection: false,
+            prompt_id: None,
             prompt_index: None,
             skill_token_ranges,
         }
@@ -169,6 +176,7 @@ impl UserPromptBlock {
             is_bash: false,
             is_cron: true,
             is_interjection: false,
+            prompt_id: None,
             prompt_index: None,
             skill_token_ranges: Vec::new(),
         }
@@ -180,6 +188,7 @@ impl UserPromptBlock {
             is_bash: false,
             is_cron: false,
             is_interjection: true,
+            prompt_id: None,
             prompt_index: None,
             skill_token_ranges: Vec::new(),
         }

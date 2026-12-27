@@ -2578,6 +2578,38 @@
         );
     }
 
+    /// A self-originated painted Send Now row vanishing from a queue broadcast waits for its
+    /// PromptResponse / interjection verdict instead of being retired by the broadcast.
+    #[test]
+    fn queue_changed_keeps_self_originated_painted_block_for_adjudication() {
+        let mut app = make_app_with_agent("sess-1");
+        assert!(handle_ext_notification(
+            &queue_changed_ext("sess-1", &["p1"]),
+            &mut app
+        ));
+        let block_entry = {
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.session.state = AgentState::TurnRunning;
+            agent.session.current_prompt_id = Some("p-running".into());
+            agent.note_self_originated_prompt("p1");
+            crate::app::dispatch::arm_send_now_and_paint(agent, "p1", None);
+            agent.send_now_painted_blocks["p1"].0
+        };
+        assert!(handle_ext_notification(
+            &queue_changed_ext("sess-1", &[]),
+            &mut app
+        ));
+        let agent = test_agent(&app, AgentId(0));
+        assert!(
+            agent.send_now_painted_blocks.contains_key("p1"),
+            "a self-originated painted prompt is adjudicated by its PromptResponse / interjection claim"
+        );
+        assert!(
+            agent.scrollback.index_of_id(block_entry).is_some(),
+            "its painted block must stay in place for the claim"
+        );
+    }
+
     /// Put a view in the state its local drain leaves behind: a running turn for `pid` with its acknowledgment watch armed.
     fn arm_prompt_ack(agent: &mut AgentView, pid: &str) {
         agent.session.state = AgentState::TurnRunning;

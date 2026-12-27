@@ -1478,10 +1478,21 @@ impl acp::Agent for MvpAgent {
                 acp::Error::internal_error().data("session failed to respond")
             })?;
         await_turn_span.close();
-        let removed_from_queue = matches!(
+        let interjected_from_queue = matches!(
             &stop_result,
-            Ok(ok) if matches!(ok.completion_kind, crate::session::commands::PromptCompletionKind::RemovedFromQueue)
+            Ok(ok) if matches!(
+                ok.completion_kind,
+                crate::session::commands::PromptCompletionKind::Interjected
+            )
         );
+        let removed_from_queue = interjected_from_queue
+            || matches!(
+                &stop_result,
+                Ok(ok) if matches!(
+                    ok.completion_kind,
+                    crate::session::commands::PromptCompletionKind::RemovedFromQueue
+                )
+            );
         let capture = trace_context.is_some() && !removed_from_queue
             && stop_result.is_ok();
         let turn_end_capture: Option<TurnEndCapture> = capture
@@ -1497,13 +1508,7 @@ impl acp::Agent for MvpAgent {
             .as_ref()
             .ok()
             .and_then(|ok| ok.tool_overrides.clone());
-        if matches!(
-            stop_result,
-            Ok(crate::session::commands::PromptTurnOk {
-                completion_kind: crate::session::commands::PromptCompletionKind::RemovedFromQueue,
-                ..
-            })
-        ) {
+        if removed_from_queue {
             let meta = build_prompt_response_meta(PromptResponseMetaArgs {
                 session_id: &arguments.session_id.to_string(),
                 prompt_id: &prompt_id,
@@ -1519,6 +1524,7 @@ impl acp::Agent for MvpAgent {
                 completion_kind: Some(
                     crate::session::commands::REMOVED_FROM_QUEUE_KIND.to_string(),
                 ),
+                interjected: Some(interjected_from_queue),
             });
             return Ok(
                 acp::PromptResponse::new(acp::StopReason::Cancelled)
@@ -1764,6 +1770,7 @@ impl acp::Agent for MvpAgent {
                                     structured_output,
                                     tool_overrides: applied_tool_overrides,
                                     completion_kind: None,
+                                    interjected: None,
                                 })
                                 .as_object()
                                 .cloned(),

@@ -468,6 +468,10 @@ pub(crate) struct PromptResponseMeta {
     /// `None` for a turn that actually ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completion_kind: Option<String>,
+    /// Whether that queued prompt was merged into the running turn as a mid-turn interjection.
+    /// Only set beside `completionKind = "removedFromQueue"`; lets newer clients keep the painted user block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interjected: Option<bool>,
 }
 /// A struct (not positional args) so call sites are self-documenting and adding a field can't silently reorder an existing one.
 pub(crate) struct PromptResponseMetaArgs<'a> {
@@ -483,6 +487,7 @@ pub(crate) struct PromptResponseMetaArgs<'a> {
     pub structured_output: Option<Result<serde_json::Value, String>>,
     pub tool_overrides: Option<xai_grok_sampling_types::ToolOverrides>,
     pub completion_kind: Option<String>,
+    pub interjected: Option<bool>,
 }
 /// Includes baseline session/prompt/model identifiers plus optional per-turn token counts from the most recent `TokenUsage`.
 pub(crate) fn build_prompt_response_meta(
@@ -501,6 +506,7 @@ pub(crate) fn build_prompt_response_meta(
         structured_output,
         tool_overrides,
         completion_kind,
+        interjected,
     } = args;
     let (structured_output, structured_output_error) = match structured_output {
         Some(Ok(value)) => (Some(value), None),
@@ -525,6 +531,7 @@ pub(crate) fn build_prompt_response_meta(
         structured_output_error,
         tool_overrides,
         completion_kind,
+        interjected,
     };
     serde_json::to_value(meta).expect("PromptResponseMeta is always serializable")
 }

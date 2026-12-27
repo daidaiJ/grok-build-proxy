@@ -723,26 +723,63 @@ fn handle_interjection(notif: &acp::ExtNotification, app: &mut AppView) -> bool 
         return false;
     };
     if let Some(iid) = interjection_id {
+        // Duplicate broadcasts are idempotent: the first one already converted or pushed this interjection.
+        if agent.already_handled_interjection(iid) {
+            return false;
+        }
         if agent.self_interjection_ids.remove(iid) {
             agent.interjection_painted_blocks.remove(iid);
             agent.interjection_retry_images.remove(iid);
+            agent.note_handled_interjection(iid);
             return false;
         }
-        if agent.is_self_originated_prompt(iid)
-            && let Some((entry_id, _)) = agent.send_now_painted_blocks.remove(iid)
+        // A send-now / queued prompt merged into the running turn: clean this id's send-now bookkeeping and
+        // convert the block it owns in place (painted send-now block preferred, else the scrollback block
+        // stamped with this prompt id). No text fallback: a same-text foreign prompt must not be claimed.
+        let painted_id = agent
+            .send_now_painted_blocks
+            .remove(iid)
+            .map(|(entry_id, _)| entry_id);
+        agent.send_now_echo_pending.remove(iid);
+        agent.take_awaiting_interjection_claim(iid);
+        if agent.send_now_awaiting_confirm.as_deref() == Some(iid) {
+            agent.send_now_awaiting_confirm = None;
+        }
+        agent.clear_send_now_expectation_for(iid);
+        let target_id = painted_id
+            .filter(|id| agent.scrollback.index_of_id(*id).is_some())
+            .or_else(|| {
+                (0..agent.scrollback.len()).rev().find_map(|idx| {
+                    let entry = agent.scrollback.entry(idx)?;
+                    match &entry.block {
+                        RenderBlock::UserPrompt(ub) if ub.prompt_id.as_deref() == Some(iid) => {
+                            Some(entry.id)
+                        }
+                        _ => None,
+                    }
+                })
+            });
+        let mut converted = false;
+        if let Some(entry_id) = target_id
+            && let Some(index) = agent.scrollback.index_of_id(entry_id)
+            && let Some(entry) = agent.scrollback.entry_mut(index)
+            && let RenderBlock::UserPrompt(block) = &mut entry.block
         {
-            agent.send_now_echo_pending.remove(iid);
-            agent.clear_send_now_expectation();
-            if let Some(index) = agent.scrollback.index_of_id(entry_id)
-                && let Some(RenderBlock::UserPrompt(block)) = agent
-                    .scrollback
-                    .entry_mut(index)
-                    .map(|entry| &mut entry.block)
-            {
-                block.is_interjection = true;
+            block.is_interjection = true;
+            if block.prompt_id.is_none() {
+                block.prompt_id = Some(iid.to_string());
             }
+            converted = true;
+        }
+        if converted {
+            agent.note_handled_interjection(iid);
             return false;
         }
+        agent
+            .scrollback
+            .push_block(RenderBlock::interjection_prompt(text).with_prompt_id(iid));
+        agent.note_handled_interjection(iid);
+        return is_active;
     }
     agent
         .scrollback

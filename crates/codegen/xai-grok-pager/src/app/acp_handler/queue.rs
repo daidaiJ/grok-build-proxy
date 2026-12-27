@@ -245,6 +245,10 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
                         // Its row legitimately vanishes the instant the shell converts the Send Now into an interjection
                         // Keep it in place for `handle_interjection` to convert; retiring it would drop and re-push it at the end
                         && !agent.is_send_now_awaiting_interjection_claim(pid)
+                        // Self-originated painted prompts are adjudicated by the prompt's own PromptResponse
+                        // (`interjected` / removed) or the interjection broadcast; a queue broadcast alone
+                        // must not retire them early (it would drop and re-push the bubble at the scrollback end)
+                        && !agent.is_self_originated_prompt(pid)
                 })
                 .cloned()
                 .collect();
@@ -394,7 +398,7 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
                             running_text.as_deref(),
                         );
                     if will_render_own_block && let Some(agent) = app.agents.get_mut(&aid) {
-                        agent.session.tracker.expect_user_echo();
+                        agent.session.tracker.expect_user_echo_for(&pid);
                     }
                     tracing::debug!(
                         target: "qtrace",
