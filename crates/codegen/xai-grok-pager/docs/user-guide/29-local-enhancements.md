@@ -326,7 +326,11 @@ current `cached / prompt` ratio is compared with the previous request of the
 same session. A request is flagged when the previous hit rate was at least 90%
 and either cached tokens dropped by 20k or more, or the hit rate fell by 30
 points or more. The reason is classified as `model_switch` (the model changed),
-`history_rewrite` (the prompt got smaller), or `unknown`. Records go to
+`history_rewrite` (the prompt got smaller), `new_turn_cold`, `idle_expiry`,
+`dilution` (cached tokens did not drop, the prompt only diluted the ratio), or
+`unknown`. Degenerate samples with `prompt_tokens=0` are skipped and do not
+replace the session anchor. Records carry `cachedDropTokens` (old rows default
+to 0), go to
 `~/.grok/cache/cache-breaks.jsonl`, a `session.cache_break` event carries the
 same numbers to `unified.jsonl`, and `/stats` adds a line such as
 `cache breaks 2 · unexplained 1 · uncached after break 220k`. Detection only

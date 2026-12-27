@@ -229,6 +229,9 @@ impl SessionActor {
             return false;
         };
         let estimated_total = self.chat_state_handle.get_estimated_total_tokens().await;
+        if single_pass_full_history_fits(estimated_total, cw) {
+            return false;
+        }
         let threshold = self.compaction.threshold_percent.get() as u64;
         let start_pct = threshold.saturating_sub(prefire_lead_percent());
         xai_token_estimation::exceeds_threshold(estimated_total, cw, start_pct as u8)
@@ -357,8 +360,24 @@ impl SessionActor {
         &self,
         user_context: Option<&str>,
         strips_reasoning: bool,
+        prefer_single_pass: bool,
+        estimated_total_tokens: u64,
+        context_window: u64,
     ) -> Option<CompactOutput> {
         if !self.two_pass_active() {
+            return None;
+        }
+        if prefer_single_pass {
+            if let Some(handle) = self.compaction.prefire.take_handle() {
+                handle.abort();
+            }
+            self.compaction.prefire.clear();
+            tracing::info!(
+                target: "two_pass",
+                estimated_total_tokens,
+                context_window,
+                "two_pass: full history + output reserve fits window; preferring single-pass (cache aligned)"
+            );
             return None;
         }
         let mut prefire_waited_ms = 0u64;
@@ -457,6 +476,16 @@ fn fitted_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
     xai_chat_state::compaction_utils::effective_compaction_context_window(context_window)
         .saturating_sub(SUMMARY_BUDGET_RESERVE_TOKENS)
         .saturating_sub(tool_tokens)
+}
+/// Whether a full-history single-pass compaction fits with room for the summary
+/// output. When it does, appending the instruction at the tail keeps the
+/// main-request prefix cache alive, so two-pass (prefire pass-1 plus an uncached
+/// pass-2) is skipped and reserved for window-tight fallback.
+fn single_pass_full_history_fits(estimated_total_tokens: u64, context_window: u64) -> bool {
+    let window = xai_chat_state::compaction_utils::effective_compaction_context_window(
+        context_window,
+    );
+    estimated_total_tokens.saturating_add(SUMMARY_BUDGET_RESERVE_TOKENS) <= window
 }
 /// Whether an empty/thinking-only compaction response is plausibly caused by the
 /// input pressing against the window (no room left for summary output).
@@ -1251,8 +1280,16 @@ impl SessionActor {
         let mut request_turns = simplified_messages.clone();
         let mut input_overflow_rejections: u32 = 0;
         let mut window_squeeze_attempted = false;
+        let prefer_single_pass = input_stage == CompactInputStage::Verbatim
+            && single_pass_full_history_fits(tokens_before, context_window);
         let two_pass_output = self
-            .try_two_pass_pass2_apply(user_context.as_deref(), summary_strips_reasoning)
+            .try_two_pass_pass2_apply(
+                user_context.as_deref(),
+                summary_strips_reasoning,
+                prefer_single_pass,
+                tokens_before,
+                context_window,
+            )
             .await;
         let two_pass_used = two_pass_output.is_some();
         let mut compact_summary: Option<String> =

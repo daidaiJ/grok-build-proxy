@@ -1,6 +1,6 @@
 use super::{
     CompactInputStage, SUMMARY_BUDGET_RESERVE_TOKENS, fitted_input_budget, lossy_input_budget,
-    start_verbatim_compact_turns, window_squeeze_shrink_needed,
+    single_pass_full_history_fits, start_verbatim_compact_turns, window_squeeze_shrink_needed,
 };
 use xai_chat_state::estimate_conversation_tokens;
 use xai_grok_sampling_types::ConversationItem;
@@ -30,6 +30,25 @@ fn window_squeeze_shrink_only_applies_under_window_pressure() {
     assert!(!window_squeeze_shrink_needed(50_000, 128_000, 5_000));
     assert!(window_squeeze_shrink_needed(100_000, 128_000, 5_000));
     assert!(window_squeeze_shrink_needed(240_000, 0, 5_000));
+}
+
+#[test]
+fn single_pass_preferred_when_full_history_plus_reserve_fits() {
+    // 400k window with a ~290k measured context leaves enough room for the
+    // prompt/output reserve, so the cached full-history single pass wins.
+    assert!(single_pass_full_history_fits(290_000, 400_000));
+    assert!(single_pass_full_history_fits(
+        400_000 - SUMMARY_BUDGET_RESERVE_TOKENS,
+        400_000
+    ));
+    // One token over the reserve boundary falls back to two-pass.
+    assert!(!single_pass_full_history_fits(
+        400_000 - SUMMARY_BUDGET_RESERVE_TOKENS + 1,
+        400_000
+    ));
+    // Unknown windows resolve to the 262k conservative fallback.
+    assert!(single_pass_full_history_fits(200_000, 0));
+    assert!(!single_pass_full_history_fits(240_000, 0));
 }
 
 #[test]

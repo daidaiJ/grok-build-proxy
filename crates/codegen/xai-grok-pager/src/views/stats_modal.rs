@@ -502,8 +502,11 @@ pub(crate) fn cache_break_summary_text(
     breaks: &[xai_grok_tools::cache_break::CacheBreakRecord],
     since_ms: u64,
 ) -> Option<String> {
-    let in_window: Vec<&xai_grok_tools::cache_break::CacheBreakRecord> =
-        breaks.iter().filter(|r| r.ts_unix_ms >= since_ms).collect();
+    let in_window: Vec<&xai_grok_tools::cache_break::CacheBreakRecord> = breaks
+        .iter()
+        .filter(|r| r.ts_unix_ms >= since_ms)
+        .filter(|r| r.reason != xai_grok_tools::cache_break::CacheBreakReason::Dilution)
+        .collect();
     if in_window.is_empty() {
         return None;
     }
@@ -1294,6 +1297,7 @@ mod tests {
             turn_id: Some(1),
             cached_before: 110_000,
             cached_after: 10_000,
+            cached_drop_tokens: 100_000,
             hit_rate_before: 0.98,
             hit_rate_after: 0.08,
             reason,
@@ -1301,12 +1305,17 @@ mod tests {
         let breaks = vec![
             record(CacheBreakReason::Unknown),
             record(CacheBreakReason::ModelSwitch),
+            record(CacheBreakReason::Dilution),
         ];
         let text = cache_break_summary_text(&breaks, 0).expect("summary");
         assert!(text.contains("cache breaks 2"), "{text}");
         assert!(text.contains("unexplained 1"), "{text}");
         assert!(text.contains("uncached after break 220k"), "{text}");
         assert!(cache_break_summary_text(&breaks, 2_000).is_none());
+        assert!(
+            cache_break_summary_text(&[record(CacheBreakReason::Dilution)], 0).is_none(),
+            "dilution rows alone are not cache breaks"
+        );
     }
 
     #[test]

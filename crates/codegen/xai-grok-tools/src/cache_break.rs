@@ -56,6 +56,8 @@ pub enum CacheBreakReason {
     NewTurnCold,
     /// First request after a gap long enough for the provider cache to expire.
     IdleExpiry,
+    /// Cached tokens did not drop; a fast-growing prompt diluted the hit rate.
+    Dilution,
     Unknown,
 }
 
@@ -66,6 +68,7 @@ impl CacheBreakReason {
             Self::HistoryRewrite => "history_rewrite",
             Self::NewTurnCold => "new_turn_cold",
             Self::IdleExpiry => "idle_expiry",
+            Self::Dilution => "dilution",
             Self::Unknown => "unknown",
         }
     }
@@ -93,6 +96,9 @@ pub struct CacheBreakRecord {
     pub turn_id: Option<u64>,
     pub cached_before: u64,
     pub cached_after: u64,
+    /// Cached tokens lost relative to the previous request; old rows are 0.
+    #[serde(default)]
+    pub cached_drop_tokens: u64,
     pub hit_rate_before: f64,
     pub hit_rate_after: f64,
     pub reason: CacheBreakReason,
@@ -116,7 +122,10 @@ pub fn evaluate(
     same_turn: bool,
     gap_ms: u64,
 ) -> Option<CacheBreakReason> {
-    if prev.prompt_tokens == 0 || prev.hit_rate() < MIN_PREV_HIT_RATE {
+    if prev.prompt_tokens == 0
+        || curr.prompt_tokens == 0
+        || prev.hit_rate() < MIN_PREV_HIT_RATE
+    {
         return None;
     }
     let cached_drop = prev.cached_tokens.saturating_sub(curr.cached_tokens);
@@ -126,6 +135,10 @@ pub fn evaluate(
     }
     if prev_model != model {
         return Some(CacheBreakReason::ModelSwitch);
+    }
+    if curr.cached_tokens >= prev.cached_tokens {
+        // No cached prefix was lost: the hit rate fell only because the prompt grew.
+        return Some(CacheBreakReason::Dilution);
     }
     if curr.prompt_tokens < prev.prompt_tokens {
         return Some(CacheBreakReason::HistoryRewrite);
@@ -162,6 +175,12 @@ pub fn observe(
     turn_id: u64,
     now_unix_ms: u64,
 ) -> Option<CacheBreakRecord> {
+    if prompt_tokens == 0 {
+        // Degenerate sample (e.g. provider omitted usage): skip it without
+        // replacing the session anchor so the next real request still compares
+        // against the last valid one.
+        return None;
+    }
     let curr = CacheTurn {
         prompt_tokens,
         cached_tokens,
@@ -203,6 +222,7 @@ pub fn observe(
         turn_id: Some(turn_id),
         cached_before: prev_turn.cached_tokens,
         cached_after: cached_tokens,
+        cached_drop_tokens: prev_turn.cached_tokens.saturating_sub(cached_tokens),
         hit_rate_before: prev_turn.hit_rate(),
         hit_rate_after: curr.hit_rate(),
         reason,
@@ -246,7 +266,7 @@ pub fn append(grok_home: &Path, record: &CacheBreakRecord) {
     let kept: Vec<String> = content
         .lines()
         .filter_map(|line| serde_json::from_str::<CacheBreakRecord>(line).ok())
-        .filter(|r| r.ts_unix_ms >= cutoff)
+        .filter(|r| r.prompt_tokens > 0 && r.ts_unix_ms >= cutoff)
         .filter_map(|r| serde_json::to_string(&r).ok())
         .collect();
     let mut tmp = path.clone();
@@ -276,6 +296,7 @@ pub fn load(grok_home: Option<&Path>) -> Vec<CacheBreakRecord> {
     content
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|r: &CacheBreakRecord| r.prompt_tokens > 0)
         .collect()
 }
 
@@ -364,6 +385,27 @@ mod tests {
     }
 
     #[test]
+    fn zero_prompt_sample_is_never_a_break_and_never_replaces_the_anchor() {
+        let prev = turn(100_000, 98_000);
+        assert_eq!(
+            evaluate(prev, turn(0, 0), "m", "m", true, 1_000),
+            None,
+            "a degenerate zero-prompt sample must not be classified"
+        );
+        assert_eq!(observe("s-zero", "m", 0, 0, 1, 1_000), None);
+    }
+
+    #[test]
+    fn cached_growth_with_prompt_dilution_is_not_a_real_cliff() {
+        let prev = turn(34_000, 30_700); // 90.3% hit rate
+        let curr = turn(82_900, 33_800); // 40.8% hit rate, cached grew
+        assert_eq!(
+            evaluate(prev, curr, "m", "m", true, 1_000),
+            Some(CacheBreakReason::Dilution)
+        );
+    }
+
+    #[test]
     fn record_serializes_camel_case_and_counts_uncached_tokens() {
         let record = CacheBreakRecord {
             ts_unix_ms: 1,
@@ -376,6 +418,7 @@ mod tests {
             turn_id: Some(3),
             cached_before: 98_000,
             cached_after: 10_000,
+            cached_drop_tokens: 88_000,
             hit_rate_before: 0.98,
             hit_rate_after: 0.08,
             reason: CacheBreakReason::Unknown,
@@ -383,6 +426,51 @@ mod tests {
         assert_eq!(record.uncached_tokens(), 110_000);
         let json = serde_json::to_string(&record).unwrap();
         assert!(json.contains("\"sessionId\":\"s\""), "{json}");
+        assert!(json.contains("\"cachedDropTokens\":88000\""), "{json}");
         assert!(json.contains("\"reason\":\"unknown\""), "{json}");
+    }
+
+    #[test]
+    fn old_records_without_cached_drop_tokens_still_load() {
+        let legacy = r#"{
+            "tsUnixMs": 1,
+            "sessionId": "s",
+            "modelId": "m",
+            "promptTokens": 120000,
+            "previousPromptTokens": 100000,
+            "promptDelta": 20000,
+            "gapMs": 1500,
+            "turnId": 3,
+            "cachedBefore": 98000,
+            "cachedAfter": 10000,
+            "hitRateBefore": 0.98,
+            "hitRateAfter": 0.08,
+            "reason": "unknown"
+        }"#;
+        let record: CacheBreakRecord = serde_json::from_str(legacy).expect("legacy row parses");
+        assert_eq!(record.cached_drop_tokens, 0);
+        assert_eq!(record.reason, CacheBreakReason::Unknown);
+    }
+
+    #[test]
+    fn load_skips_legacy_zero_prompt_rows() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let home = std::env::temp_dir().join(format!(
+            "cache-break-load-{}-{unique}",
+            std::process::id()
+        ));
+        let path = cache_break_path(&home);
+        std::fs::create_dir_all(path.parent().expect("cache dir")).expect("mkdir");
+        let zero_prompt = r#"{"tsUnixMs":1,"sessionId":"s","modelId":"m","promptTokens":0,"cachedBefore":100000,"cachedAfter":0,"hitRateBefore":0.9,"hitRateAfter":0.0,"reason":"history_rewrite"}"#;
+        let normal = r#"{"tsUnixMs":2,"sessionId":"s","modelId":"m","promptTokens":100000,"previousPromptTokens":100000,"promptDelta":0,"gapMs":1000,"cachedBefore":95000,"cachedAfter":70000,"hitRateBefore":0.95,"hitRateAfter":0.7,"reason":"unknown"}"#;
+        std::fs::write(&path, format!("{zero_prompt}\n{normal}\n")).expect("write");
+        let rows = load(Some(&home));
+        assert_eq!(rows.len(), 1, "zero-prompt row must be skipped");
+        assert_eq!(rows[0].prompt_tokens, 100_000);
+        assert_eq!(rows[0].cached_drop_tokens, 0);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

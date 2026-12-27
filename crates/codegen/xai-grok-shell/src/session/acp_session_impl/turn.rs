@@ -3802,6 +3802,7 @@ impl SessionActor {
                             "turn_id": record.turn_id,
                             "cached_before": record.cached_before,
                             "cached_after": record.cached_after,
+                            "cached_drop_tokens": record.cached_drop_tokens,
                             "hit_rate_before": record.hit_rate_before,
                             "hit_rate_after": record.hit_rate_after,
                             "reason": record.reason.as_str(),

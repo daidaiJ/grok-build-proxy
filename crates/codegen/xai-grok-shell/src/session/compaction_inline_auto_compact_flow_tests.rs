@@ -477,6 +477,33 @@ async fn suppression_gates_prefire_two_pass() {
         })
         .await;
 }
+/// When full history plus the output reserve fits, single-pass keeps the
+/// main-request prefix cache; prefire pass-1 must not spend an extra request.
+#[tokio::test(flavor = "current_thread")]
+async fn prefire_skipped_when_single_pass_fits_full_history() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            // 160k of 200k is inside the 85%(-10)=75% prefire band on paper, but
+            // 160k + 32k output reserve still fits, so single-pass wins.
+            let actor = create_test_actor(160_000, 200_000, 85, gateway_tx, persistence_tx).await;
+            assert!(
+                !actor.should_prefire_two_pass().await,
+                "prefire must be skipped while the full-history single pass fits"
+            );
+            // 180k + 32k reserve exceeds the 200k window: keep the two-pass fallback.
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let tight = create_test_actor(180_000, 200_000, 85, gateway_tx, persistence_tx).await;
+            assert!(
+                tight.should_prefire_two_pass().await,
+                "window-tight compaction must still arm prefire fallback"
+            );
+        })
+        .await;
+}
 /// A model switch clears suppression the switch (or the fresh budget-driven trigger) can resolve — sticky size/schema and a stale per-turn `other` — so the gates re-evaluate against the new window.
 /// Account-state credit/auth is covered by `model_switch_keeps_account_state_suppression`.
 #[tokio::test(flavor = "current_thread")]
