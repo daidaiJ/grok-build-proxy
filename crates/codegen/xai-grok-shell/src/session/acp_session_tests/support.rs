@@ -1307,6 +1307,7 @@ pub(crate) fn test_compaction_config(
         last_compact_post_tokens: std::cell::Cell::new(0),
         last_idle_wait_compact_at: std::cell::Cell::new(None),
         last_idle_wait_compact_tokens: std::cell::Cell::new(0),
+        read_ledger: Default::default(),
         cancel: Default::default(),
     }
 }

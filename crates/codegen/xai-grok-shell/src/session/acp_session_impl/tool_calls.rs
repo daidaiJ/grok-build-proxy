@@ -3252,6 +3252,7 @@ impl SessionActor {
             model_output_override,
         } = args;
         let (mut result, mut tool_layer_images) = drained.into_parts();
+        self.record_read_ledger(&result.output, tool_parsed_args);
         let consumed_ids =
             xai_grok_tools::reminders::task_completion::consumed_completion_ids(&result.output);
         if !consumed_ids.is_empty() {

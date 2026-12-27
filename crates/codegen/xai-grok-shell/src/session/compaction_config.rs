@@ -194,6 +194,8 @@ pub(crate) struct CompactionConfig {
     /// LOCAL(idle-wait): one wait-triggered compact per cooldown/growth window.
     pub last_idle_wait_compact_at: std::cell::Cell<Option<std::time::Instant>>,
     pub last_idle_wait_compact_tokens: std::cell::Cell<u64>,
+    /// Session-scoped read ledger feeding post-compaction file restore.
+    pub read_ledger: crate::session::read_ledger::ReadLedger,
 }
 
 impl CompactionConfig {

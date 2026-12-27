@@ -359,6 +359,7 @@ async fn execute_inner(
 
     match result {
         Ok(tool_result) => {
+            session.record_read_ledger(&tool_result.output, &prepared.parsed_args);
             let tool_failed = is_tool_error_result(&tool_result.output);
             let error_family = tool_failed.then(|| {
                 super::super::loop_detect::classify_error_family(

@@ -1937,6 +1937,7 @@ pub(crate) async fn spawn_session_actor(
             last_compact_post_tokens: std::cell::Cell::new(0),
             last_idle_wait_compact_at: std::cell::Cell::new(None),
             last_idle_wait_compact_tokens: std::cell::Cell::new(0),
+            read_ledger: Default::default(),
             cancel: Default::default(),
         },
         long_reasoning_reminder,

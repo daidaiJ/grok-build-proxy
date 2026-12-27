@@ -78,6 +78,8 @@ pub enum PermissionHandle {
         yolo_pin: Option<&'static str>,
         /// Grep Read-deny globs, carried so subagents inherit the parent's excludes.
         deny_read_globs: Arc<Vec<String>>,
+        /// Compiled static policy for deny-only checks (no prompt), e.g. post-compaction file restore.
+        read_policy: Arc<Option<CompiledPolicy>>,
         /// Concurrent in-flight permission requests.
         /// Shared across handle clones (subagents), so the actor can gauge overlapping requests for telemetry.
         in_flight: Arc<AtomicUsize>,
@@ -263,6 +265,24 @@ impl PermissionHandle {
             PermissionHandle::Actor {
                 deny_read_globs, ..
             } => deny_read_globs.as_ref().clone(),
+        }
+    }
+
+    /// Deny-only read check for background reads such as post-compaction file restore.
+    /// Ask rules return false: this never prompts. Pass `cwd` so relative rules and symlink
+    /// target re-checks resolve like the Read tool.
+    pub fn is_read_denied(&self, path: &str, cwd: Option<&std::path::Path>) -> bool {
+        match self {
+            PermissionHandle::AllowAll => false,
+            PermissionHandle::Actor { read_policy, .. } => read_policy
+                .as_ref()
+                .as_ref()
+                .is_some_and(|policy| {
+                    matches!(
+                        policy.evaluate_with_cwd(&AccessKind::Read(Some(path.to_owned())), cwd),
+                        Some(Decision::Reject(_) | Decision::PolicyDeny(_))
+                    )
+                }),
         }
     }
 
@@ -477,6 +497,9 @@ pub fn spawn_permission_manager_with_pin(
     let in_flight_actor = in_flight.clone();
     let user_prompt_notify = Arc::new(Mutex::new(None::<mpsc::UnboundedSender<()>>));
     let user_prompt_notify_actor = user_prompt_notify.clone();
+    // The actor loop owns the live compiled policy; the handle keeps its own copy for
+    // deny-only background checks (post-compaction file restore) that never prompt.
+    let read_policy = Arc::new(permission_config.clone().map(CompiledPolicy::new));
 
     let _task = tokio::task::spawn_local(async move {
         let client_id_ref = client_identifier.as_deref();
@@ -1500,6 +1523,7 @@ pub fn spawn_permission_manager_with_pin(
             side_query_wired,
             yolo_pin,
             deny_read_globs: Arc::new(deny_read_globs),
+            read_policy,
             in_flight,
             user_prompt_notify,
         },
@@ -2615,6 +2639,7 @@ mod tests {
             side_query_wired: Arc::new(AtomicBool::new(false)),
             yolo_pin: None,
             deny_read_globs: Arc::new(vec![]),
+            read_policy: Arc::new(None),
             in_flight: Arc::new(AtomicUsize::new(0)),
             user_prompt_notify: Arc::new(Mutex::new(None)),
         }

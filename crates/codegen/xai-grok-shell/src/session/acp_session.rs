@@ -1940,6 +1940,7 @@ mod tool_meta_stamp_tests {
                     side_query_wired: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     yolo_pin: None,
                     deny_read_globs: Arc::new(vec![]),
+                    read_policy: Arc::new(None),
                     in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                     user_prompt_notify: Arc::new(parking_lot::Mutex::new(None)),
                 };

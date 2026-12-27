@@ -2120,6 +2120,29 @@ impl SessionActor {
                 None => system_reminder,
             }
         };
+        let prefix_len = if self
+            .compaction
+            .prefix_released
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            0
+        } else {
+            self.startup_hints.inherited_prefix_len.unwrap_or(0)
+        };
+        // LOCAL(compaction-file-restore): re-read the most recent ledger files and splice their
+        // current contents into the compacted reminder so they persist across a cold replay.
+        let restored_files = self
+            .build_restored_files_after_compaction(&conversation, prefix_len)
+            .await;
+        let crate::session::read_ledger::RestoredFiles {
+            section: restored_section,
+            retained_entries: restored_ledger_entries,
+        } = restored_files;
+        let system_reminder = crate::session::helpers::compaction_context::splice_reminder_section(
+            system_reminder,
+            restored_section.as_deref().unwrap_or(""),
+            self.reminder_wrapper_tag(),
+        );
         if let Some(ref recovery_backend) = memory_backend_impl {
             let n = recovery_backend
                 .search_counter
@@ -2338,15 +2361,6 @@ impl SessionActor {
             auto_continue,
             original_user_info,
         );
-        let prefix_len = if self
-            .compaction
-            .prefix_released
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            0
-        } else {
-            self.startup_hints.inherited_prefix_len.unwrap_or(0)
-        };
         let mut compacted_history = if prefix_len == 0 {
             compacted_history
         } else {
@@ -2361,6 +2375,7 @@ impl SessionActor {
         if let Some(anchor) = &relay_anchor {
             xai_chat_state::compaction_relay::ensure_relay_anchor(&mut compacted_history, anchor);
         }
+        self.replace_read_ledger_after_compaction(restored_ledger_entries);
         self.chat_state_handle
             .replace_conversation_for_compaction(compacted_history);
         self.reseed_active_goal_after_compaction().await;
