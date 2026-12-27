@@ -1331,6 +1331,10 @@ fn inspection(id: &str, status: SubagentSnapshotStatus) -> SubagentInspection {
         child_session_id: format!("child-{id}"),
         fork_parent_prompt_id: None,
         resumed_from: None,
+        attempt_id: None,
+        background: false,
+        surface_completion: true,
+        activity: None,
     }
 }
 async fn reconcile_with_inspections(

@@ -211,13 +211,19 @@ pub enum NotificationSource {
     MonitorEvent { task_id: String },
     MonitorCompleted { task_id: String },
     BashTaskCompleted { task_id: String },
+    SubagentStall {
+        task_id: String,
+        attempt_id: Option<String>,
+        progress_seq: u64,
+    },
 }
 impl NotificationSource {
     pub fn task_id(&self) -> &str {
         match self {
             Self::MonitorEvent { task_id }
             | Self::MonitorCompleted { task_id }
-            | Self::BashTaskCompleted { task_id } => task_id,
+            | Self::BashTaskCompleted { task_id }
+            | Self::SubagentStall { task_id, .. } => task_id,
         }
     }
 }

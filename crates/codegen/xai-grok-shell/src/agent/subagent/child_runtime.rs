@@ -33,10 +33,9 @@ impl ChildControl for ShellChildRuntime {
     fn progress(&self) -> Self::ProgressFuture {
         let signals = self.child_signals.clone();
         Box::pin(async move {
-            signals
-                .snapshot()
-                .await
-                .map(|snapshot| SubagentProgress {
+            let activity = signals.subagent_activity();
+            match signals.snapshot().await {
+                Some(snapshot) => SubagentProgress {
                     turn_count: snapshot.turn_count,
                     tool_call_count: snapshot.tool_call_count,
                     tokens_used: snapshot.context_tokens_used,
@@ -44,8 +43,13 @@ impl ChildControl for ShellChildRuntime {
                     context_usage_pct: snapshot.context_window_usage,
                     tools_used: snapshot.tools_used,
                     error_count: snapshot.error_count,
-                })
-                .unwrap_or_default()
+                    activity,
+                },
+                None => SubagentProgress {
+                    activity,
+                    ..SubagentProgress::default()
+                },
+            }
         })
     }
 

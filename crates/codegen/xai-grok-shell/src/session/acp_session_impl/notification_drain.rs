@@ -60,7 +60,8 @@ impl SessionActor {
             .filter_map(|notification| match &notification.source {
                 NotificationSource::BashTaskCompleted { task_id }
                 | NotificationSource::MonitorCompleted { task_id } => Some(task_id.clone()),
-                NotificationSource::MonitorEvent { .. } => None,
+                NotificationSource::MonitorEvent { .. }
+                | NotificationSource::SubagentStall { .. } => None,
             })
             .collect();
         completion_ids.sort();
@@ -78,6 +79,7 @@ impl SessionActor {
                 NotificationSource::MonitorEvent { task_id } => {
                     deferred_ids.contains(task_id.as_str())
                 }
+                NotificationSource::SubagentStall { .. } => false,
             };
             if consume {
                 deferred.push(notification);
@@ -508,6 +510,8 @@ impl SessionActor {
         self: Arc<Self>,
         completion_tx: mpsc::UnboundedSender<super::turn_task::TurnCompletionMsg>,
     ) {
+        self.prune_stale_stall_notifications().await;
+
         // Mid-turn tick: the parent may still be Responding so the idle hook never runs
         // Throttled so InjectNotification does not scan disk on every event
         if self
@@ -554,7 +558,10 @@ impl SessionActor {
 
             drained_task_ids = notifications
                 .iter()
-                .map(|n| n.source.task_id().to_string())
+                .filter_map(|n| match &n.source {
+                    NotificationSource::SubagentStall { .. } => None,
+                    _ => Some(n.source.task_id().to_string()),
+                })
                 .collect();
 
             let (to_surface, dropped) = {
@@ -684,7 +691,8 @@ impl SessionActor {
             .filter_map(|notification| match &notification.source {
                 NotificationSource::MonitorCompleted { task_id } => Some(task_id.as_str()),
                 NotificationSource::MonitorEvent { .. }
-                | NotificationSource::BashTaskCompleted { .. } => None,
+                | NotificationSource::BashTaskCompleted { .. }
+                | NotificationSource::SubagentStall { .. } => None,
             })
             .collect();
         let mut monitor_events: Vec<MonitorEventNotification> = Vec::new();
@@ -716,7 +724,8 @@ impl SessionActor {
                     }
                 }
                 NotificationSource::MonitorCompleted { .. }
-                | NotificationSource::BashTaskCompleted { .. } => {
+                | NotificationSource::BashTaskCompleted { .. }
+                | NotificationSource::SubagentStall { .. } => {
                     sections.push(notification.prompt_blocks.clone());
                 }
             }
@@ -787,6 +796,9 @@ impl SessionActor {
                 NotificationSource::MonitorEvent { task_id } => format!("monitor:{task_id}"),
                 NotificationSource::MonitorCompleted { task_id } => format!("monitor-completed:{task_id}"),
                 NotificationSource::BashTaskCompleted { task_id } => format!("bash:{task_id}"),
+                NotificationSource::SubagentStall { task_id, .. } => {
+                    format!("subagent-stall:{task_id}")
+                }
             }).collect::<Vec<_>>().join(","),
             "Drained pending notifications into single batched turn"
         );
@@ -873,6 +885,10 @@ mod live_orphan_hook_tests {
             child_session_id: format!("child-{id}"),
             fork_parent_prompt_id: None,
             resumed_from: None,
+            attempt_id: None,
+            background: false,
+            surface_completion: true,
+            activity: None,
         }
     }
 

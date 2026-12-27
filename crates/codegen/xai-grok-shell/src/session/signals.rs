@@ -5,6 +5,7 @@
 //! Uses a channel-based actor pattern to avoid locks.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -580,6 +581,7 @@ pub enum SignalEvent {
 #[derive(Clone)]
 pub struct SessionSignalsHandle {
     tx: mpsc::UnboundedSender<SignalEvent>,
+    subagent_activity: Arc<super::subagent_activity::SubagentActivityTracker>,
 }
 
 impl SessionSignalsHandle {
@@ -955,6 +957,54 @@ impl SessionSignalsHandle {
     pub fn shutdown(&self) {
         let _ = self.tx.send(SignalEvent::Shutdown);
     }
+
+    // === Subagent activity (stall detection) ===
+
+    pub(crate) fn subagent_activity(
+        &self,
+    ) -> xai_grok_tools::implementations::grok_build::task::types::SubagentActivity {
+        self.subagent_activity.snapshot()
+    }
+
+    pub(crate) fn record_subagent_model_request(&self) {
+        self.subagent_activity.model_request();
+    }
+
+    pub(crate) fn record_subagent_model_response(&self) {
+        self.subagent_activity.model_response();
+    }
+
+    pub(crate) fn subagent_tool_activity_guard(
+        &self,
+        tool_call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> super::subagent_activity::SubagentToolActivityGuard {
+        self.subagent_activity
+            .tool_guard(tool_call_id.into(), tool_name.into(), summary.into())
+    }
+
+    pub(crate) fn record_subagent_tool_started(
+        &self,
+        tool_call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        summary: impl Into<String>,
+    ) {
+        self.subagent_activity
+            .start_tool(tool_call_id.into(), tool_name.into(), summary.into());
+    }
+
+    pub(crate) fn record_subagent_tool_finished(&self, tool_call_id: &str) {
+        self.subagent_activity.finish_tool(tool_call_id);
+    }
+
+    pub(crate) fn subagent_permission_wait(
+        &self,
+        tool_call_id: impl Into<String>,
+    ) -> super::subagent_activity::SubagentPermissionWaitGuard {
+        self.subagent_activity
+            .permission_wait_guard(tool_call_id.into())
+    }
 }
 
 /// Actor that processes signal events.
@@ -1040,7 +1090,10 @@ impl SessionSignalsActor {
 
     pub(crate) fn with_sync_interval(sync_interval: Duration) -> (SessionSignalsHandle, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let handle = SessionSignalsHandle { tx };
+        let handle = SessionSignalsHandle {
+            tx,
+            subagent_activity: Arc::new(Default::default()),
+        };
         let actor = Self {
             rx,
             signals: SessionSignals::default(),

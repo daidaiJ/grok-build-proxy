@@ -221,6 +221,8 @@ pub(crate) use laziness_classifier::*;
 #[path = "acp_session_impl/notification_drain.rs"]
 mod notification_drain;
 use notification_drain::*;
+#[path = "acp_session_impl/subagent_stall.rs"]
+mod subagent_stall;
 #[path = "acp_session_impl/extensions.rs"]
 mod extensions;
 use extensions::*;
@@ -1224,7 +1226,7 @@ pub(crate) struct TraceConfigTemplate {
     pub(crate) upload_method: crate::session::repo_changes::UploadMethod,
 }
 impl SessionActor {
-    fn signals_handle(&self) -> SessionSignalsHandle {
+    pub(crate) fn signals_handle(&self) -> SessionSignalsHandle {
         self.feedback_manager.signals_handle()
     }
     fn emit_event(&self, event: crate::session::events::Event) {

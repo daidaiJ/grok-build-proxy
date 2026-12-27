@@ -560,6 +560,9 @@ impl SessionActor {
                 id.to_string(),
                 crate::session::pending_interaction::PendingKind::Permission,
             );
+            let _stall_permission_wait = self
+                .signals_handle()
+                .subagent_permission_wait(id.to_string());
             self.permissions
                 .request(PermissionRequest {
                     path_context: Some(context.clone()),

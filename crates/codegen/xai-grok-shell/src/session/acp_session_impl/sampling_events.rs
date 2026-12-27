@@ -572,6 +572,11 @@ impl SessionActor {
                 name,
             } => {
                 self.signals_handle().record_tool_call(&name);
+                self.signals_handle().record_subagent_tool_started(
+                    call_id.clone(),
+                    name.clone(),
+                    String::new(),
+                );
                 // A backend tool start is a token (ttft) but not meaningful text output (ttfm).
                 self.record_turn_first_token(Some(&request_id));
                 let (title, kind, raw_input) = backend_tool_display(&name);
@@ -598,6 +603,7 @@ impl SessionActor {
                 result,
                 ..
             } => {
+                self.signals_handle().record_subagent_tool_finished(call_id.as_str());
                 // Propagate the backend call's real success or failure: the payload's `status` decides the ACP terminal status
                 // A backend-reported failure lands as `Failed`, reaching the headless `web_search_tool_result_error` branch
                 let status = backend_tool_call_status(result.as_ref());

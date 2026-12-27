@@ -532,6 +532,11 @@ pub(super) async fn run_session(
         None => tokio::time::sleep(std::time::Duration::MAX),
     };
     tokio::pin!(dream_check_sleep);
+    let mut subagent_stall_monitor =
+        crate::agent::subagent::stall::SubagentStallMonitor::default();
+    let subagent_stall_sleep =
+        tokio::time::sleep(crate::agent::subagent::stall::SUBAGENT_STALL_POLL_INTERVAL);
+    tokio::pin!(subagent_stall_sleep);
     let mut dream_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut deferred_start = DeferredStart::new();
     if !session.startup_hints.is_subagent && session.memory.uses_legacy_pipeline() {
@@ -585,6 +590,20 @@ pub(super) async fn run_session(
                     if let Some(timeout) = session.dream_check_timeout {
                         dream_check_sleep.as_mut().reset(tokio::time::Instant::now() + timeout);
                     }
+                }
+                // Background subagent stall poll: enqueue a status report when a background
+                // child stops making progress (see `agent::subagent::stall`).
+                _ = &mut subagent_stall_sleep, if !session.startup_hints.is_subagent => {
+                    session
+                        .run_subagent_stall_tick(
+                            &mut subagent_stall_monitor,
+                            completion_tx.clone(),
+                        )
+                        .await;
+                    subagent_stall_sleep.as_mut().reset(
+                        tokio::time::Instant::now()
+                            + crate::agent::subagent::stall::SUBAGENT_STALL_POLL_INTERVAL,
+                    );
                 }
                 // Layer-3 LazinessDetector: zero the per-session nudge counter whenever the user switches models
                 // The cap is per-(session, model); switching is a deliberate user action that resets expectations

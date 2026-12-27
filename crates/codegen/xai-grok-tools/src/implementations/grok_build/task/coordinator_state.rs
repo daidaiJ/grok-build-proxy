@@ -10,9 +10,10 @@ use tokio_util::sync::CancellationToken;
 use super::coordinator::ActiveChildGeneration;
 use super::coordinator::active_message::ActiveMessageLifecycle;
 use super::types::{
-    ActiveAgentMessageDelivery, ActiveSubagentSummary, AgentAddress, SubagentCompletionSummary,
-    SubagentDescribeOutcome, SubagentInspection, SubagentRequest, SubagentResult,
-    SubagentResumeLookup, SubagentSnapshot, SubagentSnapshotStatus, SubagentValidateTypeOutcome,
+    ActiveAgentMessageDelivery, ActiveSubagentSummary, AgentAddress, SubagentActivity,
+    SubagentCompletionSummary, SubagentDescribeOutcome, SubagentInspection, SubagentRequest,
+    SubagentResult, SubagentResumeLookup, SubagentSnapshot, SubagentSnapshotStatus,
+    SubagentValidateTypeOutcome,
 };
 
 /// Cap on retained completed-subagent entries before the oldest are evicted.
@@ -32,6 +33,7 @@ pub struct SubagentProgress {
     pub context_usage_pct: u8,
     pub tools_used: Vec<String>,
     pub error_count: u32,
+    pub activity: SubagentActivity,
 }
 
 pub use super::active_message::ActiveMessageAdmission;
@@ -619,6 +621,9 @@ pub(super) struct RunningSeed {
     pub(super) child_session_id: String,
     pub(super) fork_parent_prompt_id: Option<String>,
     pub(super) resumed_from: Option<String>,
+    pub(super) attempt_id: String,
+    pub(super) background: bool,
+    pub(super) surface_completion: bool,
 }
 
 pub(super) enum ProgressTarget {
@@ -894,6 +899,11 @@ pub(super) fn running_seed<C>(child: &ActiveChild<C>) -> RunningSeed {
         child_session_id: child.child_session_id.clone(),
         fork_parent_prompt_id: child.request.parent_prompt_id.clone(),
         resumed_from: child.resumed_from.clone(),
+        attempt_id: child.attempt_id.to_string(),
+        background: child.request.run_in_background
+            || child.handle_only
+            || child.definition_background,
+        surface_completion: child.request.surface_completion,
     }
 }
 
@@ -923,6 +933,10 @@ pub(super) fn running_inspection(
         child_session_id: seed.child_session_id,
         fork_parent_prompt_id: seed.fork_parent_prompt_id,
         resumed_from: seed.resumed_from,
+        attempt_id: Some(seed.attempt_id),
+        background: seed.background,
+        surface_completion: seed.surface_completion,
+        activity: Some(progress.activity),
     }
 }
 
@@ -945,6 +959,10 @@ pub(super) fn pending_inspection(child: &PendingChild) -> SubagentInspection {
         child_session_id: String::new(),
         fork_parent_prompt_id: child.request.parent_prompt_id.clone(),
         resumed_from: child.request.resume_from.clone(),
+        attempt_id: Some(child.attempt_id.to_string()),
+        background: child.request.run_in_background || child.handle_only,
+        surface_completion: child.request.surface_completion,
+        activity: None,
     }
 }
 
@@ -977,6 +995,10 @@ pub(super) fn queued_inspection(
         child_session_id: String::new(),
         fork_parent_prompt_id: request.parent_prompt_id.clone(),
         resumed_from: request.resume_from.clone(),
+        attempt_id: None,
+        background: request.run_in_background,
+        surface_completion: request.surface_completion,
+        activity: None,
     }
 }
 
@@ -1043,6 +1065,10 @@ pub(super) fn completed_inspection(
         child_session_id: child.child_session_id.clone(),
         fork_parent_prompt_id: child.request.parent_prompt_id.clone(),
         resumed_from: child.resumed_from.clone(),
+        attempt_id: None,
+        background: child.request.run_in_background,
+        surface_completion: child.request.surface_completion,
+        activity: None,
     }
 }
 

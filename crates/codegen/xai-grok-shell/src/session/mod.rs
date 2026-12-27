@@ -576,6 +576,7 @@ pub use slash_commands::{PAGER_COMMAND_KEYS, builtin_command};
 pub(crate) mod repo_status_prefix;
 pub mod storage;
 pub(crate) mod streaming_capture;
+pub(crate) mod subagent_activity;
 pub mod summary;
 pub(crate) mod telemetry;
 #[cfg(feature = "test-support")]

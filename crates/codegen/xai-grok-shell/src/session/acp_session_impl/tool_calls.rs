@@ -877,6 +877,16 @@ impl SessionActor {
                 let display_cwd = display_cwd.clone();
                 let interruptible =
                     is_interruptible_wait_tool(&prepared.tool_name, prepared.authored_arguments());
+                let stall_signals = self.signals_handle();
+                let stall_call_id = if prepared.call_id.is_empty() {
+                    format!("missing-call-id-{idx}")
+                } else {
+                    prepared.call_id.clone()
+                };
+                let stall_tool_name = prepared.tool_name.clone();
+                let stall_summary = crate::session::subagent_activity::tool_arguments_summary(
+                    prepared.authored_arguments(),
+                );
                 let prepared = {
                     let mut dispatch_prepared = prepared.clone();
                     if interruptible
@@ -919,6 +929,11 @@ impl SessionActor {
                     .and_then(|path| file_locks.get(path).cloned());
                 let tools_execute_span = tracing::Span::current();
                 async move {
+                    let _stall_tool_guard = stall_signals.subagent_tool_activity_guard(
+                        stall_call_id,
+                        stall_tool_name,
+                        stall_summary,
+                    );
                     let exec_start = std::time::Instant::now();
                     let tool_span = crate::session::telemetry::tool_execution_span(
                         &tools_execute_span,
@@ -2071,6 +2086,9 @@ impl SessionActor {
                         tool_call_id.to_string(),
                         crate::session::pending_interaction::PendingKind::Permission,
                     );
+                let _stall_permission_wait = self
+                    .signals_handle()
+                    .subagent_permission_wait(tool_call_id.to_string());
                 self.permissions
                     .request(PermissionRequest {
                         path_context,
@@ -2429,6 +2447,9 @@ impl SessionActor {
                 tool_call_id.to_string(),
                 crate::session::pending_interaction::PendingKind::PlanApproval,
             );
+            let _stall_permission_wait = self
+                .signals_handle()
+                .subagent_permission_wait(tool_call_id.to_string());
             self.notifications.gateway.ext_method(ext_request).await
         };
         let raw = match resp {

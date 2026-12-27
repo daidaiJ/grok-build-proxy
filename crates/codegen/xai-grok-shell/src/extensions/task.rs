@@ -590,6 +590,10 @@ mod tests {
             child_session_id: "c".into(),
             fork_parent_prompt_id: None,
             resumed_from: None,
+            attempt_id: None,
+            background: false,
+            surface_completion: true,
+            activity: None,
         };
         let dto = SubagentLiveSnapshotDto::from(resolved);
         assert_eq!(dto.subagent_id, "s");

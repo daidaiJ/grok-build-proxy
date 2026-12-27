@@ -583,6 +583,32 @@ pub struct SubagentSnapshot {
     pub persona: Option<String>,
 }
 
+/// One tool currently executing inside a subagent, reported for stall reminders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRunningTool {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    /// Single-line, length-bounded argument summary; empty when unavailable.
+    pub summary: String,
+    /// Wall-clock start time (epoch ms).
+    pub started_at_epoch_ms: u64,
+}
+
+/// Live activity snapshot of a child session (staleness detection and stall reports).
+/// Progress is a new model request/response, a tool starting or finishing, or a
+/// permission resolving — never a quiet wait for approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentActivity {
+    /// Wall-clock epoch ms of the last progress event; `0` when none recorded yet.
+    pub last_progress_at_epoch_ms: u64,
+    /// Monotonic progress generation; advances on every progress event.
+    pub progress_seq: u64,
+    /// True while at least one tool call is waiting for permission or plan approval.
+    pub waiting_for_permission: bool,
+    /// Tools currently executing.
+    pub running_tools: Vec<SubagentRunningTool>,
+}
+
 /// Lifecycle metadata returned to shell presentation and extension callers.
 #[derive(Debug, Clone)]
 pub struct SubagentInspection {
@@ -591,6 +617,15 @@ pub struct SubagentInspection {
     pub child_session_id: String,
     pub fork_parent_prompt_id: Option<String>,
     pub resumed_from: Option<String>,
+    /// Execution attempt id; changes when a wake/resume starts a new attempt.
+    pub attempt_id: Option<String>,
+    /// True when the child runs in the background (background launch, handle-only, or
+    /// definition-declared background).
+    pub background: bool,
+    /// Whether completion surfaces to the model (harness-internal children are false).
+    pub surface_completion: bool,
+    /// Live activity for running children; `None` for terminal/pending entries.
+    pub activity: Option<SubagentActivity>,
 }
 
 impl SubagentSnapshot {

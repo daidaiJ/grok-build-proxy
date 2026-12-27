@@ -1996,6 +1996,7 @@ impl SessionActor {
         self: &Arc<Self>,
         mut request: ConversationRequest,
     ) -> Result<SamplerTurnOutcome, xai_grok_sampler::SamplingErrorInfo> {
+        self.signals_handle().record_subagent_model_request();
         let request_id = xai_grok_sampler::RequestId::random();
         self.turn_phases.record_sampling_request();
         let _sampling_phase = self.turn_phases.begin_sampling();
@@ -2046,6 +2047,7 @@ impl SessionActor {
         }
         match collected.result {
             Ok((response, metrics)) => {
+                self.signals_handle().record_subagent_model_response();
                 // Current span is the turn span (this fn is inline-awaited from process_conversation_turn, no own #[instrument])
                 let span = tracing::Span::current();
                 span.record("request_id", request_id_str.as_str());

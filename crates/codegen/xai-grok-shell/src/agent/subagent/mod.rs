@@ -43,6 +43,7 @@ use xai_grok_workspace::file_system::AsyncFileSystem;
 use xai_hunk_tracker::HunkTrackerHandle;
 mod attempt_runner;
 mod spawn;
+pub(crate) mod stall;
 mod start_artifact_publication;
 pub(crate) use spawn::{
     emit_subagent_notification, spawn_subagent_coordinator, subagent_coordinator_channel,

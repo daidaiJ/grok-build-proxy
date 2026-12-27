@@ -159,10 +159,16 @@ async fn execute_inner(
     wire_name: &str,
     args: Value,
 ) -> Result<NestedResult, HostCallError> {
+    let stall_summary = crate::session::subagent_activity::tool_arguments_summary(&args);
     let call_id = format!("{parent_call_id}:{seq}");
     let tool_call_id = acp::ToolCallId::new(Arc::from(
         format!("codemode:{parent_call_id}:{seq}").as_str(),
     ));
+    let _stall_tool_guard = session.signals_handle().subagent_tool_activity_guard(
+        call_id.clone(),
+        wire_name.to_string(),
+        stall_summary,
+    );
     let call = crate::sampling::types::ToolCallResponse {
         id: call_id.clone(),
         kind: "function".to_string(),
@@ -269,6 +275,9 @@ async fn execute_inner(
             tool_call_id.to_string(),
             crate::session::pending_interaction::PendingKind::Permission,
         );
+        let _stall_permission_wait = session
+            .signals_handle()
+            .subagent_permission_wait(tool_call_id.to_string());
         session
             .permissions
             .request(PermissionRequest {
