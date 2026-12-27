@@ -4929,6 +4929,8 @@ fn goal_send_now_painted_block_survives_queue_changed_removal() {
 /// broadcasts do not drop or duplicate the bubble.
 #[test]
 fn explicit_interjected_response_keeps_painted_block_until_claim() {
+    use xai_acp_lib::AcpClientMessage;
+
     let mut app = test_app_with_agent();
     let id = AgentId(0);
     dispatch(Action::SendPrompt("first".into()), &mut app);
