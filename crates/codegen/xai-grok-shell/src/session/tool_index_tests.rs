@@ -13,6 +13,7 @@ fn make_snapshot_with_servers(
         servers,
         mcp_initialized: true,
         deferred_builtins: vec![],
+        mcp_status: Default::default(),
     }))
 }
 
@@ -333,6 +334,7 @@ fn gateway_only_snapshot_can_stay_partial() {
         servers: vec![],
         mcp_initialized: false,
         deferred_builtins: vec![],
+        mcp_status: Default::default(),
     })));
 
     let snap = index.search_snapshot("grafana", 5);
@@ -2299,6 +2301,7 @@ fn deferred_builtins_are_searchable_but_not_announced_as_mcp_servers() {
         servers: vec![],
         mcp_initialized: true,
         deferred_builtins: vec![deferred_builtin("scheduler_create")],
+        mcp_status: Default::default(),
     })));
 
     let exact = index.search_snapshot("scheduler_create", 5);
@@ -2309,7 +2312,12 @@ fn deferred_builtins_are_searchable_but_not_announced_as_mcp_servers() {
     assert_eq!(exact.total_hidden_tools, linear_tools().len() + 1);
     assert!(index.is_deferred_builtin("scheduler_create"));
     assert!(!index.is_deferred_builtin("linear__save_issue"));
-    assert!(index.list_server_summaries().iter().all(|s| s.name != "built-in"));
+    assert!(
+        index
+            .list_server_summaries()
+            .iter()
+            .all(|s| s.name != "built-in")
+    );
 }
 
 #[test]
@@ -2342,4 +2350,195 @@ fn deferred_builtin_metadata_follows_the_shared_name_list() {
     assert_eq!(names, vec!["workflow", "lsp"]);
     assert_eq!(metadata[0].server_name, "built-in");
     assert_eq!(metadata[0].parameters, vec!["a".to_string()]);
+}
+
+#[test]
+fn search_chinese_query_matches_chinese_description() {
+    let tools = vec![
+        ToolMetadata {
+            qualified_name: "files__read_document".into(),
+            server_name: "files".into(),
+            tool_name: "read_document".into(),
+            description: "读取工作区文件内容".into(),
+            parameters: vec!["path".into()],
+            input_schema: serde_json::json!({}),
+        },
+        ToolMetadata {
+            qualified_name: "calendar__create_event".into(),
+            server_name: "calendar".into(),
+            tool_name: "create_event".into(),
+            description: "创建日历日程".into(),
+            parameters: vec!["title".into()],
+            input_schema: serde_json::json!({}),
+        },
+    ];
+    let index = Bm25ToolSearchIndex::new(make_snapshot(tools));
+    let snap = index.search_snapshot("读取文件", 5);
+    assert_eq!(
+        snap.results.first().map(|r| r.tool_name.as_str()),
+        Some("files__read_document"),
+        "got: {:?}",
+        snap.results
+            .iter()
+            .map(|r| &r.tool_name)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn select_exact_tools_preserves_requested_order_and_dedups() {
+    let index = Bm25ToolSearchIndex::new(make_snapshot(linear_tools()));
+    let snap = index.search_request(&ToolSearchRequest {
+        query: "select:Save_Issue,linear__save_issue,demo-mcp__readSlackThread,list_projects"
+            .into(),
+        limit: 5,
+        ..Default::default()
+    });
+    let names: Vec<&str> = snap.results.iter().map(|r| r.tool_name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "linear__save_issue",
+            "demo-mcp__readSlackThread",
+            "linear__list_projects"
+        ]
+    );
+    assert_eq!(snap.total_matches, 3);
+}
+
+#[test]
+fn search_mcp_server_query_lists_server_tools() {
+    let index = Bm25ToolSearchIndex::new(make_snapshot(linear_tools()));
+    let snap = index.search_snapshot("mcp__linear", 10);
+    let names: Vec<&str> = snap.results.iter().map(|r| r.tool_name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "linear__get_issue",
+            "linear__list_issues",
+            "linear__list_projects",
+            "linear__save_issue"
+        ]
+    );
+    assert!(snap.results.iter().all(|r| r.server_name == "linear"));
+    assert_eq!(snap.total_matches, 4);
+}
+
+#[test]
+fn regex_filters_across_names_descriptions_and_schemas() {
+    let mut tools = linear_tools();
+    tools[0].input_schema = serde_json::json!({
+        "type": "object",
+        "properties": {"priority": {"enum": ["urgent"]}},
+    });
+    let index = Bm25ToolSearchIndex::new(make_snapshot(tools));
+
+    let schema_only = index.search_request(&ToolSearchRequest {
+        regex: Some("urgent".into()),
+        limit: 5,
+        ..Default::default()
+    });
+    assert_eq!(schema_only.results.len(), 1);
+    assert_eq!(schema_only.results[0].tool_name, "linear__save_issue");
+
+    let ranked = index.search_request(&ToolSearchRequest {
+        query: "slack thread".into(),
+        regex: Some("SLACK".into()),
+        limit: 5,
+        ..Default::default()
+    });
+    assert_eq!(
+        ranked.results.first().map(|r| r.tool_name.as_str()),
+        Some("demo-mcp__readSlackThread")
+    );
+
+    let fallback = index.search_request(&ToolSearchRequest {
+        query: "zzzznohit".into(),
+        regex: Some("slack".into()),
+        limit: 5,
+        ..Default::default()
+    });
+    assert_eq!(fallback.results.len(), 2);
+    assert!(fallback.results.iter().all(|r| r.score == 1.0));
+}
+
+#[test]
+fn namespace_filter_matches_exact_or_prefix() {
+    let index = Bm25ToolSearchIndex::new(make_snapshot(linear_tools()));
+    let prefix = index.search_request(&ToolSearchRequest {
+        namespace: Some("lin".into()),
+        limit: 10,
+        ..Default::default()
+    });
+    assert_eq!(prefix.results.len(), 4);
+    assert!(prefix.results.iter().all(|r| r.server_name == "linear"));
+
+    let ranked = index.search_request(&ToolSearchRequest {
+        query: "message thread".into(),
+        namespace: Some("demo".into()),
+        limit: 10,
+        ..Default::default()
+    });
+    assert!(!ranked.results.is_empty());
+    assert!(ranked.results.iter().all(|r| r.server_name == "demo-mcp"));
+
+    let none = index.search_request(&ToolSearchRequest {
+        namespace: Some("zoom".into()),
+        limit: 5,
+        ..Default::default()
+    });
+    assert!(none.results.is_empty());
+    assert_eq!(none.total_matches, 0);
+}
+
+#[test]
+fn search_request_paginates_with_offset_and_next_offset() {
+    let index = Bm25ToolSearchIndex::new(make_snapshot(linear_tools()));
+
+    let first = index.search_request(&ToolSearchRequest {
+        query: "mcp__linear".into(),
+        limit: 2,
+        offset: 0,
+        ..Default::default()
+    });
+    assert_eq!(first.total_matches, 4);
+    assert_eq!(first.results.len(), 2);
+    assert_eq!(first.next_offset, Some(2));
+
+    let second = index.search_request(&ToolSearchRequest {
+        query: "mcp__linear".into(),
+        limit: 2,
+        offset: 2,
+        ..Default::default()
+    });
+    assert_eq!(second.results.len(), 2);
+    assert_eq!(second.next_offset, None);
+    assert_ne!(first.results[0].tool_name, second.results[0].tool_name);
+}
+
+#[test]
+fn search_snapshot_carries_mcp_status_facts() {
+    use xai_grok_tools::types::tool_index::{McpServerFailure, McpServerStatusFacts};
+
+    let snapshot = Arc::new(Mutex::new(ToolMetadataSnapshot {
+        tools: linear_tools(),
+        servers: vec![],
+        mcp_initialized: false,
+        deferred_builtins: vec![],
+        mcp_status: McpServerStatusFacts {
+            pending: vec!["slow".into()],
+            needs_auth: vec!["authy".into()],
+            failed: vec![McpServerFailure {
+                name: "broken".into(),
+                error: Some("refused".into()),
+            }],
+        },
+    }));
+    let index = Bm25ToolSearchIndex::new(snapshot);
+    let snap = index.search_snapshot("linear", 5);
+    assert!(!snap.is_ready);
+    assert_eq!(snap.mcp_status.pending, vec!["slow"]);
+    assert_eq!(snap.mcp_status.needs_auth, vec!["authy"]);
+    assert_eq!(snap.mcp_status.failed[0].name, "broken");
+    assert_eq!(snap.mcp_status.failed[0].error.as_deref(), Some("refused"));
 }

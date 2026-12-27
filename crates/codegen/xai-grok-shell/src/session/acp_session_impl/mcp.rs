@@ -1155,6 +1155,8 @@ impl SessionActor {
     ) -> Option<crate::session::mcp_servers::McpConfigChange> {
         let change = mcp_state.change_configs(configs)?;
         self.init_publication().reset();
+        let status_facts = mcp_status_facts(mcp_state);
+        self.tool_metadata_snapshot.lock().unwrap().mcp_status = status_facts;
         Some(change)
     }
     pub(super) fn restart_mcp_init(
@@ -1162,7 +1164,10 @@ impl SessionActor {
         mcp_state: &mut McpState,
     ) -> crate::session::mcp_servers::InitClaimGuard {
         self.init_publication().reset();
-        mcp_state.restart_init()
+        let guard = mcp_state.restart_init();
+        let status_facts = mcp_status_facts(mcp_state);
+        self.tool_metadata_snapshot.lock().unwrap().mcp_status = status_facts;
+        guard
     }
     /// Starts init if nothing owns it and waits for the pass to reach `finish_init`. Returns `false` once the run
     /// loop has ended and nothing can start init.
@@ -1300,13 +1305,15 @@ impl SessionActor {
                     tracing::info!(server = %name, "Added server to handshaking set");
                 }
                 mcp_state.mark_servers_initializing(names);
-                acp_pending_names
+                let status_facts = mcp_status_facts(mcp_state);
+                (acp_pending_names, status_facts)
             })
             .await;
-        let Ok(acp_pending_names) = marked else {
+        let Ok((acp_pending_names, status_facts)) = marked else {
             self.cancel_superseded_init(&generation, claim.guard);
             return;
         };
+        self.tool_metadata_snapshot.lock().unwrap().mcp_status = status_facts;
         self.events
             .emit(crate::session::mcp_servers::build_config_resolved_event(
                 &claim.configs,

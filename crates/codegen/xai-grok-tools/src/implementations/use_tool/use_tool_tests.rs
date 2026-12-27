@@ -899,6 +899,9 @@ impl crate::types::tool_index::ToolSearchIndex for DeferredBuiltinIndex {
             results: vec![],
             total_hidden_tools: 1,
             is_ready: true,
+            mcp_status: Default::default(),
+            total_matches: 0,
+            next_offset: None,
         }
     }
 

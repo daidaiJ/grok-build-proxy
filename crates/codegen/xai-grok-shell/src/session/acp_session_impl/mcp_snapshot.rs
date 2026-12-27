@@ -91,8 +91,13 @@ pub(super) struct InitPublication {
 
 impl InitPublication {
     pub(super) fn complete(&self, mcp_state: &mut McpState) {
-        self.tool_metadata_snapshot.lock().unwrap().mcp_initialized = true;
         mcp_state.complete_init();
+        let mcp_status = mcp_status_facts(mcp_state);
+        {
+            let mut snapshot = self.tool_metadata_snapshot.lock().unwrap();
+            snapshot.mcp_initialized = true;
+            snapshot.mcp_status = mcp_status;
+        }
         // The reminder re-checks the failed servers against the complete state.
         self.mcp_reminder_dirty
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -100,6 +105,48 @@ impl InitPublication {
 
     pub(super) fn reset(&self) {
         self.tool_metadata_snapshot.lock().unwrap().mcp_initialized = false;
+    }
+}
+
+/// Per-server MCP availability facts for `search_tool` discovery.
+/// Categories are disjoint and sorted by server name; failures keep their last detail.
+pub(super) fn mcp_status_facts(
+    mcp_state: &McpState,
+) -> xai_grok_tools::types::tool_index::McpServerStatusFacts {
+    use xai_grok_tools::types::tool_index::{McpServerFailure, McpServerStatusFacts};
+
+    let mut pending: Vec<String> = mcp_state.handshaking_servers_iter().cloned().collect();
+    pending.sort_unstable();
+    pending.dedup();
+    let pending_set: std::collections::HashSet<&str> = pending.iter().map(String::as_str).collect();
+
+    let mut needs_auth: Vec<String> = mcp_state
+        .auth_required
+        .iter()
+        .filter(|name| !pending_set.contains(name.as_str()))
+        .cloned()
+        .collect();
+    needs_auth.sort_unstable();
+    let needs_auth_set: std::collections::HashSet<&str> =
+        needs_auth.iter().map(String::as_str).collect();
+
+    let mut failed: Vec<McpServerFailure> = mcp_state
+        .init_failed
+        .iter()
+        .filter(|(name, _)| {
+            !pending_set.contains(name.as_str()) && !needs_auth_set.contains(name.as_str())
+        })
+        .map(|(name, detail)| McpServerFailure {
+            name: name.clone(),
+            error: Some(detail.clone()).filter(|detail| !detail.is_empty()),
+        })
+        .collect();
+    failed.sort_by(|a, b| a.name.cmp(&b.name));
+
+    McpServerStatusFacts {
+        pending,
+        needs_auth,
+        failed,
     }
 }
 
@@ -249,6 +296,7 @@ impl SnapshotRefresher {
                     let mut snapshot = tool_metadata_snapshot.lock().unwrap();
                     snapshot.tools = catalog.tools;
                     snapshot.servers = catalog.servers;
+                    snapshot.mcp_status = catalog.mcp_status;
                     mcp_reminder_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
                     published = Ok(());
                 })
@@ -266,6 +314,7 @@ impl SnapshotRefresher {
 struct McpCatalog {
     tools: Vec<crate::session::tool_index::ToolMetadata>,
     servers: Vec<crate::session::tool_index::ServerMetadata>,
+    mcp_status: xai_grok_tools::types::tool_index::McpServerStatusFacts,
     gateway_resource_entries: Vec<(
         String,
         xai_grok_tools::types::resources::ManagedGatewayToolSource,
@@ -335,13 +384,14 @@ async fn build_mcp_catalog(
 
     let servers_with_tools: std::collections::HashSet<&str> =
         tools.iter().map(|t| t.server_name.as_str()).collect();
-    let clients_with_tools: Vec<(String, Arc<crate::session::mcp_servers::McpClient>)> = {
+    let (clients_with_tools, mcp_status) = {
         let mcp_state = mcp_state.lock().await;
-        mcp_state
+        let clients: Vec<(String, Arc<crate::session::mcp_servers::McpClient>)> = mcp_state
             .all_clients()
             .filter(|(name, _)| servers_with_tools.contains(name.as_str()))
             .map(|(n, c)| (n.clone(), Arc::clone(c)))
-            .collect()
+            .collect();
+        (clients, mcp_status_facts(&mcp_state))
     };
     let mut servers = Vec::new();
     for (name, client) in clients_with_tools {
@@ -354,6 +404,7 @@ async fn build_mcp_catalog(
     McpCatalog {
         tools,
         servers,
+        mcp_status,
         gateway_resource_entries,
     }
 }
@@ -448,11 +499,34 @@ impl SessionActor {
     /// One deadline armed at first use, so a session pays the grace at most once; `deliveryTools` sessions keep full waits.
     /// A config change mid-grace restarts the wait against the new generation's freshly armed deadline.
     pub(super) async fn wait_for_mcp_startup_grace(&self) {
+        let pending_before = {
+            let state = self.mcp_state.lock().await;
+            state.has_mcp_servers() && !state.is_initialized()
+        };
+        if !pending_before {
+            return;
+        }
+        let started = std::time::Instant::now();
         self.wait_for_mcp_handshakes(|generation| {
             self.mcp_startup_waits
                 .grace_deadline(generation, MCP_STARTUP_GRACE)
         })
         .await;
+        let elapsed = started.elapsed();
+        let pending_after: Vec<String> = {
+            let state = self.mcp_state.lock().await;
+            state.handshaking_servers_iter().cloned().collect()
+        };
+        // Offline measurement for deciding whether the 2s grace should be trimmed:
+        // `hit_deadline=true` means the grace was consumed in full by slow handshakes.
+        tracing::info!(
+            session_id = %self.session_info.id.0,
+            waited_ms = elapsed.as_millis() as u64,
+            grace_ms = MCP_STARTUP_GRACE.as_millis() as u64,
+            hit_deadline = elapsed >= MCP_STARTUP_GRACE,
+            pending_after = ?pending_after,
+            "shell.mcp_startup_grace.done"
+        );
     }
 
     /// A server-set change re-reads the deadline for the new set; an abandoned startup is re-owned once, outside any
