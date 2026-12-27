@@ -6709,7 +6709,7 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
     `namespace`、分页、状态透传）；`search_tool` 新增 4 条（状态事实、空命中 server、
     超大 schema `oversized`、非法参数校验）。
 - 提交：`bf217137`（第 7 项）+ `b5be16d5`（测试辅助先改字段再包 `Arc`）+ `16fc6a47`（第 9 项）+
-  `7b5876a1`（第 10 项）+ 文档/CI 过滤步收尾提交。
+  `7b5876a1`（第 10 项）+ `80394573`（文档与 CI 过滤步）。
 - 文档：根 `README.md`、`AGENTS.md`、`zcode-v4-port/README.md` §3.3–§3.5/§7、
   `minimax-code-2026-12/README.md` §2.3/§6、本文件；`build.yml` 补
   `Test search tool query surface`（`-- search_tool_`）。
@@ -6721,6 +6721,9 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   build `52071805519`（head `b5be16d5`）windows/linux 双绿。
 - 第 9/10 项 build `52075499972`（head `7b5876a1`）一次双绿：created 07:31:45Z →
   updated 08:13:49Z（windows 07:42:25Z，linux 08:13:48Z）。
+- 文档 + `Test search tool query surface`（`-- search_tool_`）过滤步提交 `80394573`；
+  build `52082429943` 双绿（created 08:36:54Z → updated 09:11:47Z；windows 08:51:02Z，
+  linux 09:11:46Z），新增过滤步通过。
 - tag `v1.0.107` → `7b5876a1424e81922f246c66f105e47560bcaf15`；release run `52079957691`
   双绿（created 08:14:33Z → updated 08:32:18Z；linux 08:28:47Z，windows 08:32:17Z），4 资产。
 - 资产：Linux tar.gz 86,543,168 B，sha256
