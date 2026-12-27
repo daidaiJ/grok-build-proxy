@@ -498,6 +498,16 @@ impl ChatStateHandle {
         .unwrap_or_default()
     }
 
+    /// Get a clone of the conversation as placed on the main-turn wire
+    /// (in-history system prompt placement applied). Pure read.
+    pub async fn get_wire_conversation(&self) -> Vec<ConversationItem> {
+        self.query("GetWireConversation", |reply| {
+            ChatStateCommand::GetWireConversation { reply }
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     /// Get current prompt index.
     pub async fn get_prompt_index(&self) -> usize {
         self.query("GetPromptIndex", |reply| ChatStateCommand::GetPromptIndex {

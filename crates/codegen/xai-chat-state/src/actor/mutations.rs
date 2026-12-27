@@ -798,10 +798,21 @@ impl ChatStateActor {
 
     /// Replace the entire conversation, persist, re-estimate `total_tokens`, and emit reset events.
     /// `is_compaction` only marks the turn capture; the reseed math is the same for every rewrite.
+    /// Any full replacement opens a fresh cache namespace, so in-history wire state resets;
+    /// `replace_system_head` preserves it via the inner variant to keep the frozen head.
     pub(super) fn replace_conversation(
         &mut self,
         items: Vec<ConversationItem>,
         is_compaction: bool,
+    ) {
+        self.replace_conversation_inner(items, is_compaction, true);
+    }
+
+    fn replace_conversation_inner(
+        &mut self,
+        items: Vec<ConversationItem>,
+        is_compaction: bool,
+        reset_in_history_wire: bool,
     ) {
         self.snapshot_turn_slice();
         if is_compaction && let Some(cap) = &mut self.state.turn_capture {
@@ -814,6 +825,9 @@ impl ChatStateActor {
         let base_estimate = super::state::estimate_conversation_tokens(&items);
         let estimated_tokens = self.reseed_total_tokens(base_estimate);
         self.state.conversation = items;
+        if reset_in_history_wire {
+            self.state.in_history_wire = None;
+        }
         self.state.estimated_tokens_since_model = 0;
         self.state.total_tokens = estimated_tokens;
         self.state.estimate_at_last_response = base_estimate;
@@ -839,7 +853,9 @@ impl ChatStateActor {
         let changed =
             crate::conversation_util::replace_or_insert_system_head(&mut conversation, prompt);
         debug_assert!(changed, "head mismatch must produce a change");
-        self.replace_conversation(conversation, false);
+        // Head-only change under in-history placement: keep the frozen head and
+        // anchored snapshots so the next wire build appends the new prompt.
+        self.replace_conversation_inner(conversation, false, false);
         changed
     }
 

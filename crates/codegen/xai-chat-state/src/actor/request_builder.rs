@@ -142,14 +142,30 @@ impl ChatStateActor {
     /// Wire-layer derived state: the base never enters the journal; reset
     /// points (compaction reseed, model switch) clear `in_history_base_system`
     /// so the next build freezes the current head again.
-    pub(super) fn apply_in_history_system_placement(&mut self, items: &mut Vec<ConversationItem>) {
-        if self.state.sampling_config.system_prompt_update != SystemPromptUpdate::InHistory {
-            return;
+    pub(super) fn in_history_placement_enabled(&self) -> bool {
+        self.state.sampling_config.system_prompt_update == SystemPromptUpdate::InHistory
+            // Probe gate (dsh-port §3.2): the messages backend folds System items
+            // into the top-level `system` param, so a mid-history snapshot never
+            // reaches its position — fall back to the legacy in-place shape there.
+            && self.state.sampling_config.api_backend != ApiBackend::Messages
+    }
+
+    /// Wire view of the stored conversation for auxiliary requests that share
+    /// the main turn's prompt-cache prefix (compaction, prefire, `/btw`, title
+    /// refresh). Applies in-history placement to a clone without mutating the
+    /// actor's wire state.
+    pub(super) fn wire_conversation(&self) -> Vec<ConversationItem> {
+        let mut items = self.state.conversation.clone();
+        if !self.in_history_placement_enabled() {
+            return items;
         }
-        // Probe gate (dsh-port §3.2): the messages backend folds System items
-        // into the top-level `system` param, so a mid-history snapshot never
-        // reaches its position — fall back to the legacy in-place shape there.
-        if self.state.sampling_config.api_backend == ApiBackend::Messages {
+        let mut wire = self.state.in_history_wire.clone();
+        apply_in_history_placement(&mut items, &mut wire);
+        items
+    }
+
+    pub(super) fn apply_in_history_system_placement(&mut self, items: &mut Vec<ConversationItem>) {
+        if !self.in_history_placement_enabled() {
             return;
         }
         apply_in_history_placement(items, &mut self.state.in_history_wire);
@@ -159,18 +175,17 @@ impl ChatStateActor {
 /// Pure core of [`ChatStateActor::apply_in_history_system_placement`].
 ///
 /// `wire` is the in-history wire state (see [`InHistoryWireState`]): the
-/// system prompt frozen at `messages[0]` plus the latest appended snapshot.
-/// Under in-history placement, a changed system prompt does NOT rewrite
-/// `messages[0]`: the frozen head bytes are restored and the new snapshot is
-/// appended after the history tail (which is by construction the last
-/// user/tool-result turn). The endpoint reads the latest system message as
-/// effective, and the cached prefix survives the change — only the appended
-/// block is new bytes. Previously appended snapshots stay in place, so the
-/// wire stays append-only across successive changes.
+/// system prompt frozen at `messages[0]` plus snapshots anchored after the
+/// history tail they were appended to. Under in-history placement, a changed
+/// system prompt does NOT rewrite `messages[0]`: the frozen head bytes are
+/// restored and the new snapshot is inserted at the end of the history that
+/// existed when it changed. Anchoring by history length keeps the wire
+/// deterministic across rebuilds from the journal and append-only as later
+/// turns grow the history.
 ///
 /// Wire-layer derived state: `wire` never enters the journal; reset points
-/// (compaction reseed, model switch) clear it so the next build freezes the
-/// current head again.
+/// (compaction reseed, model switch, full conversation replacement) clear it
+/// so the next build freezes the current head again.
 fn apply_in_history_placement(
     items: &mut Vec<ConversationItem>,
     wire: &mut Option<super::state::InHistoryWireState>,
@@ -181,30 +196,58 @@ fn apply_in_history_placement(
         return;
     };
     let current = current.content.clone();
-    match wire {
-        None => {
-            // First build (or post-reset): freeze the current head as the
-            // wire base; the request keeps its natural shape.
-            *wire = Some(super::state::InHistoryWireState {
-                head: current.clone(),
-                last_snapshot: current,
-            });
-        }
-        Some(st) if st.last_snapshot == current => {
-            // Unchanged since the last snapshot — nothing to do.
-        }
-        Some(st) => {
-            items[0] = ConversationItem::System(SystemItem {
-                content: st.head.clone(),
-                synthetic_reason: SyntheticReason::Primary,
-            });
-            items.push(ConversationItem::System(SystemItem {
-                content: current.clone(),
+    if wire.is_none() {
+        // First build (or post-reset): freeze the current head as the wire
+        // base; the request keeps its natural shape.
+        *wire = Some(super::state::InHistoryWireState {
+            head: current.clone(),
+            last_snapshot: current,
+            snapshots: Vec::new(),
+        });
+        return;
+    }
+    let state = wire.as_mut().expect("wire state checked present above");
+    let history_len = items.len().saturating_sub(1);
+    if state.last_snapshot != current {
+        // A changed journal head (or a revert to the frozen head) becomes an
+        // appended snapshot anchored after the history items seen so far.
+        state.snapshots.push((history_len, current.clone()));
+        state.last_snapshot = current;
+    }
+
+    // Rebuild the wire from the journal shape: frozen head, history items
+    // with anchored snapshots interleaved, and any snapshots anchored at or
+    // past the current tail.
+    let mut out = Vec::with_capacity(items.len() + state.snapshots.len());
+    out.push(ConversationItem::System(SystemItem {
+        content: state.head.clone(),
+        synthetic_reason: SyntheticReason::Primary,
+    }));
+    let mut snap_idx = 0usize;
+    for (idx, item) in items.drain(1..).enumerate() {
+        loop {
+            let Some((boundary, text)) = state.snapshots.get(snap_idx) else {
+                break;
+            };
+            if *boundary > idx {
+                break;
+            }
+            out.push(ConversationItem::System(SystemItem {
+                content: text.clone(),
                 synthetic_reason: SyntheticReason::InHistoryUpdate,
             }));
-            st.last_snapshot = current;
+            snap_idx += 1;
         }
+        out.push(item);
     }
+    while let Some((_, text)) = state.snapshots.get(snap_idx) {
+        out.push(ConversationItem::System(SystemItem {
+            content: text.clone(),
+            synthetic_reason: SyntheticReason::InHistoryUpdate,
+        }));
+        snap_idx += 1;
+    }
+    *items = out;
 }
 
 // ============================================================================
@@ -479,6 +522,19 @@ mod tests {
         }
     }
 
+    fn render_in_history_wire(
+        journal: &[ConversationItem],
+        wire: &mut Option<crate::actor::state::InHistoryWireState>,
+    ) -> Vec<ConversationItem> {
+        let mut items = journal.to_vec();
+        apply_in_history_placement(&mut items, wire);
+        items
+    }
+
+    fn json_bytes(items: &[ConversationItem]) -> Vec<u8> {
+        serde_json::to_vec(items).unwrap()
+    }
+
     #[test]
     fn in_history_first_build_freezes_head_without_append() {
         let mut items = vec![
@@ -492,6 +548,7 @@ mod tests {
         let st = wire.expect("head frozen");
         assert_eq!(st.head.as_ref(), "You are helpful.");
         assert_eq!(st.last_snapshot.as_ref(), "You are helpful.");
+        assert!(st.snapshots.is_empty());
     }
 
     #[test]
@@ -504,6 +561,7 @@ mod tests {
         let mut wire = Some(crate::actor::state::InHistoryWireState {
             head: std::sync::Arc::<str>::from("OLD prompt with rules A"),
             last_snapshot: std::sync::Arc::<str>::from("OLD prompt with rules A"),
+            snapshots: Vec::new(),
         });
         apply_in_history_placement(&mut items, &mut wire);
         // Head restored to the frozen bytes; new snapshot appended at the tail.
@@ -513,6 +571,10 @@ mod tests {
         let st = wire.unwrap();
         assert_eq!(st.head.as_ref(), "OLD prompt with rules A", "head stays frozen");
         assert_eq!(st.last_snapshot.as_ref(), "NEW prompt with rules B");
+        assert_eq!(
+            st.snapshots,
+            vec![(2, std::sync::Arc::<str>::from("NEW prompt with rules B"))]
+        );
     }
 
     #[test]
@@ -524,36 +586,58 @@ mod tests {
         let mut wire = Some(crate::actor::state::InHistoryWireState {
             head: std::sync::Arc::<str>::from("same"),
             last_snapshot: std::sync::Arc::<str>::from("same"),
+            snapshots: Vec::new(),
         });
-        let before = format!("{items:?}");
+        let before = json_bytes(&items);
         apply_in_history_placement(&mut items, &mut wire);
-        assert_eq!(format!("{items:?}"), before, "unchanged head must not touch items");
+        assert_eq!(json_bytes(&items), before, "unchanged head must not touch items");
     }
 
     #[test]
-    fn in_history_successive_changes_stay_append_only() {
+    fn in_history_snapshots_stay_anchored_across_journal_growth() {
         let mut wire = None;
-        let mut items = vec![
+        let mut journal = vec![
             ConversationItem::system("P1"),
             ConversationItem::user("q1"),
         ];
-        apply_in_history_placement(&mut items, &mut wire);
+        let w1 = render_in_history_wire(&journal, &mut wire);
+        assert_eq!(json_bytes(&w1), json_bytes(&journal));
 
-        // Turn 2: prompt changed to P2 — head restored, snapshot appended.
-        items[0] = ConversationItem::system("P2");
-        items.push(ConversationItem::user("q2"));
-        apply_in_history_placement(&mut items, &mut wire);
-        assert_eq!(system_text(&items, 0), "P1");
-        assert_eq!(system_text(&items, 3), "P2");
+        // Prompt changes mid-session: head stays frozen and P2 appends at the
+        // tail of the history present at that moment.
+        journal[0] = ConversationItem::system("P2");
+        journal.push(ConversationItem::user("q2"));
+        let w2 = render_in_history_wire(&journal, &mut wire);
+        assert_eq!(system_text(&w2, 0), "P1");
+        assert_eq!(system_text(&w2, 3), "P2");
+        assert_eq!(w2.len(), 4);
 
-        // Turn 3: prompt changed again to P3 — the turn-2 wire bytes (head P1
-        // + appended P2 + q2) must be untouched so the cached prefix survives.
-        items[0] = ConversationItem::system("P3");
-        items.push(ConversationItem::user("q3"));
-        apply_in_history_placement(&mut items, &mut wire);
-        assert_eq!(system_text(&items, 0), "P1", "position 0 stays frozen forever");
-        assert_eq!(system_text(&items, 3), "P2", "earlier snapshot stays in place");
-        assert_eq!(system_text(&items, 5), "P3");
+        // Rebuilding from the journal with no change is byte-identical, so
+        // the prompt cache survives turns that follow a prompt change.
+        let w2_rebuilt = render_in_history_wire(&journal, &mut wire);
+        assert_eq!(json_bytes(&w2_rebuilt), json_bytes(&w2));
+
+        // Later turns append history AFTER the anchored snapshot, keeping the
+        // previous wire bytes a byte-stable prefix.
+        journal.push(ConversationItem::assistant("a2"));
+        journal.push(ConversationItem::user("q3"));
+        let w3 = render_in_history_wire(&journal, &mut wire);
+        assert_eq!(system_text(&w3, 0), "P1");
+        assert_eq!(system_text(&w3, 3), "P2");
+        assert_eq!(w3.get(4).map(ConversationItem::text_content).as_deref(), Some("a2"));
+        assert_eq!(w3.get(5).map(ConversationItem::text_content).as_deref(), Some("q3"));
+        assert_eq!(json_bytes(&w3[..w2.len()]), json_bytes(&w2));
+
+        // A second prompt change appends P3 at the current tail; both earlier
+        // snapshots stay anchored and the previous wire stays a prefix.
+        journal[0] = ConversationItem::system("P3");
+        journal.push(ConversationItem::user("q4"));
+        let w4 = render_in_history_wire(&journal, &mut wire);
+        assert_eq!(system_text(&w4, 0), "P1");
+        assert_eq!(system_text(&w4, 3), "P2");
+        assert_eq!(system_text(&w4, 7), "P3");
+        assert_eq!(w4.get(6).map(ConversationItem::text_content).as_deref(), Some("q4"));
+        assert_eq!(json_bytes(&w4[..w3.len()]), json_bytes(&w3));
     }
 
     #[test]
@@ -562,6 +646,7 @@ mod tests {
         let mut wire = Some(crate::actor::state::InHistoryWireState {
             head: std::sync::Arc::<str>::from("stale"),
             last_snapshot: std::sync::Arc::<str>::from("stale"),
+            snapshots: Vec::new(),
         });
         apply_in_history_placement(&mut items, &mut wire);
         assert!(wire.is_none(), "stale state must drop when the head vanishes");

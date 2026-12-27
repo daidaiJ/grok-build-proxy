@@ -103,6 +103,12 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 7. **清理**。用户要求或收口时，删除本轮 `target/debug` 对应产物与
    `D:\cargo-tmp`，保留 `target/release` 与用户备份。历史 Windows 测试门禁/
    `win-skip.txt` 规则见 `docs-local/WIN-TEST-GATE.md`，仅在用户授权构建时使用。
+8. **缓存前缀对齐（MANDATORY）**。与主请求共享缓存的请求（compaction / two-pass /
+   prefire / btw / title）必须复用主请求形状：`get_wire_conversation()`（in-history
+   冻结头 + 锚定快照）与 `effective_turn_tool_specs()`（forked/子代理投影）；
+   “完整历史放得下”的实测判定与裁剪输入的保守估算必须同源，实测放得下不得再裁
+   前缀。教训与审计见 `docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md`
+   §5.1–§5.2。
 
 ## 记录与归档
 

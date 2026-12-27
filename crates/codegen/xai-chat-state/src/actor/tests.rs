@@ -1790,6 +1790,112 @@ async fn build_request_preserves_system_message() {
 }
 
 #[tokio::test]
+async fn get_wire_conversation_matches_in_history_placement_across_turns() {
+    let mut cfg = test_config();
+    cfg.system_prompt_update = xai_grok_sampling_types::SystemPromptUpdate::InHistory;
+    let h = TestHarness::with_config(
+        vec![
+            ConversationItem::system("P1"),
+            ConversationItem::user("q1"),
+        ],
+        cfg,
+    );
+    let _ = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r1".into())
+        .await
+        .unwrap();
+    h.handle
+        .push_assistant_response(ConversationItem::assistant("a1"));
+
+    // Mid-session prompt change: raw history rewrites the head, while the wire
+    // keeps the frozen head and appends the new snapshot at the tail.
+    assert_eq!(h.handle.replace_system_head("P2").await, Some(true));
+    h.handle.push_user_message(ConversationItem::user("q2"));
+
+    // journal: [P2, q1, a1, q2] → wire: [P1, q1, a1, q2, P2]
+    let wire = h.handle.get_wire_conversation().await;
+    assert!(matches!(wire.first(), Some(ConversationItem::System(s)) if s.content.as_ref() == "P1"));
+    assert_eq!(wire.get(3).map(ConversationItem::text_content).as_deref(), Some("q2"));
+    assert!(matches!(wire.get(4), Some(ConversationItem::System(s)) if s.content.as_ref() == "P2"));
+
+    // Pure read: repeated queries return the same bytes and the stored
+    // conversation keeps the current head untouched.
+    let wire_again = h.handle.get_wire_conversation().await;
+    assert_eq!(
+        serde_json::to_vec(&wire).unwrap(),
+        serde_json::to_vec(&wire_again).unwrap()
+    );
+    let raw = h.handle.get_conversation().await;
+    assert!(matches!(raw.first(), Some(ConversationItem::System(s)) if s.content.as_ref() == "P2"));
+
+    // The main request that materializes the change matches the wire view.
+    let request = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r2".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&request.items).unwrap(),
+        serde_json::to_vec(&wire).unwrap()
+    );
+
+    // New history after the change lands after the anchored snapshot, so the
+    // next wire keeps the previous wire bytes as a prefix.
+    h.handle.push_user_message(ConversationItem::user("q3"));
+    let wire_next = h.handle.get_wire_conversation().await;
+    assert_eq!(
+        serde_json::to_vec(&wire_next[..wire.len()]).unwrap(),
+        serde_json::to_vec(&wire).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn replace_conversation_for_compaction_resets_in_history_wire() {
+    let mut cfg = test_config();
+    cfg.system_prompt_update = xai_grok_sampling_types::SystemPromptUpdate::InHistory;
+    let h = TestHarness::with_config(
+        vec![
+            ConversationItem::system("P1"),
+            ConversationItem::user("q1"),
+        ],
+        cfg,
+    );
+    let _ = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r1".into())
+        .await
+        .unwrap();
+    assert_eq!(h.handle.replace_system_head("P2").await, Some(true));
+    let _ = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r2".into())
+        .await
+        .unwrap();
+    let wire = h.handle.get_wire_conversation().await;
+    assert!(matches!(wire.get(2), Some(ConversationItem::System(s)) if s.content.as_ref() == "P2"));
+
+    // Compaction reseeds the stored history; wire state must reset so the
+    // compacted head becomes the new frozen head instead of restoring P1.
+    h.handle.replace_conversation_for_compaction(vec![
+        ConversationItem::system("P2"),
+        ConversationItem::user("summary"),
+    ]);
+    let raw = h.handle.get_conversation().await;
+    assert_eq!(
+        serde_json::to_vec(&raw).unwrap(),
+        serde_json::to_vec(&h.handle.get_wire_conversation().await).unwrap()
+    );
+    let request = h
+        .handle
+        .build_request(vec![], None, false, None, "c".into(), "r3".into())
+        .await
+        .unwrap();
+    assert!(matches!(request.items.first(), Some(ConversationItem::System(s)) if s.content.as_ref() == "P2"));
+    assert_eq!(request.items.len(), 2);
+}
+
+#[tokio::test]
 async fn build_request_injects_memory_reminder() {
     let h = TestHarness::with_conversation(vec![
         ConversationItem::system("You are helpful."),

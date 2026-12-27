@@ -386,6 +386,9 @@ impl ChatStateActor {
                 );
                 let _ = reply.send(self.state.conversation.clone());
             }
+            ChatStateCommand::GetWireConversation { reply } => {
+                let _ = reply.send(self.wire_conversation());
+            }
             ChatStateCommand::GetPromptIndex { reply } => {
                 let _ = reply.send(self.state.prompt_index);
             }

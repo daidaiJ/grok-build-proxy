@@ -143,7 +143,7 @@ impl SessionActor {
             }
         };
         let tool_defs = self.prepare_tool_definitions().await;
-        let tools = self.turn_base_tool_specs(&tool_defs);
+        let tools = self.effective_turn_tool_specs(&tool_defs).await;
         let compaction_tool_tokens = xai_chat_state::estimate_tool_specs_tokens(&tools);
         let wall_clock_budget_secs = self
             .agent
@@ -288,7 +288,7 @@ impl SessionActor {
             );
             return PrefireOutcome::DebugFailPass1.into();
         }
-        let conversation = self.chat_state_handle.get_conversation().await;
+        let conversation = self.chat_state_handle.get_wire_conversation().await;
         if conversation.len() < 4 {
             return PrefireOutcome::TooSmall.into();
         }
@@ -397,7 +397,7 @@ impl SessionActor {
             }
         }
         let cache = self.compaction.prefire.take()?;
-        let live = self.chat_state_handle.get_conversation().await;
+        let live = self.chat_state_handle.get_wire_conversation().await;
         let model_slug = self
             .chat_state_handle
             .get_sampling_config()
@@ -1113,7 +1113,7 @@ impl SessionActor {
         let (conv_len, system_message, full_conversation) = tokio::join!(
             self.chat_state_handle.get_conversation_len(),
             self.chat_state_handle.get_system_message(),
-            self.chat_state_handle.get_conversation(),
+            self.chat_state_handle.get_wire_conversation(),
         );
         let full_conversation_estimate =
             xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(
@@ -1192,19 +1192,10 @@ impl SessionActor {
         }
         let sampling_config = self.reconstruct_full_config().await;
         let sampling_client = self.prepare_chat_completion(false).await?;
-        let backend_search_active = self.backend_search_active();
-        let effective_tool_defs: Vec<xai_grok_sampling_types::ToolDefinition> = self
-            .prepare_tool_definitions()
-            .await
-            .into_iter()
-            .filter(|td| !backend_search_active || td.function.name != "web_search")
-            .collect();
+        let effective_tool_defs = self.prepare_tool_definitions().await;
+        let compaction_tools = self.effective_turn_tool_specs(&effective_tool_defs).await;
         let compaction_tool_tokens =
-            xai_chat_state::estimate_tool_definitions_tokens(&effective_tool_defs);
-        let compaction_tools: Vec<xai_grok_sampling_types::ToolSpec> = effective_tool_defs
-            .into_iter()
-            .map(xai_grok_sampling_types::ToolSpec::from)
-            .collect();
+            xai_chat_state::estimate_tool_specs_tokens(&compaction_tools);
         let compaction_hosted_tools: Vec<xai_grok_sampling_types::HostedTool> =
             self.hosted_tools_for_turn();
         if lossy_input {
@@ -1449,7 +1440,7 @@ impl SessionActor {
                                 error = %message,
                                 "Compaction input overflowed deterministically; stepping down the input ladder to avoid an incompactable state"
                             );
-                            let conv = self.chat_state_handle.get_conversation().await;
+                            let conv = self.chat_state_handle.get_wire_conversation().await;
                             request_turns = match stage {
                                 CompactInputStage::VerbatimFitted => {
                                     let verbatim = xai_chat_state::compaction_utils::prepare_conversation_for_verbatim_summarization(

@@ -217,15 +217,20 @@ pub(crate) struct ChatState {
     pub(super) replay_diet_last: Option<super::replay_diet::ReplayDietMark>,
 }
 
-/// LOCAL(cache-port): the two wire coordinates in-history placement must keep
+/// LOCAL(cache-port): the wire coordinates in-history placement must keep
 /// apart. `head` is the system prompt frozen at `messages[0]` — byte-stable
 /// for the whole namespace so the cached prefix never breaks at position 0.
-/// `last_snapshot` is the latest appended snapshot; a build appends only when
-/// the journal system diverges from it, so previously appended snapshots stay
-/// in place (append-only history).
+/// `last_snapshot` is the journal system content last materialized; every
+/// divergence appends a snapshot anchored after the history items present at
+/// that moment, so later journal appends keep earlier wire bytes a prefix.
+#[derive(Clone)]
 pub(super) struct InHistoryWireState {
     pub head: std::sync::Arc<str>,
     pub last_snapshot: std::sync::Arc<str>,
+    /// `(history_len, snapshot)` in append order, where `history_len` is the
+    /// count of `conversation[1..]` items preceding the snapshot. Anchoring by
+    /// position keeps earlier snapshots in place as the journal grows.
+    pub snapshots: Vec<(usize, std::sync::Arc<str>)>,
 }
 
 /// Tracks which conversation items belong to the current turn without cloning each push.

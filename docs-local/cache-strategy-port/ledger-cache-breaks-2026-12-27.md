@@ -199,6 +199,62 @@ compaction 分别占 11.2%（3.52M）与 9.7%（6.27M）。）
 > cached_before` 记为 `dilution` 且 `/stats` 汇总排除、旧 JSONL 默认兼容。
 > 余项（pass2 前缀复用、前缀指纹关联、P3 provider miss 定位）仍待后续。
 
+### 5.1 v1.0.106 单 pass 压缩低命中回归（2026-12-27 逆推与修复）
+
+- **现象**：主回合 UI 命中率 97.5% vs 98.9%；压缩请求（`purpose=compaction`）
+  13 次中 12 次 `cached_prompt_tokens=12032`（仅 System+tools），旧 two-pass
+  pass1 240k 命中 99.4–99.5%；13 次压缩成本 $0.386 vs 旧约 $0.225（单次
+  ~$0.030 vs ~$0.017）。13 次中唯一 99.9% 是空响应重试同 payload（attempts=2），
+  非稳定对齐。
+- **根因**：v1.0.106 `42b400ae feat(cache): prefer cached single-pass compaction
+  and harden cache-break ledger` 引入的 `single_pass_full_history_fits` 用 provider
+  实测 `tokens_before≈300k` 判定完整历史放得下并跳过 prefire/pass2；但
+  `start_verbatim_compact_turns` 仍用保守估算
+  `estimate_compaction_conversation_tokens`（tool_result 按 ~1.5 chars/token）
+  得约 42 万 > fitted 预算约 35.7 万 → `fit_conversation_to_budget` 丢掉最老轮次
+  （`VerbatimFitted`），压缩请求前缀与主请求断裂。prefire 已跳过、two-pass pass2
+  不适用，最终在裁剪历史上跑单 pass，只剩 System+tools 的 12,032 命中。
+- **修复**：`72ab1dd8 fix(compaction): keep single-pass input cache-aligned when
+  measured history fits` 把 `single_pass_full_history_fits(tokens_before,
+  context_window)` 的结果作为 `measured_full_history_fits` 传入
+  `start_verbatim_compact_turns`：实测放得下时保留完整 `Verbatim` 历史（与主请求
+  同前缀），真实溢出仍走既有 overflow 阶梯与窗口挤压重试；单测
+  `measured_full_history_fit_keeps_cache_aligned_turns_verbatim`。
+- **教训（同源口径不变量）**：判定“完整历史放得下”（是否跳过 two-pass、是否
+  裁剪）必须与真正裁剪输入的函数共享同一口径；实测已放得下时不得再用保守估算
+  裁掉前缀。
+
+### 5.2 同类缓存前缀缺陷审计（随 v1.0.108 修复）
+
+1. **in-history 系统提示对齐缺失**：主请求经 `BuildConversationRequest` 应用
+   `apply_in_history_system_placement`（冻结 `messages[0]` + 追加快照），而
+   compaction/prefire/pass2/overflow、`/btw`、title 刷新此前直接读原始
+   `get_conversation()`；系统提示中途变更（`/memory` 开关、client override、
+   harness rebuild）后这些请求从 `[0]` 与主请求断前缀。新增只读
+   `GetWireConversation` / `get_wire_conversation()`（克隆 wire 并应用放置、不推进
+   wire 态），上述请求全部改用；`replace_conversation` 全量替换（compaction、
+   rewind、rebuild）重置 `in_history_wire`，`replace_system_head` 保留（头部变更
+   继续走冻结头 + 快照）。
+2. **in-history wire 跨轮重建缺陷**：原 `apply_in_history_placement` 在
+   `last_snapshot == current` 时直接不处理，而 journal 只保留当前头，导致系统提示
+   变更后的下一轮请求丢掉冻结头和已追加快照（首轮 `[P1,…,P2]`，次轮 `[P2,…]`）。
+   改为按历史长度锚定快照并从 journal 确定性重建 wire
+   （`InHistoryWireState.snapshots: Vec<(usize, Arc<str>)>`）：后续轮次把新消息
+   追加在锚定快照之后，前一轮 wire 字节始终是下一轮前缀；单测覆盖从 journal 克隆
+   重建、多轮增长与二次变更。
+3. **压缩/辅助请求工具清单不一致**：compaction 单 pass/two-pass 与 `/btw` 直接
+   用 `turn_base_tool_specs`，未走主回合的 forked override / 子代理
+   `child_safe_tool_specs` 投影。抽出 `SessionActor::effective_turn_tool_specs`
+   统一主回合、单 pass、two-pass、`/btw`，压缩工具 token 预算改按实际 ToolSpec
+   估算。
+4. **已核对一致项**：model/reasoning_effort、`prompt_cache_key`（Responses 主请求
+   与压缩同 `session_id`）、hosted_tools、backend web_search 过滤、verbatim 首轮
+   图片预算与 prune、reasoning 保留、Messages 后端 in-history 双侧统一拒绝。
+5. **剩余低概率/未做项**：非原生结构化输出模式主请求尾部追加 `structured_output`
+   工具（compaction 无当前 schema，无法复现）；图片预算第二轮工具预留比主请求严格
+   （仅在 3 MiB headroom 边界内可能多裁图）；P2 前缀指纹关联与 P3 provider miss
+   定位仍属观测项；sidecar 串行化（P4）。
+
 ## 6. 口径限制
 
 - `cache-breaks.jsonl` 只有主回合采样；压缩请求与 sidecar 需与

@@ -267,6 +267,13 @@ pub enum ChatStateCommand {
         reply: oneshot::Sender<Vec<ConversationItem>>,
     },
 
+    /// Get a clone of the conversation as placed on the main-turn wire,
+    /// with `system_prompt_update = in-history` applied (frozen head plus
+    /// any anchored snapshots). Pure read: never advances wire state.
+    GetWireConversation {
+        reply: oneshot::Sender<Vec<ConversationItem>>,
+    },
+
     /// Get current prompt index.
     GetPromptIndex { reply: oneshot::Sender<usize> },
 

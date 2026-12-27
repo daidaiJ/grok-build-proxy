@@ -282,3 +282,20 @@ deepseek 条目实际走 chat_completions/responses——probe 门（dsh-port §
     dilution；`session.cache_break` 统一日志补 `cached_drop_tokens`。
   - **未做/后续**：pass2 前缀复用改造（NOTE₁ 尾部追加方案）、前缀指纹关联
     （P2 第二阶段）与 provider/relay miss 定位（P3）。
+- **实施补记（v1.0.108 修正 v1.0.106 单 pass 回归 + 同类缓存对齐审计）**：
+  - **单 pass 回归根因与修复（`72ab1dd8`）**：v1.0.106 单 pass 跳过 prefire
+    用实测 `tokens_before` 判定“完整历史放得下”，但 `start_verbatim_compact_turns`
+    仍用保守估算（tool_result 1.5 chars/token）超 fitted 预算并裁掉最老轮次，
+    压缩请求前缀与主请求断裂（12/13 次 `cached=12,032`、单次 ~$0.030 vs
+    ~$0.017）。修复后实测放得下即保留完整 `Verbatim` 历史；真实溢出仍走
+    overflow 阶梯。
+  - **in-history 对齐**：新增 `get_wire_conversation()`（冻结头 + 锚定快照，
+    纯读），compaction/prefire/pass2/overflow、`/btw`、title 刷新改读 wire 视图；
+    `in_history_wire` 按历史长度锚定快照并从 journal 重建（修复提示变更后下轮丢
+    冻结头/快照）；全量 `replace_conversation` 重置 wire，`replace_system_head`
+    保留。
+  - **工具清单对齐**：`effective_turn_tool_specs()` 统一主回合、压缩单 pass、
+    two-pass 与 `/btw` 的 forked override / 子代理投影。
+  - **教训**：判定“放得下”与真正裁剪输入必须同源；共享缓存的辅助请求必须复用
+    主请求的对话视图与工具形状。详见
+    `ledger-cache-breaks-2026-12-27.md` §5.1–§5.2。

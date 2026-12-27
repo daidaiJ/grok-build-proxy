@@ -112,7 +112,8 @@ impl SessionActor {
             .map_err(|e| SideQuestionError::PrepareClient(e.to_string()))?;
 
         // Full conversation snapshot including system prompt, reasoning, tool calls, and results.
-        let mut items = self.chat_state_handle.get_conversation().await;
+        // Use the main-turn wire view so in-history system placement stays cache-aligned.
+        let mut items = self.chat_state_handle.get_wire_conversation().await;
 
         let sampling_config = self.chat_state_handle.get_sampling_config().await;
         let reasoning_effort = sampling_config.as_ref().and_then(|c| c.reasoning_effort);
@@ -261,7 +262,8 @@ impl SessionActor {
             .await;
         let instruction = side_question_item(body, &images);
         // Same tools as the main turn: they serialize into the cached prefix, and a side question must not search past the active cutoff.
-        let tool_specs = self.turn_base_tool_specs(&self.prepare_tool_definitions().await);
+        let tool_defs = self.prepare_tool_definitions().await;
+        let tool_specs = self.effective_turn_tool_specs(&tool_defs).await;
         (instruction, tool_specs, self.hosted_tools_for_turn())
     }
 

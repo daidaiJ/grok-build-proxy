@@ -82,7 +82,7 @@ impl SessionActor {
     /// A persistently failing model therefore cannot keep spawning side-calls forever.
     /// Only a stale attempt, one whose generation was bumped by an abort (prompt, rewind, shutdown), bails without consuming.
     async fn refresh_title(&self, generation: u64) {
-        let conversation = self.chat_state_handle.get_conversation().await;
+        let conversation = self.chat_state_handle.get_wire_conversation().await;
         let turns = session_recap::main_turn_count(&conversation);
 
         let idx = self.next_title_refresh_idx.get();
