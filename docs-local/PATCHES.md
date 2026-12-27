@@ -6546,3 +6546,95 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   `replace_all: true` 不走剥离。
 - 重启 TUI 后一并验收 v1.0.103/104 未验项（流内回复守卫 `/stats` 分项；codemode
   压缩后 store 摘要与超限返回值落盘）。
+
+## v1.0.106 — 2026-12-27（推理投影卫生与一次性修复重试、Kimi 压缩链路吸收、缓存 P1 单 pass 优先与 P2 账本加固）
+
+### 变更
+
+- 吸收 ZCode R1 / Kimi（第 4 项）：推理投影卫生 + 400 一次性修复重试。
+  `AssistantItem` 新增 `api_backend: Option<ApiBackend>` 与 `reasoning_reset: bool`
+  （均 serde default / skip，旧会话兼容）；`sampling-types/src/conversation/reasoning_projection.rs`
+  提供 `reasoning_projection_mask` / `strip_encrypted_reasoning`：跨模型或跨 backend
+  的 encrypted/signed reasoning 丢弃、来源身份已知时无 encrypted content 的 provider
+  reasoning id 丢弃、无后续正文/tool call 的尾部 reasoning 丢弃、`reasoning_reset`
+  标记之前（除标记回合自身推理）的 encrypted reasoning 丢弃；Responses
+  `build_responses_input` 与 Messages `build_messages_request` 应用 mask；
+  流式 assistant 产出标注 backend。
+  `SamplingError` 新增 `INVALID_ENCRYPTED_CONTENT_ERROR_CODE` /
+  `ApiErrorCode::InvalidEncryptedContent`，`is_encrypted_content_error` 收紧为
+  `could not be verified`/`has expired`/`could not decrypt` 等条目，`is_thinking_signature_error`
+  覆盖 Anthropic `signature`/thinking block 错误，`is_reasoning_reset_error` 合并两者；
+  `retry.rs` 分类为 `RetryWithReasoningReset`，`request_task.rs` 在普通重试预算外
+  一次性剥离 encrypted reasoning 重试并把成功回合标记 `reasoning_reset`（持久化随
+  AssistantItem 落盘）；压缩请求（Responses/Messages）同样 400 剥离后重试一次；
+  shell `sampler_turn` 的 `encrypted_content_mismatch` 识别同步收紧。
+- 吸收 Kimi 2.10.1（第 6 项）：压缩链路 #6310/#6161/#4615/#4193。
+  - #6161：`compaction_relay.rs` 去掉 4000 字符截断；首条用户消息（及不同
+    `original_goal`）逐字 pin，后续消息整条保留或整条省略，预算不足时首条优先。
+  - #4193：`compaction_utils.rs` 增保守估算（ToolResult 约 1.5 字符/token，≥通用估算）、
+    未知窗口回退 `262_144`（`effective_compaction_context_window`）、
+    头尾截断 + 合法 standalone 消息（`[... content truncated to fit the model window ...]`，
+    无 owner 的 orphan ToolResult 丢弃；ToolResult 用 1.5 字符/token 预算）。
+  - #6310：`clamp_summary_input_to_last_assistant` 把摘要输入截到最近 assistant，其
+    tool calls 配 `[Tool result omitted for compaction]` 瞬态占位（保留 is_error）；
+    `fit_summary_input_to_budget` 只收缩真实前缀并保持 owner+stubs 成对；
+    溢出 ladder 的 `VerbatimFitted`/`Lossy` 与 `EmptyResponse` 窗口挤压重试接入
+    shrink（预算 `summary_input_budget_with_margin`：实测前缀 + stubs + 指令 + 2%）；
+    首次 `Verbatim` 仍发全历史；填充阶段估算改用保守估算。
+  - #4615：chat-state 新增 `CompactionTokenState` / `GetCompactionTokenState` /
+    `get_compaction_token_state`；压缩开始/完成计数改用实测前缀 + pending 估算
+    （无锚点回退全量估算），`calibrated_compaction_input_tokens` 用于 telemetry 输入估算。
+- 缓存 P1（`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md` §5）：
+  `compaction.rs` 新增 `single_pass_full_history_fits`（估算总量 + 32k 输出预留 ≤
+  有效窗口）；`should_prefire_two_pass` 在完整历史单 pass 放得下时跳过 prefire；
+  `try_two_pass_pass2_apply` 在 `Verbatim` 阶段且实测总量放得下时跳过 pass2（清缓存并中止
+  in-flight），单 pass 仍把指令追加在完整历史尾部以复用主请求前缀；窗口紧张保留
+  prefire + pass2 fallback。
+- 缓存 P2：`xai-grok-tools/src/cache_break.rs` 跳过 `prompt_tokens=0` 退化样本且
+  不替换上次有效锚点，`load`/轮转过滤旧退化行；`CacheBreakRecord` 新增
+  `#[serde(default)] cached_drop_tokens`；命中率下降但 `cached_after >= cached_before`
+  记为 `CacheBreakReason::Dilution`（`/stats` 汇总不再计入 dilution）；统一日志
+  `session.cache_break` 补 `cached_drop_tokens`；用户指南同步。
+- 文档：`cache-strategy-port/README.md` §8 与 `ledger-cache-breaks-2026-12-27.md` §5
+  增实施进展补记；根 `README.md`、`AGENTS.md`、本文件同步。
+- 提交：`6530708a`（第 4 项推理投影卫生 + 一次性修复重试）+ `90b428a6`
+  （第 6 项压缩链路）+ `42b400ae`（缓存 P1/P2 实现）+ `75d45007`（缓存文档）+
+  `ad018bff`（fit 时保持 stub owner 成对）。
+
+### CI / release / 部署
+
+- build `52054109157`（head `ad018bff`）一次双绿：created 04:02:02Z → updated
+  04:36:12Z（windows 04:18:54Z，linux 04:36:11Z）。
+- tag `v1.0.106` → `ad018bff38ea55e1467fb5ca6e3212af6553fc6c`；release run
+  `52057661176` 双绿（created 04:36:31Z → updated 04:54:13Z；windows 04:51:24Z，
+  linux 04:54:12Z），4 资产。
+- 资产：Linux tar.gz 86,585,986 B，sha256
+  `b16971fbce59625a98bfb6211a3b8da4c9b8751ee898acfdb7ec3c3b97af43db`；
+  Windows zip 68,022,963 B，sha256
+  `6f7237f4742c41c24df67d21b40c16fb8b676cae843f1ed9d771ebf2edee9f73`；
+  `.sha256` 文件与 GitHub digest 均核对一致。
+- 解包 Windows `grok2.exe` sha256
+  `76a8f343e3677a5c2eeab460b1bc5557d0693fc87d980c815ea497cccdf62541`，
+  `--version` = `grok2 1.0.106 (ad018bff38ea)`。
+- 本机三处部署同 hash `76a8f343…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；
+  argv0 分别输出 `grok2`/`grok`/`agent 1.0.106 (ad018bff38ea)`。运行中 TUI
+  （PID 13480，部署前启动）仍为旧映像，重启后加载 v1.0.106；旧 v1.0.105 备份
+  `.running-1.0.105-6e9cb5b8` 已清理，目录仅剩新 exe。
+
+### 待活体验收
+
+- 第 4 项：换模型/换 backend 后旧 encrypted/signed reasoning 不再导致 400；
+  故意携带无效 encrypted 推理触发 400 时自动剥离重试一次成功（普通重试计数不变），
+  后续请求持续按 `reasoning_reset` 投影；Anthropic thinking signature 400 同样修复一次；
+  压缩请求遇 reasoning 400 能剥离重试；旧会话 JSONL 冷恢复兼容新字段。
+- 第 6 项：长会话压缩首条用户消息逐字保留、超长后续消息整条保留或省略；窗口挤压/
+  empty_response 后日志出现收缩重试且摘要输入带 `[Tool result omitted for compaction]`
+  占位、合法成对；压缩开始/完成后计数接近实测（不再显著虚高）；thinking-only 停止时
+  缩最旧历史而非原样重试。
+- 缓存 P1：400k 窗口 72% 阈值的会话压缩后 `shell.compaction.completed` 的
+  `two_pass_used=false` 且压缩请求 `model-usage.jsonl` cached 命中回到 ~99%、
+  未命中约 2–3k；窗口紧张（如 128k/高阈值）时 prefire + pass2 fallback 仍工作。
+- 缓存 P2：`cache-breaks.jsonl` 新行带 `cachedDropTokens`；`prompt_tokens=0`
+  样本不再写行也不覆盖锚点；`cachedAfter >= cachedBefore` 的新低命中记
+  `dilution` 且 `/stats` 汇总不计；旧账本可正常加载。

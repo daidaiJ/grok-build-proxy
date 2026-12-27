@@ -33,14 +33,14 @@
 | 第三方模型 | 以 xAI 登录/内置模型为主，自定义模型要手写完整条目 | BYOK 一等公民：`[model_providers]` provider 级默认、三种 `api_backend`、`api_key`/`env_key`、`[auth_provider]` 动态铸 token；有任意 BYOK 凭据就不弹登录；`/auth` 五步写回配置 | 默认 + `/auth` |
 | 模型目录/价格 | xAI 模型目录 | models.dev 主源 + OpenRouter 兜底；`/stats` 美元成本、`/model` 选择器目录详情、`accepts_images`/`reasoning_efforts` 能力回填 | 默认 |
 | 供应商套餐用量 | SuperGrok 额度 | `/usage` 显示 7 家套餐/余额：OpenCode Go、Command Code、智谱 GLM、Kimi、MiniMax、DeepSeek 官方余额、Cline Pass | 默认 |
-| 用量/性能报表 | 基础统计 | `/stats` 5h/日/周/30 天 × 模型/用途/会话，缓存命中、缓存断崖（含 `new_turn_cold`/`idle_expiry`）、TTFT/TPS p50/p90、API 成本、Code Mode 汇总；账本含 turn/step/stopReason/attempts；`grok2 stats` CLI 同源 | 默认 |
-| 国模流式兼容 | OpenAI 兼容基线 | `reasoning_content`/`reasoning`/`reasoning_text` 别名、think 标记剥离与回填、Responses 非标事件/keepalive/未知非终止帧容错、缺失工具 id 合成、扁平缓存命中字段 | 默认 |
+| 用量/性能报表 | 基础统计 | `/stats` 5h/日/周/30 天 × 模型/用途/会话，缓存命中、缓存断崖（含 `new_turn_cold`/`idle_expiry`/`dilution`，记录 `cachedDropTokens`，跳过 `prompt_tokens=0` 退化样本）、TTFT/TPS p50/p90、API 成本、Code Mode 汇总；账本含 turn/step/stopReason/attempts；`grok2 stats` CLI 同源 | 默认 |
+| 国模流式兼容 | OpenAI 兼容基线 | `reasoning_content`/`reasoning`/`reasoning_text` 别名、think 标记剥离与回填、Responses 非标事件/keepalive/未知非终止帧容错、缺失工具 id 合成、扁平缓存命中字段；推理投影卫生（跨模型/backend 丢弃 encrypted reasoning、尾部/无正文 reasoning 丢弃、`reasoning_reset` 持久化标记）与 400 一次性剥离修复重试 | 默认 |
 | 工具调用准确率 | 原始工具名/参数名，无别名与拼写提示 | `run_command`/`run_terminal_cmd` → `run_terminal_command` 静默别名；`read_file` 接受 `file_path`/`filePath`/`path`；未知工具给大小写/近似拼写建议；已知工具非法 JSON 直接归因；路径不存在给全仓相似建议（≤3 条）；`grep` 拦截空/`.*` 通配、支持多 `glob` 与 `exclude`、Content 结果附续读 footer；`search_replace` 精确未命中时自动剥离 read 行号前缀重试（唯一匹配才应用） | 默认 |
 | 工具结果错误态 | 仅工具文本结果 | `ToolResultItem.is_error` 贯通：Anthropic `tool_result.is_error`（仅 true 序列化）、Hook `PostToolUseFailure` 与 `ToolOutput::is_error()` 同源、旧会话冷恢复缺字段默认 false；`grep` exit 1 不置错 | 默认 |
 | Bash 护栏 | 无 | 前台顶层长 `sleep`（≥25 s）在 hook/权限之前直接拒绝并提示改后台；`FOO=1 sleep`、`timeout 40 sleep`、复合命令、`run_in_background`/`timeout: 0`/`block_until_ms: 0` 放行 | 默认 |
 | 网关/网络 | 环境变量代理 | `[network]` host 后缀代理、单模型 `use_proxy`、IP 自签证书放行、`${session_id}` 会话亲和头、provider 级 `extra_headers`/`env_http_headers`/`query_params` | 配置 |
 | 视觉桥 | 纯文本模型收到图片通常报错 | 主模型 `accepts_images = false` 时，用户图/工具图经 `[models] image_description` 识图模型转写；BYOK 必须显式指定，缺省剥图并提示 | 配置 |
-| 上下文压缩 | 摘要套摘要，长度逐代增长 | 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽；`/compact <instructions>` 保留重点；`/compress-fast` 零模型调用清旧工具结果 | 默认 + 命令 |
+| 上下文压缩 | 摘要套摘要，长度逐代增长 | 有界交接卡 + `.handoff` 全量历史/索引 + zcode 式 21k–32k token 硬帽；`/compact <instructions>` 保留重点；`/compress-fast` 零模型调用清旧工具结果；首条用户消息逐字 pin、保守 token 估算、窗口挤压收缩到最近 assistant + `[Tool result omitted for compaction]` 占位；完整历史+输出预算放得下时优先单 pass 尾部指令复用前缀缓存，窗口紧张才 two-pass | 默认 + 命令 |
 | 长回合成本 | 无 | replay diet（默认开，阈值 20 calls/200k prompt）、idle-wait LLM 压缩、冷窗口 deterministic microcompaction（默认开）、阈值空闲压缩（实验） | 默认/配置 |
 | 工具输出压缩 | 无 | headroom 风格压缩 bash/MCP 结果，`exit_code`/`stderr` 无损；原文存 `<<ccr:HASH>>`，`expand_output` 取回 | 配置（默认关） |
 | 定时任务 | interval 型 scheduler | `/loop` 支持间隔与 `19:00`/`weekdays 19:00`、TUI 预览；scheduler 工具直挂；host 常驻计划 `grok schedule` S1–S3（cron/interval/once、SQLite 台账、HMAC 签名、gate、headless/timer 交付） | 默认/命令 |
@@ -56,7 +56,7 @@
 
 ## 当前实现状态
 
-当前发布基线为 **v1.0.105**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+当前发布基线为 **v1.0.106**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
 
 | 版本 | 主要改动 |
 |---|---|
@@ -78,8 +78,9 @@
 | v1.0.103 | 流内回复循环守卫（record-only）：短句轮播/长无断点重复记账进 `loop-detect.jsonl` 与 `/stats` |
 | v1.0.104 | Code Mode 收尾：压缩后 store 键摘要提醒；超限返回值结构化缩短 + 完整 JSON 落盘 `tool-outputs/` |
 | v1.0.105 | 工具结果 `is_error` 贯通（Anthropic wire / Hook 失败路由 / 冷恢复）；循环检测同错族 `same_error_family` 与 Code Mode 子调用投影；`[skills]` 配置变化自动重载；前台顶层长 `sleep` 拦截；`search_replace` 读行号前缀失败重试 |
+| v1.0.106 | 推理投影卫生（跨模型/backend 丢弃 encrypted reasoning、无正文尾部 reasoning 丢弃、`reasoning_reset` 持久化）与 400 一次性剥离修复重试；Kimi 压缩链路（首条用户消息逐字 pin、保守估算、未知窗口 262144、窗口挤压/empty_response 收缩到最近 assistant + 工具结果占位、实测前缀计数）；缓存 P1 完整历史单 pass 优先（跳过 prefire/two-pass final，保留窗口紧张 fallback）与 P2 账本加固（`dilution`、`cached_drop_tokens`、跳过 `prompt_tokens=0`） |
 
-后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、压缩摘要请求边界、推理修复持久化/投影卫生等。
+后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、压缩后文件正文回补（第 9 项）、后台 subagent 停滞提醒（第 7 项）、`search_tool` 查询面与 MCP 状态事实（第 10 项）、缓存前缀指纹审计与 provider/relay miss 定位。
 
 ## 快速开始
 
@@ -182,6 +183,7 @@ explore = "fallback"
 - **IP 自签证书**：`[network] insecure_tls_hosts = ["10.0.0.5", "192.168.1.20:8443"]`；只对 IP 字面量放行，DNS 域名仍全量校验。
 - **API 失败落盘**：`[api_dump] enabled = true`（默认开）把 HTTP 错误、传输错误、解码失败、流错误写 `~/.grok/dump/`，含请求/响应与 SSE 前缀；429 不落盘；header/query 中的凭据自动打码。`GROK_API_DUMP=0` 关闭。
 - **流式方言**：未知非终止帧不再终止回合；Responses `keepalive` 心跳、非标 `event:`、扁平缓存命中字段、缺失 tool call id 都有兼容处理。
+- **推理投影与修复**：主请求投影时丢弃跨模型/跨 backend 的 encrypted/signed reasoning、来源已知时无 encrypted content 的 provider reasoning id、以及无后续正文/工具调用的尾部 reasoning；`reasoning_reset` 标记会持久化并让后续请求重复剥离该点之前的 encrypted reasoning。服务端 400 拒绝 encrypted reasoning / Anthropic thinking signature 时，采样器在普通重试预算外剥离后重试一次（压缩请求同样处理），成功回合带 `reasoning_reset` 落盘。
 
 ## 成本与上下文
 
@@ -192,7 +194,7 @@ explore = "fallback"
 - Code Mode 每次 run/wait/terminate 追加一行到 `~/.grok/cache/codemode-usage.jsonl`（2 MiB 上限、35 天修剪），含 nested calls、耗时、code/output/value 字节、截断与失败分类。
 - 成本只在模型分组显示：models.dev 主源、OpenRouter 兜底，只留原厂价；缓存 `~/.grok/cache/prices.cache`，TTL 一天。
 - 状态行内置 `api-calls` / `api-retries` / `tokens` / `cache` / `cache-misses` / `think` / `perf`；`perf` 是上一回合 `ttft · tok/s`。
-- 缓存断崖写入 `~/.grok/cache/cache-breaks.jsonl`，原因分 `model_switch` / `history_rewrite` / `new_turn_cold` / `idle_expiry` / `unknown`；`/stats` 显示断崖数与断崖后未缓存 token。
+- 缓存断崖写入 `~/.grok/cache/cache-breaks.jsonl`，原因分 `model_switch` / `history_rewrite` / `new_turn_cold` / `idle_expiry` / `dilution` / `unknown`；记录带 `cachedDropTokens`（旧行默认 0），`prompt_tokens=0` 退化样本跳过且不覆盖锚点，`/stats` 显示断崖数（不含 `dilution`）与断崖后未缓存 token。
 - CLI：`grok2 stats --days 7 --model deepseek --limit 20 --json`。
 
 ### 压缩交接卡
@@ -204,6 +206,10 @@ explore = "fallback"
 - 全量压缩前历史追加到 `<workspace>/.handoff/auto-compaction/<session>.jsonl`；同目录 `<session>.index.jsonl` 每块一行，记录代次、触发方式、`line_start`/`line_end`、字节范围、工具名、用户消息 preview。
 - 内置 agent 提示要求先读索引，再只读命中块的行区间；目录自动写 `.gitignore`（`*`）。
 - 压缩卡含 `summary_raw_chars` / `summary_capped` / `handoff_path` 遥测；压缩请求带 `prompt_cache_key = session_id` 复用前缀缓存。
+- 首条用户消息（及原始 goal）在 relay anchor 中逐字保留；后续用户消息整条保留或整条省略、不截断，预算紧张时首条优先。
+- 压缩侧使用保守估算（工具结果约 1.5 字符/token），未知上下文窗口回退 262144；压缩开始/完成计数使用最近实测前缀 + 新增估算（无锚点回退全量估算）。
+- 窗口挤压的 empty_response / thinking-only 停止会先收缩到最近 assistant（其 tool calls 配 `[Tool result omitted for compaction]` 占位）并保持 owner+占位成对，再重试一次；溢出 ladder 的 fitted/lossy 阶段同样收缩真实前缀。
+- 缓存对齐：完整历史 + 32k 输出预留放得下窗口时优先单 pass，把压缩指令追加在完整历史尾部以复用主请求前缀，并跳过 prefire 与 two-pass final；仅在窗口紧张时回退 two-pass（prefire pass-1 + pass-2）。
 - `GROK_COMPACTION_HANDOFF=0` 关闭新的自动记录；已有记录仍可读。
 
 ### Replay diet 与空闲压缩

@@ -191,7 +191,7 @@ compaction 分别占 11.2%（3.52M）与 9.7%（6.27M）。）
 4. **P4 · sidecar**：7d `title` 0.12M（1.1%）命中 16.8%，量级小；可在压缩
    缓存对齐之后顺手串行化或共享系统前缀。
 
-> **实施进展（2026-12-27，v1.0.106 批次，待 CI/发版）**：P1（a）已落地——
+> **实施进展（2026-12-27，v1.0.106 已发版并三处部署，待活体验收）**：P1（a）已落地——
 > 完整历史 + 32k 输出预留放得下时跳过 prefire 与 pass2，单 pass 尾部指令
 > 复用主请求前缀；窗口紧张保留 two-pass fallback（`compaction.rs` 的
 > `single_pass_full_history_fits`）。P2 前两项已落地——`prompt_tokens=0`
