@@ -1,4 +1,6 @@
 use super::*;
+use super::reasoning_projection::reasoning_projection_mask;
+use crate::types::ApiBackend;
 
 /// Flatten `response.output` into `ConversationItem`s, preserving emission order.
 /// Replaying that order byte for byte on the next turn is what keeps the server-side prefix cache hot.
@@ -84,6 +86,8 @@ pub fn response_to_conversation_items(response: rs::Response) -> Vec<Conversatio
         model_id: Some(model_id),
         model_fingerprint,
         reasoning_effort,
+        api_backend: Some(ApiBackend::Responses),
+        reasoning_reset: false,
     }));
 
     items
@@ -160,10 +164,14 @@ impl From<&ConversationRequest> for rs::CreateResponse {
 
 /// Reasoning items stay top-level siblings rather than folding into the assistant, so the input replays the model's original order.
 pub(super) fn build_responses_input(req: &ConversationRequest) -> rs::InputParam {
+    let drop_mask =
+        reasoning_projection_mask(&req.items, ApiBackend::Responses, req.model.as_deref());
     let items: Vec<rs::InputItem> = req
         .items
         .iter()
-        .flat_map(conversation_item_to_input_items)
+        .zip(drop_mask)
+        .filter(|(_, drop)| !*drop)
+        .flat_map(|(item, _)| conversation_item_to_input_items(item))
         .collect();
     rs::InputParam::Items(items)
 }

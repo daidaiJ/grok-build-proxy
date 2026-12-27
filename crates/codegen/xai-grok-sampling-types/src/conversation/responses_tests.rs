@@ -661,6 +661,8 @@ fn test_encrypted_reasoning_included_in_responses_api_request() {
             model_id: Some("grok-3".to_string()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
         ConversationItem::user("Now what is 3+3?"),
     ]);
@@ -719,6 +721,8 @@ fn test_only_encrypted_reasoning_included_in_request() {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
     ]);
 
@@ -985,6 +989,8 @@ fn test_transform_cwd_rewrites_reasoning_sibling() {
             model_id: Some("grok-3".to_string()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
     ];
 
@@ -1176,6 +1182,8 @@ fn empty_reason_reasoning_only() {
                 model_id: None,
                 model_fingerprint: None,
                 reasoning_effort: None,
+                api_backend: None,
+                reasoning_reset: false,
             }),
         ],
         stop_reason: Some(StopReason::Stop),
@@ -1580,6 +1588,8 @@ fn empty_content_assistant_with_tool_calls_and_reasoning() {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
         ConversationItem::tool_result("call_1", "file contents"),
     ]);

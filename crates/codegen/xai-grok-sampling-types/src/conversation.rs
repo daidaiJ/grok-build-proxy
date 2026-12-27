@@ -5,6 +5,7 @@
 
 mod chat_completions;
 mod messages;
+mod reasoning_projection;
 mod responses;
 
 pub use chat_completions::{
@@ -12,6 +13,7 @@ pub use chat_completions::{
     merge_consecutive_user_messages,
 };
 pub use messages::{build_messages_request, merge_consecutive_user_turns};
+pub use reasoning_projection::strip_encrypted_reasoning;
 pub use responses::{
     extra_tool_entries, patch_reasoning_text_types, response_to_conversation_items,
 };
@@ -59,9 +61,9 @@ use serde::{Deserialize, Serialize};
 use crate::rs;
 use crate::tool_overrides::{ToolOverrides, WebSearchOptions, XSearchOptions, drop_empty};
 use crate::types::{
-    ChatCompletionRequest, ChatContentBlock, ChatRequestMessage, ChatResponseMessage, FinishReason,
-    ImageUrl, MessageContent, Role, ToolCallRequest, ToolChoice, ToolDefinition, TraceContext,
-    Usage,
+    ApiBackend, ChatCompletionRequest, ChatContentBlock, ChatRequestMessage, ChatResponseMessage,
+    FinishReason, ImageUrl, MessageContent, Role, ToolCallRequest, ToolChoice, ToolDefinition,
+    TraceContext, Usage,
 };
 
 // ============================================================================
@@ -291,6 +293,14 @@ pub struct AssistantItem {
     /// `None` for synthetic items and backends that don't echo it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<crate::ReasoningEffort>,
+    /// Protocol backend that produced this response; `None` for legacy rows and synthetic items.
+    /// Model-bound reasoning (encrypted/signed) is dropped when the target backend differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_backend: Option<ApiBackend>,
+    /// Set when this response came from a request that dropped rejected encrypted/signed
+    /// reasoning. Later requests project that removal again for history before this item.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_reset: bool,
 }
 
 /// Tool result message
@@ -1381,6 +1391,8 @@ impl ConversationItem {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         })
     }
 
@@ -1394,6 +1406,8 @@ impl ConversationItem {
             model_id: Some(model_id.into()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         })
     }
 
@@ -1405,6 +1419,8 @@ impl ConversationItem {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         })
     }
 
@@ -3144,6 +3160,8 @@ mod tests {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         })];
 
         transform_conversation_cwd(&mut items, worktree, root);
@@ -3223,6 +3241,8 @@ mod tests {
                 model_id: None,
                 model_fingerprint: None,
                 reasoning_effort: None,
+                api_backend: None,
+                reasoning_reset: false,
             }),
         ];
 
@@ -3309,6 +3329,8 @@ mod tests {
                 model_id: None,
                 model_fingerprint: None,
                 reasoning_effort: None,
+                api_backend: None,
+                reasoning_reset: false,
             }),
         ];
 

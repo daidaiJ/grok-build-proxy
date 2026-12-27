@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use futures_util::stream::{BoxStream, Stream};
 
 use xai_grok_sampling_types::{
-    AssistantItem, ChatCompletionChunk, ConversationItem, ConversationResponse,
+    ApiBackend, AssistantItem, ChatCompletionChunk, ConversationItem, ConversationResponse,
     ReasoningDialect, ReasoningDialectMemory, ResponseModelMetadata, SamplingError, StopReason,
     TokenUsage, ToolCall,
 };
@@ -402,6 +402,8 @@ pub fn stream_chat_completions<'a>(
                 model_fingerprint,
                 // Chat Completions does not echo the applied reasoning effort.
                 reasoning_effort: None,
+                api_backend: Some(ApiBackend::ChatCompletions),
+                reasoning_reset: false,
             }));
         } else {
             items.push(ConversationItem::assistant(""));

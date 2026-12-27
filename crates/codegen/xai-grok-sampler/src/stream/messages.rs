@@ -11,8 +11,8 @@ use futures_util::stream::{BoxStream, Stream};
 
 use xai_grok_sampling_types::messages::{self, MessageStreamEvent};
 use xai_grok_sampling_types::{
-    AssistantItem, ConversationItem, ConversationResponse, ResponseModelMetadata, SamplingError,
-    StopReason, TokenUsage, ToolCall, rs,
+    ApiBackend, AssistantItem, ConversationItem, ConversationResponse, ResponseModelMetadata,
+    SamplingError, StopReason, TokenUsage, ToolCall, rs,
 };
 
 use crate::events::{SamplingChannel, SamplingErrorInfo, SamplingEvent};
@@ -555,6 +555,8 @@ pub fn stream_messages<'a>(
             model_fingerprint: None,
             // The Messages API does not echo the applied reasoning effort.
             reasoning_effort: None,
+            api_backend: Some(ApiBackend::Messages),
+            reasoning_reset: false,
         });
 
         let mut items: Vec<ConversationItem> = Vec::new();

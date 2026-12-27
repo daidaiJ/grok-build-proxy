@@ -10,6 +10,7 @@ use async_openai::types::responses::ResponseStreamEvent;
 use futures_util::StreamExt;
 use reqwest::StatusCode;
 use xai_grok_sampler::SamplerConfig as SamplingConfig;
+use xai_grok_sampling_types::strip_encrypted_reasoning;
 
 // Re-export compaction utilities from xai-chat-state so existing callers that import from this module continue to work
 pub use xai_chat_state::compaction_utils::{
@@ -642,7 +643,7 @@ pub(crate) async fn generate_session_compact(
         }
         ApiBackend::Responses => {
             // Send `ConversationItem`s directly; this preserves encrypted reasoning
-            let request = ConversationRequest {
+            let mut request = ConversationRequest {
                 items: chat_history,
                 tool_choice: (!tools.is_empty()).then_some(conversation_tool_choice),
                 tools,
@@ -663,9 +664,25 @@ pub(crate) async fn generate_session_compact(
                 prompt_cache_key: Some(session_id.to_string()),
                 ..Default::default()
             };
-            let stream_result =
-                await_unless_cancelled(cancel, client.conversation_stream_responses(request))
+            let mut stream_result = await_unless_cancelled(
+                cancel,
+                client.conversation_stream_responses(request.clone()),
+            )
+            .await?;
+            if matches!(&stream_result, Err(e) if e.is_reasoning_reset_error()) {
+                let removed = strip_encrypted_reasoning(&mut request.items);
+                if removed > 0 {
+                    tracing::warn!(
+                        removed_reasoning_items = removed,
+                        "compact: rejected encrypted/signed reasoning; retrying once without it"
+                    );
+                    stream_result = await_unless_cancelled(
+                        cancel,
+                        client.conversation_stream_responses(request),
+                    )
                     .await?;
+                }
+            }
             let mut stream = match stream_result {
                 Ok((s, _metadata, _doom_loop)) => s,
                 Err(e) => return Err(classify_sampling_error(e)),
@@ -782,7 +799,7 @@ pub(crate) async fn generate_session_compact(
         }
         ApiBackend::Messages => {
             // Messages API uses similar streaming to Responses.
-            let request = ConversationRequest {
+            let mut request = ConversationRequest {
                 items: chat_history,
                 // Prefix-cache alignment (see doc comment).
                 tools,
@@ -797,9 +814,25 @@ pub(crate) async fn generate_session_compact(
                 prompt_cache_key: Some(session_id.to_string()),
                 ..Default::default()
             };
-            let stream_result =
-                await_unless_cancelled(cancel, client.conversation_stream_messages(request))
+            let mut stream_result = await_unless_cancelled(
+                cancel,
+                client.conversation_stream_messages(request.clone()),
+            )
+            .await?;
+            if matches!(&stream_result, Err(e) if e.is_reasoning_reset_error()) {
+                let removed = strip_encrypted_reasoning(&mut request.items);
+                if removed > 0 {
+                    tracing::warn!(
+                        removed_reasoning_items = removed,
+                        "compact: rejected signed reasoning; retrying once without it"
+                    );
+                    stream_result = await_unless_cancelled(
+                        cancel,
+                        client.conversation_stream_messages(request),
+                    )
                     .await?;
+                }
+            }
             let mut stream = match stream_result {
                 Ok((s, _metadata)) => s,
                 Err(e) => return Err(classify_sampling_error(e)),

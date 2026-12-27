@@ -83,6 +83,10 @@ pub enum RetryDecision {
 
     RetryWithImageStrip,
 
+    /// One-shot repair for rejected encrypted/signed reasoning: remove it from the
+    /// request copy and retry once, outside the ordinary retry budget.
+    RetryWithReasoningReset,
+
     RetryWithClientRebuild {
         backoff: Duration,
     },
@@ -101,8 +105,8 @@ pub fn classify_error(
     if err.is_auth_error() {
         return RetryDecision::EmitToSession(clone_error(err));
     }
-    if err.is_encrypted_content_error() {
-        return RetryDecision::EmitToSession(clone_error(err));
+    if err.is_reasoning_reset_error() {
+        return RetryDecision::RetryWithReasoningReset;
     }
     if max_retries == 0 {
         return RetryDecision::Fatal(clone_error(err));
@@ -447,15 +451,32 @@ mod tests {
     }
 
     #[test]
-    fn classify_encrypted_content_emits_to_session() {
+    fn classify_encrypted_content_requests_reasoning_reset() {
         let err = api_err(
             StatusCode::BAD_REQUEST,
             "Could not decrypt the provided encrypted_content",
         );
-        match classify_error(&err, 0, 5, RATE_LIMIT_RETRY_THRESHOLD) {
-            RetryDecision::EmitToSession(_) => {}
-            other => panic!("expected EmitToSession, got {other:?}"),
-        }
+        assert!(matches!(
+            classify_error(&err, 0, 5, RATE_LIMIT_RETRY_THRESHOLD),
+            RetryDecision::RetryWithReasoningReset
+        ));
+        // The repair credit sits outside the ordinary retry budget.
+        assert!(matches!(
+            classify_error(&err, 0, 0, RATE_LIMIT_RETRY_THRESHOLD),
+            RetryDecision::RetryWithReasoningReset
+        ));
+    }
+
+    #[test]
+    fn classify_thinking_signature_requests_reasoning_reset() {
+        let err = api_err(
+            StatusCode::BAD_REQUEST,
+            "Invalid `signature` in `thinking` block",
+        );
+        assert!(matches!(
+            classify_error(&err, 0, 5, RATE_LIMIT_RETRY_THRESHOLD),
+            RetryDecision::RetryWithReasoningReset
+        ));
     }
 
     #[test]

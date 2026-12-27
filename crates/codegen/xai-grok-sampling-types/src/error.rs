@@ -193,6 +193,9 @@ pub enum SamplingError {
 /// Semantic `error.code` the server stamps on invalid-image rejections, on both non-stream error bodies and mid-stream SSE error events.
 pub const INVALID_IMAGE_ERROR_CODE: &str = "invalid_image";
 
+/// Semantic `error.code` the Responses API stamps when replayed encrypted reasoning cannot be decrypted or verified.
+pub const INVALID_ENCRYPTED_CONTENT_ERROR_CODE: &str = "invalid_encrypted_content";
+
 /// Content path some upstream providers key codeless image rejections on (`.image.source.base64.data`/`.url`). Those
 /// arrive as `invalid_request_error` with no `error.code`, so [`INVALID_IMAGE_ERROR_CODE`] misses them. The fragment
 /// appears only when the request carried an image, so stripping is safe recovery.
@@ -223,6 +226,8 @@ fn is_byte_size_overflow_error_code(code: &str) -> bool {
 pub enum ApiErrorCode {
     /// The server rejected an image ([`INVALID_IMAGE_ERROR_CODE`]).
     InvalidImage,
+    /// The server rejected replayed encrypted reasoning ([`INVALID_ENCRYPTED_CONTENT_ERROR_CODE`]).
+    InvalidEncryptedContent,
     /// A size-overflow code ([`is_size_overflow_error_code`]).
     /// Carries the verbatim wire code so serialization stays byte-identical.
     ContextOverflow(String),
@@ -234,6 +239,7 @@ impl ApiErrorCode {
     pub fn parse(code: &str) -> Self {
         match code {
             INVALID_IMAGE_ERROR_CODE => Self::InvalidImage,
+            INVALID_ENCRYPTED_CONTENT_ERROR_CODE => Self::InvalidEncryptedContent,
             c if is_size_overflow_error_code(c) => Self::ContextOverflow(c.to_string()),
             _ => Self::Other(code.to_string()),
         }
@@ -242,6 +248,7 @@ impl ApiErrorCode {
     pub fn as_str(&self) -> &str {
         match self {
             Self::InvalidImage => INVALID_IMAGE_ERROR_CODE,
+            Self::InvalidEncryptedContent => INVALID_ENCRYPTED_CONTENT_ERROR_CODE,
             Self::ContextOverflow(code) | Self::Other(code) => code,
         }
     }
@@ -363,17 +370,61 @@ impl SamplingError {
         }
     }
 
-    /// The server rejected the request: the conversation history contains `encrypted_content` from a model family the current model cannot decrypt.
-    /// Never retryable: the user must start a new session.
+    /// The server rejected an OpenAI Responses request because replayed encrypted reasoning
+    /// could not be verified, has expired, or cannot be decrypted. Repairable once by dropping
+    /// encrypted reasoning; never an ordinary retry.
     pub fn is_encrypted_content_error(&self) -> bool {
-        matches!(
-            self,
-            SamplingError::Api {
-                status: StatusCode::BAD_REQUEST,
-                message,
-                ..
-            } if message.contains("encrypted_content")
-        )
+        let SamplingError::Api {
+            status,
+            message,
+            error_code,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        if *status != StatusCode::BAD_REQUEST {
+            return false;
+        }
+        if *error_code == Some(ApiErrorCode::InvalidEncryptedContent) {
+            return true;
+        }
+        let lower = message.to_lowercase();
+        if !lower.contains("encrypted_content") && !lower.contains("encrypted content") {
+            return false;
+        }
+        lower.contains("could not be verified")
+            || lower.contains("has expired")
+            || lower.contains("could not decrypt")
+    }
+
+    /// The server rejected an Anthropic Messages request because a replayed thinking block's
+    /// signature is invalid, modified, or bound to another conversation. Repairable once by
+    /// dropping signed thinking; never an ordinary retry.
+    pub fn is_thinking_signature_error(&self) -> bool {
+        let SamplingError::Api { status, message, .. } = self else {
+            return false;
+        };
+        if *status != StatusCode::BAD_REQUEST {
+            return false;
+        }
+        let lower = message.to_lowercase().replace('`', "");
+        if lower.contains("signature in thinking block") {
+            return true;
+        }
+        if lower.contains("thinking")
+            && (lower.contains("invalid signature") || lower.contains("cannot be modified"))
+        {
+            return true;
+        }
+        lower.contains("bound to a different conversation")
+            || lower.contains("not created in this conversation")
+    }
+
+    /// Whether the error may be repaired once by dropping rejected encrypted/signed reasoning
+    /// from the request copy. The repair attempt sits outside the ordinary retry budget.
+    pub fn is_reasoning_reset_error(&self) -> bool {
+        self.is_encrypted_content_error() || self.is_thinking_signature_error()
     }
 
     /// The server rejected the request because an image could not be processed. [`INVALID_IMAGE_ERROR_CODE`] is the signal.
@@ -1600,6 +1651,80 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_content_structured_code_and_gateway_wordings_detected() {
+        let coded = SamplingError::Api {
+            status: StatusCode::BAD_REQUEST,
+            message: "request rejected".into(),
+            model_metadata: None,
+            retry_after_secs: None,
+            should_retry: None,
+            error_code: Some(ApiErrorCode::InvalidEncryptedContent),
+        };
+        assert!(coded.is_encrypted_content_error());
+        assert!(coded.is_reasoning_reset_error());
+
+        for message in [
+            "encrypted_content could not be verified",
+            "The encrypted content has expired",
+        ] {
+            let err = SamplingError::Api {
+                status: StatusCode::BAD_REQUEST,
+                message: message.into(),
+                model_metadata: None,
+                retry_after_secs: None,
+                should_retry: None,
+                error_code: None,
+            };
+            assert!(err.is_encrypted_content_error(), "{message}");
+        }
+
+        let unrelated = SamplingError::Api {
+            status: StatusCode::BAD_REQUEST,
+            message: "Encrypted content is not supported with this model".into(),
+            model_metadata: None,
+            retry_after_secs: None,
+            should_retry: None,
+            error_code: None,
+        };
+        assert!(
+            !unrelated.is_encrypted_content_error(),
+            "only the listed rejection wordings trigger reasoning repair"
+        );
+    }
+
+    #[test]
+    fn thinking_signature_400_detected() {
+        for message in [
+            "Invalid `signature` in `thinking` block",
+            "messages.2.content.0: thinking blocks cannot be modified",
+            "redacted_thinking block has an invalid signature",
+            "thinking block is bound to a different conversation",
+            "signature was not created in this conversation",
+        ] {
+            let err = SamplingError::Api {
+                status: StatusCode::BAD_REQUEST,
+                message: message.into(),
+                model_metadata: None,
+                retry_after_secs: None,
+                should_retry: None,
+                error_code: None,
+            };
+            assert!(err.is_thinking_signature_error(), "{message}");
+            assert!(err.is_reasoning_reset_error(), "{message}");
+        }
+
+        let wrong_status = SamplingError::Api {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "Invalid signature in thinking block".into(),
+            model_metadata: None,
+            retry_after_secs: None,
+            should_retry: None,
+            error_code: None,
+        };
+        assert!(!wrong_status.is_thinking_signature_error());
+    }
+
+    #[test]
     fn image_processing_error_direct_400_detected() {
         let err = SamplingError::Api {
             status: StatusCode::BAD_REQUEST,
@@ -1777,6 +1902,12 @@ mod tests {
                 br#"{"error":{"message":"bad image","type":"invalid_request_error","code":"invalid_image"}}"#
             ),
             Some(ApiErrorCode::InvalidImage)
+        );
+        assert_eq!(
+            parse_error_code(
+                br#"{"error":{"message":"bad reasoning","type":"invalid_request_error","code":"invalid_encrypted_content"}}"#
+            ),
+            Some(ApiErrorCode::InvalidEncryptedContent)
         );
         // Nested envelope without a code.
         assert_eq!(

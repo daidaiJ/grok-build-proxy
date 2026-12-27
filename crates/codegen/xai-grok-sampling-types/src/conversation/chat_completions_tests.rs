@@ -229,6 +229,8 @@ fn test_assistant_with_content_and_tool_calls() {
         model_id: Some("grok-3".to_string()),
         model_fingerprint: None,
         reasoning_effort: None,
+        api_backend: None,
+        reasoning_reset: false,
     };
 
     let item = ConversationItem::Assistant(assistant.clone());

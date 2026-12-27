@@ -50,6 +50,8 @@ impl From<ChatRequestMessage> for ConversationItem {
                     model_id,
                     model_fingerprint: None,
                     reasoning_effort: None,
+                    api_backend: None,
+                    reasoning_reset: false,
                 })
             }
             Role::Tool => {
@@ -304,6 +306,8 @@ impl From<ChatResponseMessage> for ConversationItem {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         })
     }
 }

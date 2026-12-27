@@ -16,7 +16,7 @@ use tracing::Instrument;
 
 use xai_grok_sampling_types::{
     ApiErrorCode, ConversationRequest, ConversationResponse, EmptyResponseContext, SamplingError,
-    SentCredential, error::Result as SamplingResult,
+    SentCredential, error::Result as SamplingResult, strip_encrypted_reasoning,
 };
 
 use crate::actor::request_metadata::{
@@ -124,6 +124,8 @@ pub(crate) async fn run_request_task(
 
     let mut request = request;
     let mut retry_count: u32 = 0;
+    // One-shot credit for repairing rejected encrypted/signed reasoning; separate from retry_count
+    let mut reasoning_reset_attempted = false;
     // Doom-loop recovery keeps its own resample budget, independent of the transport/empty budget above
     let doom_policy = config.doom_loop_recovery;
     let doom_max_retries = doom_policy.map_or(0, |p| p.max_retries);
@@ -164,9 +166,12 @@ pub(crate) async fn run_request_task(
 
         match outcome {
             AttemptOutcome::Completed {
-                response,
+                mut response,
                 mut metrics,
             } => {
+                if reasoning_reset_attempted {
+                    mark_reasoning_reset(&mut *response);
+                }
                 completion.merge_doom_loop_signals(
                     response
                         .doom_loop_signals
@@ -230,6 +235,7 @@ pub(crate) async fn run_request_task(
                 if !apply_retry_decision(
                     &err,
                     &mut retry_count,
+                    &mut reasoning_reset_attempted,
                     effective_max_retries,
                     &retry_policy,
                     &event_tx,
@@ -305,6 +311,7 @@ pub(crate) async fn run_request_task(
                 if !apply_retry_decision(
                     &error,
                     &mut retry_count,
+                    &mut reasoning_reset_attempted,
                     effective_max_retries,
                     &retry_policy,
                     &event_tx,
@@ -329,6 +336,7 @@ pub(crate) async fn run_request_task(
                 if !apply_retry_decision(
                     &error,
                     &mut retry_count,
+                    &mut reasoning_reset_attempted,
                     effective_max_retries,
                     &retry_policy,
                     &event_tx,
@@ -355,6 +363,7 @@ pub(crate) async fn run_request_task(
 async fn apply_retry_decision(
     err: &SamplingError,
     retry_count: &mut u32,
+    reasoning_reset_attempted: &mut bool,
     max_retries: u32,
     retry_policy: &RetryPolicy,
     event_tx: &mpsc::UnboundedSender<SamplingEvent>,
@@ -464,6 +473,32 @@ async fn apply_retry_decision(
             emit_images_stripped(event_tx, request_id, stripped_urls, reason);
             *retry_count += 1;
             emit_retrying(event_tx, request_id, *retry_count, max_retries, err);
+            true
+        }
+        RetryDecision::RetryWithReasoningReset => {
+            let removed = if *reasoning_reset_attempted {
+                0
+            } else {
+                strip_encrypted_reasoning(&mut request.items)
+            };
+            if removed == 0 {
+                // No repair credit left, or nothing encrypted/signed to remove:
+                // surface the original rejection (the shell keeps its friendly copy).
+                let terminal_event_queued = emit_failed(event_tx, request_id, err);
+                send_completion(completion, Err(clone_error(err)), terminal_event_queued);
+                return false;
+            }
+            *reasoning_reset_attempted = true;
+            tracing::warn!(
+                target: crate::sampling_log::TARGET,
+                removed_reasoning_items = removed,
+                api_backend = ?client.api_backend(),
+                error = %err,
+                outcome = "reasoning_reset_retry",
+                "rejected encrypted/signed reasoning; retrying once without it"
+            );
+            // The repair attempt is outside the ordinary retry budget and has no backoff.
+            emit_retrying(event_tx, request_id, 1, 1, err);
             true
         }
         RetryDecision::RetryWithClientRebuild { backoff } => {
@@ -954,6 +989,14 @@ fn build_empty_context(
         prompt_tokens,
         model,
         first_choice_seen,
+    }
+}
+
+/// Mark the trailing assistant produced by a repaired request so later requests
+/// project the reasoning reset again, including after cold resume.
+fn mark_reasoning_reset(response: &mut ConversationResponse) {
+    if let Some(assistant) = response.assistant_mut() {
+        assistant.reasoning_reset = true;
     }
 }
 
@@ -1657,6 +1700,7 @@ mod tests {
         let (completion_tx, completion_rx) = oneshot::channel();
         let mut completion = CompletionState::new(Some(completion_tx));
         let mut retry_count = 0;
+        let mut reasoning_reset_attempted = false;
         let mut request = ConversationRequest::default();
         let config = SamplerConfig {
             base_url: "http://localhost".into(),
@@ -1669,6 +1713,7 @@ mod tests {
         let should_continue = apply_retry_decision(
             &error,
             &mut retry_count,
+            &mut reasoning_reset_attempted,
             2,
             &RetryPolicy::default(),
             &event_tx,
@@ -1698,6 +1743,127 @@ mod tests {
                 .result
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn reasoning_reset_retry_strips_encrypted_reasoning_once_without_budget() {
+        let cancel_token = CancellationToken::new();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (completion_tx, mut completion_rx) = oneshot::channel();
+        let mut completion = CompletionState::new(Some(completion_tx));
+        let mut retry_count = 0;
+        let mut reasoning_reset_attempted = false;
+        let mut request = ConversationRequest {
+            items: vec![
+                xai_grok_sampling_types::ConversationItem::user("u1"),
+                xai_grok_sampling_types::ConversationItem::Reasoning(
+                    xai_grok_sampling_types::rs::ReasoningItem {
+                        id: "rs_1".into(),
+                        summary: vec![],
+                        content: None,
+                        encrypted_content: Some("enc".into()),
+                        status: None,
+                    },
+                ),
+                xai_grok_sampling_types::ConversationItem::assistant("a1"),
+            ],
+            ..Default::default()
+        };
+        let config = SamplerConfig {
+            base_url: "http://localhost".into(),
+            model: "test-model".into(),
+            ..Default::default()
+        };
+        let mut client = SamplingClient::new(config.clone()).expect("test client");
+        let error = SamplingError::Api {
+            status: StatusCode::BAD_REQUEST,
+            message: "encrypted_content could not be verified".into(),
+            model_metadata: None,
+            retry_after_secs: None,
+            should_retry: None,
+            error_code: None,
+        };
+
+        let should_continue = apply_retry_decision(
+            &error,
+            &mut retry_count,
+            &mut reasoning_reset_attempted,
+            2,
+            &RetryPolicy::default(),
+            &event_tx,
+            &RequestId::from("reset-once"),
+            &mut request,
+            &mut client,
+            &config,
+            &cancel_token,
+            &mut completion,
+            &tracing::Span::none(),
+        )
+        .await;
+
+        assert!(should_continue);
+        assert_eq!(
+            retry_count, 0,
+            "repair must not consume the ordinary retry budget"
+        );
+        assert!(reasoning_reset_attempted);
+        assert!(
+            !request.items.iter().any(|i| matches!(
+                i,
+                xai_grok_sampling_types::ConversationItem::Reasoning(r)
+                    if r.encrypted_content.is_some()
+            )),
+            "encrypted reasoning must be stripped from the request copy"
+        );
+        assert!(matches!(
+            event_rx.recv().await,
+            Some(SamplingEvent::Retrying {
+                attempt: 1,
+                max_retries: 1,
+                ..
+            })
+        ));
+
+        let should_continue = apply_retry_decision(
+            &error,
+            &mut retry_count,
+            &mut reasoning_reset_attempted,
+            2,
+            &RetryPolicy::default(),
+            &event_tx,
+            &RequestId::from("reset-once"),
+            &mut request,
+            &mut client,
+            &config,
+            &cancel_token,
+            &mut completion,
+            &tracing::Span::none(),
+        )
+        .await;
+        assert!(!should_continue);
+        assert!(matches!(
+            event_rx.recv().await,
+            Some(SamplingEvent::Failed { .. })
+        ));
+        assert!(completion_rx.await.expect("completion sent").result.is_err());
+    }
+
+    #[test]
+    fn mark_reasoning_reset_flags_trailing_assistant() {
+        let mut response = ConversationResponse {
+            items: vec![xai_grok_sampling_types::ConversationItem::assistant("ok")],
+            stop_reason: None,
+            usage: None,
+            cost_usd_ticks: None,
+            message_chunks_emitted: 0,
+            doom_loop_signals: Vec::new(),
+            stop_message: None,
+            message_id: None,
+            raw_stop_reason: None,
+            stop_sequence: None,
+        };
+        mark_reasoning_reset(&mut response);
+        assert!(response.assistant().expect("assistant").reasoning_reset);
     }
 
     #[tokio::test]

@@ -1406,7 +1406,16 @@ impl SessionActor {
         // The request's usage never arrived; account for it fail-closed.
         let encrypted_content_mismatch = matches!(error.kind, SamplingErrorKind::Api)
             && error.status_code == Some(400)
-            && error.message.contains("encrypted_content");
+            && (error.error_code
+                == Some(xai_grok_sampling_types::ApiErrorCode::InvalidEncryptedContent)
+                || {
+                    let lower = error.message.to_lowercase();
+                    lower.contains("encrypted_content")
+                        || (lower.contains("encrypted content")
+                            && (lower.contains("could not be verified")
+                                || lower.contains("has expired")
+                                || lower.contains("could not decrypt")))
+                });
         let quiet_mid_salvage = mid_salvage_continuation
             && (error.kind == SamplingErrorKind::MaxTokensTruncation
                 || xai_grok_sampling_types::is_context_length_error(&error.message)

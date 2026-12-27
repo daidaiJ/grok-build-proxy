@@ -76,6 +76,8 @@ pub(super) fn btw_mid_turn_conversation() -> Vec<ConversationItem> {
             model_id: Some("messages-compatible-model".into()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
         // Completed tool pair
         ConversationItem::Assistant(AssistantItem {
@@ -88,6 +90,8 @@ pub(super) fn btw_mid_turn_conversation() -> Vec<ConversationItem> {
             model_id: Some("messages-compatible-model".into()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
         ConversationItem::tool_result("call_1", "fn main() {}"),
         ConversationItem::Assistant(AssistantItem {
@@ -96,6 +100,8 @@ pub(super) fn btw_mid_turn_conversation() -> Vec<ConversationItem> {
             model_id: Some("messages-compatible-model".into()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
         // Mid-turn: orphaned tool_use (no result yet)
         ConversationItem::Assistant(AssistantItem {
@@ -108,6 +114,8 @@ pub(super) fn btw_mid_turn_conversation() -> Vec<ConversationItem> {
             model_id: Some("messages-compatible-model".into()),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }),
     ]
 }
@@ -126,6 +134,8 @@ pub(super) fn assistant_with_calls(calls: &[(&str, &str)]) -> ConversationItem {
         model_id: None,
         model_fingerprint: None,
         reasoning_effort: None,
+        api_backend: None,
+        reasoning_reset: false,
     })
 }
 

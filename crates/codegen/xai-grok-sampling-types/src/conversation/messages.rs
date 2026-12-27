@@ -1,4 +1,6 @@
 use super::*;
+use super::reasoning_projection::reasoning_projection_mask;
+use crate::types::ApiBackend;
 
 /// Collapse consecutive user-role wire turns into one.
 ///
@@ -159,6 +161,8 @@ pub fn build_messages_request(req: &ConversationRequest) -> crate::messages::Mes
         ContentBlock, ImageSource, Message, MessageContent, MessageRole, MessagesRequest,
         OutputConfig, SystemParam, TextBlock, ToolChoiceParam, ToolParam, ToolResultContent,
     };
+    let drop_mask =
+        reasoning_projection_mask(&req.items, ApiBackend::Messages, req.model.as_deref());
 
     let mut system_blocks: Vec<TextBlock> = Vec::new();
     let mut messages: Vec<Message> = Vec::new();
@@ -246,7 +250,10 @@ pub fn build_messages_request(req: &ConversationRequest) -> crate::messages::Mes
         }
     };
 
-    for item in &req.items {
+    for (item_idx, item) in req.items.iter().enumerate() {
+        if drop_mask.get(item_idx).copied().unwrap_or(false) {
+            continue;
+        }
         match item {
             ConversationItem::System(s) => {
                 flush_assistant(&mut pending_assistant, &mut messages);
@@ -480,6 +487,8 @@ impl From<crate::messages::MessagesResponse> for ConversationItem {
             model_id: Some(resp.model),
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         })
     }
 }

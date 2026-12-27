@@ -35,6 +35,8 @@ fn sample_items(turns: usize) -> Vec<ConversationItem> {
             model_id: None,
             model_fingerprint: None,
             reasoning_effort: None,
+            api_backend: None,
+            reasoning_reset: false,
         }));
         items.push(ConversationItem::tool_result(id, format!("contents {n}")));
         items.push(ConversationItem::user(format!("next step {n}")));
