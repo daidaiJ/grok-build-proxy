@@ -56,7 +56,7 @@
 
 ## 当前实现状态
 
-当前发布基线为 **v1.0.107**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+当前发布基线为 **v1.0.108**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
 
 | 版本 | 主要改动 |
 |---|---|
@@ -80,6 +80,7 @@
 | v1.0.105 | 工具结果 `is_error` 贯通（Anthropic wire / Hook 失败路由 / 冷恢复）；循环检测同错族 `same_error_family` 与 Code Mode 子调用投影；`[skills]` 配置变化自动重载；前台顶层长 `sleep` 拦截；`search_replace` 读行号前缀失败重试 |
 | v1.0.106 | 推理投影卫生（跨模型/backend 丢弃 encrypted reasoning、无正文尾部 reasoning 丢弃、`reasoning_reset` 持久化）与 400 一次性剥离修复重试；Kimi 压缩链路（首条用户消息逐字 pin、保守估算、未知窗口 262144、窗口挤压/empty_response 收缩到最近 assistant + 工具结果占位、实测前缀计数）；缓存 P1 完整历史单 pass 优先（跳过 prefire/two-pass final，保留窗口紧张 fallback）与 P2 账本加固（`dilution`、`cached_drop_tokens`、跳过 `prompt_tokens=0`） |
 | v1.0.107 | 后台 subagent 停滞提醒（无进展 15 分钟起 30/60…≤4 小时、等审批暂停、投递前复验、`shell.subagent_stall.*`）；压缩后文件正文回补（read ledger、最近 5 文件、单文件 5k token/2000 行、总量 50k token、deny-only 权限、`## Restored Files`）；`search_tool` 查询面（`select:`、`mcp__<server>`、中文 BM25、`regex`/`namespace`/`top_k`/`offset` 分页、32 KiB 响应帽与 `oversized`）与 MCP `pending`/`needsAuth`/`failed` 状态事实、空命中 `available_servers` |
+| v1.0.108 | promptId 关联与插话幂等认领（`PromptCompletionKind::Interjected`、`_meta.interjected`、host-turn 回显带 `promptId`、pager 按 id 作用域 echo skip 与只认领一次）；修复 v1.0.106 单 pass 压缩用保守估算裁历史导致前缀断裂的回归（实测放得下即保留完整 `Verbatim` 历史）；同类缓存前缀对齐审计：纯读 `get_wire_conversation()`（in-history 冻结头 + 按历史长度锚定快照并跨轮重建）、compaction/prefire/pass2/overflow/`/btw`/title 改读 wire 视图、`effective_turn_tool_specs()` 统一主回合/压缩/`/btw` 工具清单 |
 
 后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、缓存前缀指纹审计与 provider/relay miss 定位、`search_tool` 窗口冻结与 MCP 首提示 grace 命中率量测（`shell.mcp_startup_grace.done`）。
 
@@ -210,7 +211,7 @@ explore = "fallback"
 - 首条用户消息（及原始 goal）在 relay anchor 中逐字保留；后续用户消息整条保留或整条省略、不截断，预算紧张时首条优先。
 - 压缩侧使用保守估算（工具结果约 1.5 字符/token），未知上下文窗口回退 262144；压缩开始/完成计数使用最近实测前缀 + 新增估算（无锚点回退全量估算）。
 - 窗口挤压的 empty_response / thinking-only 停止会先收缩到最近 assistant（其 tool calls 配 `[Tool result omitted for compaction]` 占位）并保持 owner+占位成对，再重试一次；溢出 ladder 的 fitted/lossy 阶段同样收缩真实前缀。
-- 缓存对齐：完整历史 + 32k 输出预留放得下窗口时优先单 pass，把压缩指令追加在完整历史尾部以复用主请求前缀，并跳过 prefire 与 two-pass final；仅在窗口紧张时回退 two-pass（prefire pass-1 + pass-2）。
+- 缓存对齐：完整历史 + 32k 输出预留放得下窗口时优先单 pass，把压缩指令追加在完整历史尾部以复用主请求前缀，并跳过 prefire 与 two-pass final；仅在窗口紧张时回退 two-pass（prefire pass-1 + pass-2）。v1.0.108 修复实测放得下仍被保守估算裁掉最老轮次的前缀断裂：实测放得下时保留完整 `Verbatim` 历史；压缩/prefire/pass2/overflow、`/btw`、title 刷新改读主回合 wire 视图（in-history 冻结头 + 锚定快照，跨轮重建保持 append-only），并共用 `effective_turn_tool_specs()` 的 forked/子代理工具投影。
 - 压缩后文件回补（v1.0.107）：会话级 read ledger 记录成功 Read/SearchReplace 的路径、时间、内容 hash 与部分视图；压缩摘要后按最近顺序重读最多 5 个文件（跳过 `.git`、指令文件、plan、`MEMORY.md`、保留段已有文件与已删除/不可读文件），只做 deny-only 权限检查（不弹窗），单文件超 5k token/2000 行或 10 MiB 只放引用提示，总量超 50k token 丢弃；`## Restored Files` 并入压缩 reminder 随压缩结果落盘，冷恢复不再读盘。
 - `GROK_COMPACTION_HANDOFF=0` 关闭新的自动记录；已有记录仍可读。
 
@@ -315,7 +316,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 - **`/style`**：与 agent 变体解耦的极简输出覆盖层，状态持久化在 `<grok_home>/output_style.json`。
 - **欢迎屏与等待文案**：熊猫头 logo、副标题、退出告别语；思考/回复阶段轮换中英文案。
 - **通知**：`[notifications]` 的 `desktop` / `sound` / `min-interval-secs` / `suppress-after-user-input-secs` 全部 opt-in，走 OSC 9/777/BEL，无需写 hook。
-- **队列 Send now**：队列行的 `[Send now]` 把排队 prompt 作为回合中插话（interjection）立即送入，不再等回合结束。
+- **队列 Send now**：队列行的 `[Send now]` 把排队 prompt 作为回合中插话（interjection）立即送入，不再等回合结束；v1.0.108 起用户块与回显按 `promptId` 关联，插话响应带 `_meta.interjected=true`，pager 按 id 幂等认领并保留已绘制块（重复广播只处理一次，无 `promptId` 的旧回显仍兼容）。
 - **状态行**：默认 builtin 开，默认段为 `model`/`api-calls`/`api-retries`/`tokens`/`cache`/`cache-misses`/`think`/`perf`；`command` 行消费同一份 JSON payload。
 - **极简 agent**：`grok-build-concise` 是真正的 minimal 模式（精简 system prompt + 输出规则）；`/agents` 列出全部内置变体。
 

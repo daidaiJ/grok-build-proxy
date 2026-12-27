@@ -6755,3 +6755,81 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   响应含 `pending`/`needsAuth`/`failed`（互斥、按名排序）；空命中有 `available_servers`；
   无 MCP 会话的工具提示字节不变；`/api_dump` 或日志里核对 `shell.mcp_startup_grace.done`
   的 `hit_deadline` / `pending_after` 命中率，再决定后续是否收紧 grace。
+
+## v1.0.108 — 2026-12-27（promptId 关联与插话幂等认领；单 pass 压缩缓存回归修复 + 辅助请求前缀对齐审计）
+
+### 变更
+
+- promptId 关联与插话幂等认领（`79892666`，测试 import 修复 `23f3ab6a`）。
+  - shell：`PromptCompletionKind` 新增 `Interjected`；被并入运行中回合的排队 prompt 以
+    `Ok(Interjected)` 结束，wire 仍返回 `completionKind="removedFromQueue"` 并附加
+    `_meta.interjected=true`（旧客户端忽略新键即可退队列，新客户端据此保留已绘制的用户块）；
+    host-turn 用户回显（回放持久化与实时广播）统一盖 `promptId`。
+  - pager：`UserPromptBlock` 增加 `prompt_id`；echo-skip 按 promptId 作用域匹配（旧 shell 无
+    `promptId` 的 echo 仍兼容）；插话认领按 id 精确匹配、不再依赖文本；重复广播只处理一次；
+    Send now 已绘制块保留到 `interjected=true` 且广播认领到达；队列变更移除与自身发起的取消区分。
+  - 测试：pager 新增 scoped echo skip、所有权复用、插话幂等认领与三种 interjected wire
+    判定回归用例；`build.yml` 新增过滤步 `Test promptId attribution and interjection claims`。
+- 单 pass 压缩缓存回归修复（`72ab1dd8`）。
+  - 根因：v1.0.106 `42b400ae` 用 provider 实测 `tokens_before` 判定完整历史放得下并跳过
+    prefire/two-pass，但 `start_verbatim_compact_turns` 仍用保守估算（tool_result ~1.5
+    chars/token）超出 fitted 预算，`fit_conversation_to_budget` 丢掉最老轮次
+    （`VerbatimFitted`），压缩请求前缀与主请求断裂——13 次压缩 12 次 `cached_prompt_tokens
+    = 12,032`（仅 System+tools），压缩成本 $0.386 vs 旧约 $0.225。
+  - 修复：把 `single_pass_full_history_fits(tokens_before, context_window)` 结果作为
+    `measured_full_history_fits` 传入 `start_verbatim_compact_turns`；实测放得下即保留完整
+    `Verbatim` 历史，真实溢出仍走既有 overflow 阶梯与窗口挤压重试；新增回归单测
+    `measured_full_history_fit_keeps_cache_aligned_turns_verbatim`。
+- 同类缓存前缀缺陷审计与修复（`38d149ab`）。
+  - chat-state：新增 `GetWireConversation` / `ChatStateHandle::get_wire_conversation()` 纯读
+    视图（对克隆应用 in-history 放置、不推进 wire 态）；`InHistoryWireState` 增加按历史长度
+    锚定的 `snapshots: Vec<(usize, Arc<str>)>`，从 journal 确定性重建冻结头 + 快照，修复提示
+    变更后下一轮丢冻结头/快照（首轮 `[P1,…]`、次轮 `[P2,…]`）的问题；全量
+    `replace_conversation`（压缩/rewind/rebuild）重置 wire，`replace_system_head` 保留。
+  - shell：compaction prefire pass1、pass2 live、`run_compact_inner`、overflow 阶梯、`/btw`
+    side question、title refresh 全部改读 wire 视图；新增
+    `SessionActor::effective_turn_tool_specs`（forked override mirror / 子代理
+    `child_safe_tool_specs` 投影），统一主回合、压缩单 pass/two-pass、`/btw`，压缩工具 token
+    预算改按实际 `ToolSpec` 估算。
+  - 审计核对一致项：model/`reasoning_effort`、`prompt_cache_key`（Responses 主请求与压缩同
+    session_id）、hosted_tools、backend web_search 过滤、verbatim 首轮图片预算与 prune、
+    reasoning 保留、Messages 后端双侧 in-history 拒绝。残留低概率项与 P2/P3 观测项见
+    `docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md` §5.1–§5.2。
+  - 教训落档：`AGENTS.md` 调试时间成本第 8 条（共享缓存的辅助请求必须复用主请求对话视图
+    与工具形状；实测“放得下”判定与裁剪输入必须同源）；`docs-local/cache-strategy-port/`。
+- 提交：`79892666` + `23f3ab6a`（pager 测试 import）+ `72ab1dd8` + `38d149ab`。
+
+### CI / release / 部署
+
+- build `52118823853`（head `72ab1dd8`）双绿：windows 13:55:28Z–14:09:39Z，linux
+  13:55:28Z–14:38:10Z。
+- build `52121226486`（head `38d149ab`）双绿：created 14:15:13Z（排队等前一 run 结束）→
+  updated 15:32:19Z；windows 14:38:13Z–14:54:06Z，linux 14:38:13Z–15:32:18Z（含新
+  promptId 过滤步与 `xai-chat-state` 新单测）。
+- tag `v1.0.108` → `38d149abfb1e92b18b9034fa30a2b376a2046b7e`；release run `52130820026`
+  双绿（created 15:32:55Z → updated 15:50:55Z；linux 17m46s / windows 17m58s），4 资产。
+- 资产：Linux tar.gz 86,636,648 B，sha256
+  `38528810c09f4ef159cab1baf57a66b3448b77cf39c1574fb94ebf0c585c66ba`；Windows zip
+  68,053,983 B，sha256 `1e0667fe5d3b262bbdb2c9cc8bb5d162fd354413fe7fc9927debd7111d2f2509`；
+  `.sha256` 文件（digest `49844808…` / `07d4af47…`）与 GitHub digest、`sha256sum -c`
+  均一致。
+- 解包 Windows `grok2.exe` sha256
+  `ccd08315a95f6fede3691f88326d18eb4041d5e4ef47274583b7b24f91a3dd00`，
+  `--version` = `grok2 1.0.108 (38d149abfb1e)`。
+- 本机三处部署同 hash `ccd08315…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 分别输出
+  `grok2`/`grok`/`agent 1.0.108 (38d149abfb1e)`。运行中 TUI（PID 2624，部署前启动）仍为 v1.0.107
+  映像；旧 exe 已改名为 `D:\tool-cli\grok2\grok2.exe.running-1.0.107-bb0e0709`，待 TUI 重启后删除。
+
+### 待活体验收
+
+- 缓存：等待运行中 TUI 重启加载 v1.0.108；在 400k 窗口 / 72% 阈值会话观察自动压缩请求
+  `model-usage.jsonl` 的 `cached_prompt_tokens` 回到 ~99%（不再是 12,032）、`two_pass_used=false`
+  且主回合命中率回到 ~98.9%；压缩频次随 72% 阈值与单步 token 增长属预期，不再出现保守估算
+  裁掉最老轮次导致的前缀断裂。
+- 前缀对齐：会话中提示/记忆变更后主回合命中率不再整体跌回 12k 命中；`/btw` 与 title 刷新、
+  forked/子代理会话压缩请求命中率同步改善；`replace_conversation`（压缩/rewind）后冻结头
+  重置为新头，`replace_system_head` 仍保留冻结头并追加锚定快照。
+- promptId / 插话：队列行 Send now 插话后已绘制的用户块保留到 `interjected=true` 广播认领且
+  只出现一次；重复广播不重复处理；被移除/插话的 prompt 响应为 `removedFromQueue`（插话带
+  `_meta.interjected=true`）；host-turn 回显（实时与回放）带 `promptId`。

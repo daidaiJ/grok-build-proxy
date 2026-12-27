@@ -282,7 +282,7 @@ deepseek 条目实际走 chat_completions/responses——probe 门（dsh-port §
     dilution；`session.cache_break` 统一日志补 `cached_drop_tokens`。
   - **未做/后续**：pass2 前缀复用改造（NOTE₁ 尾部追加方案）、前缀指纹关联
     （P2 第二阶段）与 provider/relay miss 定位（P3）。
-- **实施补记（v1.0.108 修正 v1.0.106 单 pass 回归 + 同类缓存对齐审计）**：
+- **实施补记（v1.0.108 已发版并三处部署，修正 v1.0.106 单 pass 回归 + 同类缓存对齐审计；build `52121226486` 双绿 / release `52130820026` 4 资产）**：
   - **单 pass 回归根因与修复（`72ab1dd8`）**：v1.0.106 单 pass 跳过 prefire
     用实测 `tokens_before` 判定“完整历史放得下”，但 `start_verbatim_compact_turns`
     仍用保守估算（tool_result 1.5 chars/token）超 fitted 预算并裁掉最老轮次，

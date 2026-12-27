@@ -199,7 +199,7 @@ compaction 分别占 11.2%（3.52M）与 9.7%（6.27M）。）
 > cached_before` 记为 `dilution` 且 `/stats` 汇总排除、旧 JSONL 默认兼容。
 > 余项（pass2 前缀复用、前缀指纹关联、P3 provider miss 定位）仍待后续。
 
-### 5.1 v1.0.106 单 pass 压缩低命中回归（2026-12-27 逆推与修复）
+### 5.1 v1.0.106 单 pass 压缩低命中回归（2026-12-27 逆推与修复；随 v1.0.108 发版部署）
 
 - **现象**：主回合 UI 命中率 97.5% vs 98.9%；压缩请求（`purpose=compaction`）
   13 次中 12 次 `cached_prompt_tokens=12032`（仅 System+tools），旧 two-pass

@@ -55,12 +55,13 @@
 - **验收标准：** 重启 TUI 后验 v1.0.107：第 7 项无进展 15 分钟提醒/等审批暂停/投递前复验与日志；第 9 项压缩后 `## Restored Files`（5 文件/5k/50k/deny/删除/冷恢复）；第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`、`next_offset`、`oversized`、空命中 `available_servers`，并看 `shell.mcp_startup_grace.done` 命中率；并续验 v1.0.106 与 v1.0.103–v1.0.105 未验项（详见 PATCHES 各节）；10 项顺序与后续任务单见 handoff。
 - **详情指针：** [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)
 
-### cache-strategy-p1p2 — active（v1.0.106 已发并部署，待活体验收）
-- **当前状态：** P1 完整历史单 pass 优先（跳过 prefire/two-pass final，窗口紧张保留 two-pass fallback）、P2 账本加固（`dilution`、`cachedDropTokens`、`prompt_tokens=0` 跳过/过滤、旧 JSONL 兼容）随 v1.0.106（`ad018bff`）发版并三处部署；余 pass2 前缀复用、前缀指纹关联与 P3 provider miss 定位待后续。
-- **关键证据：** build `52054109157` 一次双绿/release `52057661176` 4 资产；PATCHES v1.0.106 节；`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md` §5 实施补记。
-- **验收标准：** 400k 窗口压缩请求命中回到 ~99% 且 `two_pass_used=false`；`cache-breaks.jsonl` 新行带 `cachedDropTokens`，`prompt_tokens=0` 不写行/不覆盖锚点，`cachedAfter >= cachedBefore` 记 `dilution` 且 `/stats` 不计。
+### cache-strategy-p1p2 — active（v1.0.108 已发并部署，待活体验收）
+- **当前状态：** P1 完整历史单 pass 优先、P2 账本加固随 v1.0.106（`ad018bff`）；v1.0.108（`38d149ab`，含 `72ab1dd8`）修复 v1.0.106 单 pass 用保守估算裁历史导致前缀断裂的回归（实测放得下即保留完整 `Verbatim` 历史），并完成同类缓存前缀对齐审计：纯读 `get_wire_conversation()`（in-history 冻结头 + 按历史长度锚定快照、跨轮重建）、compaction/prefire/pass2/overflow/`/btw`/title 改读 wire 视图、`effective_turn_tool_specs()` 统一主请求/压缩/`/btw` 的 forked/子代理工具投影；余 pass2 前缀复用、前缀指纹关联与 P3 provider miss 定位待后续。
+- **关键证据：** v1.0.108 build `52121226486` 双绿/release `52130820026` 4 资产；PATCHES v1.0.108 节；`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md` §5.1–§5.2 审计与教训。
+- **验收标准：** 重启 TUI 后 400k 窗口压缩请求 `cached_prompt_tokens` 回到 ~99%（非 12,032）且 `two_pass_used=false`；提示/记忆变更后主回合与 `/btw`/title/压缩请求前缀保持一致；`cache-breaks.jsonl` 新行带 `cachedDropTokens`，`prompt_tokens=0` 不写行/不覆盖锚点，`cachedAfter >= cachedBefore` 记 `dilution` 且 `/stats` 不计。
 
 ### 未验证事项
+- [ ] v1.0.108 活体验收：压缩请求 `cached ~99%`/`two_pass_used=false`（不再 12,032）、提示变更与 `/btw`/title/压缩前缀对齐、promptId 回显与插话幂等认领（详见 PATCHES v1.0.108 节）
 - [ ] v1.0.107 活体验收：第 7 项停滞提醒（`shell.subagent_stall.reminder_enqueued`/`dropped`；等审批暂停、结束/新进展不投递）、第 9 项压缩后 `## Restored Files`（≤5 文件/单文件 5k/2000 行/总量 50k/deny 不弹窗/已删跳过/冷恢复不读盘）、第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`/`next_offset`/`oversized`/`available_servers` 及 `shell.mcp_startup_grace.done`（详见 PATCHES v1.0.107 节）
 - [ ] v1.0.106 活体验收：推理投影卫生/400 剥离重试与 `reasoning_reset`；压缩首条用户消息/窗口挤压收缩占位/实测计数；缓存 P1 单 pass 命中与 P2 账本字段（详见 PATCHES v1.0.106 节）
 - [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
@@ -166,8 +167,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.107 `bb0e0709…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.107 (7b5876a1424e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 13480，部署前启动）仍为旧映像，重启后加载 v1.0.107；旧 v1.0.106 备份 `.running-1.0.106-76a8f343` 已清理，目录仅剩新 exe。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.107」节）。最近：v1.0.107 后台 subagent 停滞提醒、压缩后文件正文回补（read ledger + `## Restored Files`）、`search_tool` 查询面（`select:`/`mcp__<server>`/中文 BM25/`regex`/`namespace` 分页/32 KiB 帽）与 MCP `pending`/`needsAuth`/`failed` 状态事实 + `shell.mcp_startup_grace.done` 量测；根 `README.md` 已同步当前实现状态与特性/修复清单。
+- 本机标准 v1.0.108 `ccd08315…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.108 (38d149abfb1e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 2624，部署前启动）仍为 v1.0.107 映像，重启后加载 v1.0.108；旧 exe 备份 `D:\tool-cli\grok2\grok2.exe.running-1.0.107-bb0e0709` 待 TUI 重启后清理。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.108」节）。最近：v1.0.108 promptId 关联与插话幂等认领（`PromptCompletionKind::Interjected`、`_meta.interjected`、host-turn 回显带 `promptId`）；单 pass 压缩缓存回归修复（实测放得下保留完整 `Verbatim` 历史）；同类缓存前缀对齐（`get_wire_conversation()`、in-history 锚定快照跨轮重建、`effective_turn_tool_specs()` 统一压缩/`/btw` 工具清单）；根 `README.md` 已同步当前实现状态与特性/修复清单。
 
 ## 文档地图（docs-local）
 
