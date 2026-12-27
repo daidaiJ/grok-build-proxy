@@ -523,15 +523,20 @@ async fn apply_turn_image_budget_and_prune(
     chat_state.apply_turn_request_pruning(items).await
 }
 /// Start fitted when the (already image-budgeted and pruned) estimate cannot leave room for tools + summary.
+/// When `measured_full_history_fits` is true, the provider-calibrated prefix already fits the window;
+/// keep the full history verbatim so the compaction request stays a prefix of the main request and its
+/// cache stays warm. The conservative estimator over-counts tool output (~1.5 chars/token) and would
+/// otherwise drop the oldest turns, invalidating the prefix cache on every compaction.
 fn start_verbatim_compact_turns(
     turns: Vec<ConversationItem>,
     tool_tokens: u64,
     context_window: u64,
+    measured_full_history_fits: bool,
 ) -> (Vec<ConversationItem>, CompactInputStage) {
     let estimate =
         xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(&turns);
     let budget = fitted_input_budget(context_window, tool_tokens);
-    if estimate > budget {
+    if estimate > budget && !measured_full_history_fits {
         tracing::info!(
             estimate,
             budget,
@@ -1218,11 +1223,14 @@ impl SessionActor {
         let mut last_error: Option<acp::Error> = None;
         let mut last_failure_outcome = CompactionOutcome::Failed;
         let mut last_failure_reason: Option<SuppressReason> = None;
+        let single_pass_fits_full_history =
+            single_pass_full_history_fits(tokens_before, context_window);
         let mut input_stage = if verbatim_input_enabled {
             let (turns, stage) = start_verbatim_compact_turns(
                 simplified_messages,
                 compaction_tool_tokens,
                 context_window,
+                single_pass_fits_full_history,
             );
             simplified_messages = turns;
             stage
@@ -1280,8 +1288,8 @@ impl SessionActor {
         let mut request_turns = simplified_messages.clone();
         let mut input_overflow_rejections: u32 = 0;
         let mut window_squeeze_attempted = false;
-        let prefer_single_pass = input_stage == CompactInputStage::Verbatim
-            && single_pass_full_history_fits(tokens_before, context_window);
+        let prefer_single_pass =
+            input_stage == CompactInputStage::Verbatim && single_pass_fits_full_history;
         let two_pass_output = self
             .try_two_pass_pass2_apply(
                 user_context.as_deref(),

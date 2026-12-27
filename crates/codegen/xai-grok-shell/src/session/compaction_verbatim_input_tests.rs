@@ -58,7 +58,7 @@ fn start_verbatim_stays_verbatim_when_estimate_fits() {
         ConversationItem::user("hello"),
         ConversationItem::assistant("hi"),
     ];
-    let (out, stage) = start_verbatim_compact_turns(turns.clone(), 0, 500_000);
+    let (out, stage) = start_verbatim_compact_turns(turns.clone(), 0, 500_000, false);
     assert_eq!(stage, CompactInputStage::Verbatim);
     assert_eq!(out.len(), turns.len());
     assert_eq!(
@@ -75,7 +75,42 @@ fn start_verbatim_fits_when_estimate_exceeds_budget() {
     ];
     let window = 50_000;
     let budget = fitted_input_budget(window, 0);
-    let (out, stage) = start_verbatim_compact_turns(turns, 0, window);
+    let (out, stage) = start_verbatim_compact_turns(turns, 0, window, false);
     assert_eq!(stage, CompactInputStage::VerbatimFitted);
     assert!(estimate_conversation_tokens(&out) <= budget);
+}
+
+#[test]
+fn measured_full_history_fit_keeps_cache_aligned_turns_verbatim() {
+    // A large tool result over-counts under the conservative 1.5 chars/token
+    // estimator and would trip the fitted trim, dropping the oldest turns and
+    // breaking the main-request prefix cache. The provider-calibrated prefix
+    // fits, so single-pass compaction must keep the full history intact.
+    let turns = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("earliest"),
+        ConversationItem::tool_result("call_1", "x".repeat(600_000)),
+        ConversationItem::user("latest"),
+    ];
+    let window = 400_000;
+    let tool_tokens = 10_000;
+    assert!(
+        xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(&turns)
+            > fitted_input_budget(window, tool_tokens)
+    );
+    assert!(single_pass_full_history_fits(290_000, window));
+
+    let (out, stage) = start_verbatim_compact_turns(turns.clone(), tool_tokens, window, true);
+    assert_eq!(stage, CompactInputStage::Verbatim);
+    assert_eq!(out.len(), turns.len());
+    assert_eq!(
+        estimate_conversation_tokens(&out),
+        estimate_conversation_tokens(&turns)
+    );
+
+    // Without the measured-fit bypass the conservative trim still applies.
+    let (trimmed, stage) =
+        start_verbatim_compact_turns(turns, tool_tokens, window, false);
+    assert_eq!(stage, CompactInputStage::VerbatimFitted);
+    assert!(estimate_conversation_tokens(&trimmed) <= fitted_input_budget(window, tool_tokens));
 }
