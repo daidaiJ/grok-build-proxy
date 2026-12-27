@@ -3,7 +3,6 @@
 //! These methods form a second `impl SessionActor` block that lives alongside the primary one in `acp_session.rs`.
 use super::SessionActor;
 use super::is_project_instructions;
-use crate::remote::DEFAULT_CONTEXT_WINDOW;
 use crate::session::compaction_config::{
     AsyncCompactionCache, SUPPRESS_AUTH, SUPPRESS_NONE, SUPPRESS_STICKY, SUPPRESS_TURN,
     SUPPRESS_UNTIL_SUCCESS,
@@ -448,13 +447,31 @@ pub(crate) struct AutoCompactTriggerInfo {
 }
 /// The "always fits" lossy summarization budget (~70% of window, minus tool definitions); shared by the ladder's Lossy step and the cold Lossy start.
 fn lossy_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
-    (context_window.saturating_mul(7) / 10).saturating_sub(tool_tokens)
+    let window = xai_chat_state::compaction_utils::effective_compaction_context_window(
+        context_window,
+    );
+    (window.saturating_mul(7) / 10).saturating_sub(tool_tokens)
 }
 /// Verbatim-fitted budget: leave room for the summary prompt plus tool-definition prefix.
 fn fitted_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
-    context_window
+    xai_chat_state::compaction_utils::effective_compaction_context_window(context_window)
         .saturating_sub(SUMMARY_BUDGET_RESERVE_TOKENS)
         .saturating_sub(tool_tokens)
+}
+/// Whether an empty/thinking-only compaction response is plausibly caused by the
+/// input pressing against the window (no room left for summary output).
+fn window_squeeze_shrink_needed(
+    estimated_input_tokens: u64,
+    context_window: u64,
+    tool_tokens: u64,
+) -> bool {
+    let window = xai_chat_state::compaction_utils::effective_compaction_context_window(
+        context_window,
+    );
+    estimated_input_tokens
+        .saturating_add(tool_tokens)
+        .saturating_add(SUMMARY_BUDGET_RESERVE_TOKENS)
+        > window
 }
 /// Input ladder: verbatim, then verbatim fitted, then lossy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::AsRefStr, strum::IntoStaticStr)]
@@ -482,7 +499,8 @@ fn start_verbatim_compact_turns(
     tool_tokens: u64,
     context_window: u64,
 ) -> (Vec<ConversationItem>, CompactInputStage) {
-    let estimate = xai_chat_state::estimate_conversation_tokens(&turns);
+    let estimate =
+        xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(&turns);
     let budget = fitted_input_budget(context_window, tool_tokens);
     if estimate > budget {
         tracing::info!(
@@ -650,13 +668,14 @@ impl SessionActor {
             );
         let (_cancel, _cancel_scope) = self.compaction.cancel.enter();
         self.record_compaction_variant();
-        let total_tokens = self.chat_state_handle.get_total_tokens().await;
+        let token_state = self.chat_state_handle.get_compaction_token_state().await;
+        let total_tokens = token_state.estimated_total();
         tracing::Span::current().record("pre_tokens", total_tokens as i64);
         let sampling_config = self.chat_state_handle.get_sampling_config().await;
         let context_window = sampling_config
             .as_ref()
             .map(|c| c.context_window.get())
-            .unwrap_or(DEFAULT_CONTEXT_WINDOW);
+            .unwrap_or(xai_chat_state::compaction_utils::UNKNOWN_CONTEXT_WINDOW_FALLBACK_TOKENS);
         self.maybe_pre_compaction_flush(total_tokens, context_window, "pre_compaction")
             .await;
         if let Err(e) = self
@@ -680,7 +699,7 @@ impl SessionActor {
             ));
         }
         use crate::extensions::notification::SessionUpdate as XaiSessionUpdate;
-        let tokens_after = self.chat_state_handle.get_total_tokens().await;
+        let tokens_after = self.chat_state_handle.get_estimated_total_tokens().await;
         let span = tracing::Span::current();
         span.record("post_tokens", tokens_after as i64);
         span.record("success", true);
@@ -984,7 +1003,8 @@ impl SessionActor {
         instructions: Option<&str>,
     ) -> Result<(), acp::Error> {
         let (cancel, _cancel_scope) = self.compaction.cancel.enter();
-        let tokens_before = self.chat_state_handle.get_total_tokens().await;
+        let token_state = self.chat_state_handle.get_compaction_token_state().await;
+        let tokens_before = token_state.estimated_total();
         tracing::Span::current().record("compaction_tokens_before", tokens_before as i64);
         self.signals_handle().record_compaction(tokens_before);
         let trigger_str = match trigger {
@@ -995,7 +1015,7 @@ impl SessionActor {
         let context_window = sampling_config
             .as_ref()
             .map(|c| c.context_window.get())
-            .unwrap_or(DEFAULT_CONTEXT_WINDOW);
+            .unwrap_or(xai_chat_state::compaction_utils::UNKNOWN_CONTEXT_WINDOW_FALLBACK_TOKENS);
         {
             let span = tracing::Span::current();
             let trigger_pct = if context_window == 0 {
@@ -1061,6 +1081,10 @@ impl SessionActor {
             self.chat_state_handle.get_system_message(),
             self.chat_state_handle.get_conversation(),
         );
+        let full_conversation_estimate =
+            xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(
+                &full_conversation,
+            );
         let assembly_start = std::time::Instant::now();
         let segment_messages = if self.compaction.compaction_mode.writes_segments() {
             xai_chat_state::compaction_utils::prepare_conversation_for_segment(
@@ -1178,8 +1202,18 @@ impl SessionActor {
         };
         let use_short_prompt = false;
         let started_at = chrono::Utc::now().to_rfc3339();
+        let simplified_estimate =
+            xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(
+                &simplified_messages,
+            );
         let estimated_input_tokens =
-            xai_chat_state::estimate_conversation_tokens(&simplified_messages);
+            xai_chat_state::compaction_utils::calibrated_compaction_input_tokens(
+                simplified_estimate,
+                full_conversation_estimate,
+                token_state.total_tokens,
+                token_state.estimate_at_last_response,
+                token_state.estimated_tokens_since_model,
+            );
         let auto_trigger = matches!(trigger, xai_grok_telemetry::events::CompactionTrigger::Auto);
         let wall_clock_budget_secs = self
             .agent
@@ -1216,6 +1250,7 @@ impl SessionActor {
         };
         let mut request_turns = simplified_messages.clone();
         let mut input_overflow_rejections: u32 = 0;
+        let mut window_squeeze_attempted = false;
         let two_pass_output = self
             .try_two_pass_pass2_apply(user_context.as_deref(), summary_strips_reasoning)
             .await;
@@ -1245,6 +1280,80 @@ impl SessionActor {
                     break;
                 }
                 Err(xai_grok_compaction::FullReplaceError::EmptyResponse) => {
+                    let current_estimate =
+                        xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(
+                            &request_turns,
+                        );
+                    if !window_squeeze_attempted
+                        && window_squeeze_shrink_needed(
+                            current_estimate,
+                            context_window,
+                            compaction_tool_tokens,
+                        )
+                    {
+                        // Window-pressed thinking-only/length stops read as an
+                        // empty summary; shrink the oldest real history (clamp to
+                        // the last assistant with tool stubs) once instead of
+                        // re-sending the same payload.
+                        let clamped = xai_chat_state::compaction_utils::clamp_summary_input_to_last_assistant(
+                            request_turns.clone(),
+                        );
+                        let stub_tokens: u64 = clamped
+                            .iter()
+                            .filter(|item| {
+                                matches!(
+                                    item,
+                                    ConversationItem::ToolResult(tr)
+                                        if tr.content.as_ref()
+                                            == xai_chat_state::compaction_utils::COMPACTION_TOOL_RESULT_STUB
+                                )
+                            })
+                            .map(xai_chat_state::compaction_utils::estimate_compaction_item_tokens)
+                            .sum();
+                        let instruction_tokens = xai_token_estimation::estimate_tokens(
+                            &build_compaction_prompt(user_context.as_deref(), use_short_prompt),
+                        );
+                        let measured_budget =
+                            xai_chat_state::compaction_utils::summary_input_budget_with_margin(
+                                tokens_before,
+                                stub_tokens,
+                                instruction_tokens,
+                            );
+                        // The measured budget covers the whole request (instruction + tool specs
+                        // included); fit_summary_input_to_budget only sees the conversation items.
+                        let shrink_budget = measured_budget
+                            .saturating_sub(instruction_tokens)
+                            .saturating_sub(compaction_tool_tokens);
+                        let target = (fitted_input_budget(
+                            context_window,
+                            compaction_tool_tokens,
+                        )
+                        .saturating_mul(3)
+                            / 4)
+                        .min(shrink_budget);
+                        let shrunk = xai_chat_state::compaction_utils::fit_summary_input_to_budget(
+                            clamped, target,
+                        );
+                        let shrunk_estimate =
+                            xai_chat_state::compaction_utils::estimate_compaction_conversation_tokens(
+                                &shrunk,
+                            );
+                        if shrunk_estimate < current_estimate && !shrunk.is_empty() {
+                            window_squeeze_attempted = true;
+                            tracing::warn!(
+                                session_id = %self.session_info.id.0,
+                                current_estimate,
+                                shrunk_estimate,
+                                target,
+                                measured_budget,
+                                stub_tokens,
+                                instruction_tokens,
+                                "compaction returned empty under window pressure; retrying once with a shrunk oldest-history input"
+                            );
+                            request_turns = shrunk;
+                            continue;
+                        }
+                    }
                     last_failure_outcome = if observer.degenerate_seen() {
                         CompactionOutcome::Degenerate
                     } else {
@@ -1307,16 +1416,23 @@ impl SessionActor {
                                             verbatim,
                                         )
                                         .await;
-                                    xai_chat_state::compaction_utils::fit_conversation_to_budget(
+                                    let clamped = xai_chat_state::compaction_utils::clamp_summary_input_to_last_assistant(
                                         pruned,
+                                    );
+                                    xai_chat_state::compaction_utils::fit_summary_input_to_budget(
+                                        clamped,
                                         fitted_input_budget(context_window, compaction_tool_tokens),
                                     )
                                 }
                                 CompactInputStage::Lossy => {
-                                    xai_chat_state::compaction_utils::fit_conversation_to_budget(
-                                        xai_chat_state::compaction_utils::prepare_conversation_for_summarization(
-                                            conv,
-                                        ),
+                                    let lossy = xai_chat_state::compaction_utils::prepare_conversation_for_summarization(
+                                        conv,
+                                    );
+                                    let clamped = xai_chat_state::compaction_utils::clamp_summary_input_to_last_assistant(
+                                        lossy,
+                                    );
+                                    xai_chat_state::compaction_utils::fit_summary_input_to_budget(
+                                        clamped,
                                         lossy_input_budget(context_window, compaction_tool_tokens),
                                     )
                                 }
@@ -2293,7 +2409,7 @@ impl SessionActor {
                 ))
                 .await;
         }
-        let tokens_after = self.chat_state_handle.get_total_tokens().await;
+        let tokens_after = self.chat_state_handle.get_estimated_total_tokens().await;
         self.compaction.last_compact_post_tokens.set(tokens_after);
         {
             let span = tracing::Span::current();
@@ -2632,7 +2748,7 @@ impl SessionActor {
         let (_cancel, _cancel_scope) = self.compaction.cancel.enter();
         let _compaction_phase = self.turn_phases.begin_compaction();
         self.record_compaction_variant();
-        let tokens_before = self.chat_state_handle.get_total_tokens().await;
+        let tokens_before = self.chat_state_handle.get_estimated_total_tokens().await;
         tracing::Span::current().record("pre_tokens", tokens_before as i64);
         xai_grok_telemetry::session_ctx::log_event(xai_grok_telemetry::events::AutoCompactFired {
             tokens_before: trigger_info.tokens_used,
@@ -2669,7 +2785,7 @@ impl SessionActor {
         let elapsed_ms = compact_start.elapsed().as_millis() as i64;
         match result {
             Ok(()) => {
-                let tokens_after = self.chat_state_handle.get_total_tokens().await;
+                let tokens_after = self.chat_state_handle.get_estimated_total_tokens().await;
                 let span = tracing::Span::current();
                 span.record("post_tokens", tokens_after as i64);
                 span.record("success", true);

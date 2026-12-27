@@ -62,6 +62,26 @@ pub struct NotificationMeta {
     pub turn_start_ms: Option<i64>,
 }
 
+/// Token accounting snapshot for compaction budgeting (#4615).
+/// `total_tokens` is the provider-reported usage total at the last response
+/// (or the initial estimate before any response); `estimated_tokens_since_model`
+/// is the bytes/4 estimate of items pushed since then; `estimate_at_last_response`
+/// is the bytes/4 estimate of the conversation at that response.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompactionTokenState {
+    pub total_tokens: u64,
+    pub estimate_at_last_response: u64,
+    pub estimated_tokens_since_model: u64,
+}
+
+impl CompactionTokenState {
+    /// Measured prefix plus estimated pending items since the last response.
+    pub fn estimated_total(&self) -> u64 {
+        self.total_tokens
+            .saturating_add(self.estimated_tokens_since_model)
+    }
+}
+
 /// Configuration for tool-result pruning.
 /// Soft trim keeps head + tail; hard clear replaces entirely.
 #[derive(Debug, Clone)]

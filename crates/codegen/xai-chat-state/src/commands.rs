@@ -296,6 +296,11 @@ pub enum ChatStateCommand {
     /// `total_tokens` + bytes/4 delta from tool results since last model response.
     GetEstimatedTotalTokens { reply: oneshot::Sender<u64> },
 
+    /// Compaction budgeting view: measured provider total + pending delta + anchor estimate.
+    GetCompactionTokenState {
+        reply: oneshot::Sender<crate::types::CompactionTokenState>,
+    },
+
     /// Bytes/4 estimate of all non-system conversation items.
     GetEstimatedMessagesTokens { reply: oneshot::Sender<u64> },
 
@@ -511,6 +516,9 @@ mod tests {
 
         let (tx, _rx) = oneshot::channel();
         let _ = ChatStateCommand::GetEstimatedTotalTokens { reply: tx };
+
+        let (tx, _rx) = oneshot::channel();
+        let _ = ChatStateCommand::GetCompactionTokenState { reply: tx };
 
         let (tx, _rx) = oneshot::channel();
         let _ = ChatStateCommand::GetSamplingConfig { reply: tx };

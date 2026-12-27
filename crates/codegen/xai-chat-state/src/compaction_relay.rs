@@ -26,9 +26,10 @@ pub const RELAY_ANCHOR_BEGIN: &str = "<relay_anchor>";
 pub const RELAY_ANCHOR_END: &str = "</relay_anchor>";
 
 /// Keep the anchor bounded. The long handoff summary carries the detailed
-/// state; the anchor only protects identity and user intent.
+/// state; the anchor only protects identity and user intent. The first user
+/// message is always pinned verbatim regardless of length; later messages are
+/// kept or omitted whole, never truncated.
 const MAX_USER_MESSAGES: usize = 24;
-const MAX_MESSAGE_CHARS: usize = 4_000;
 const MAX_TOTAL_CHARS: usize = 24_000;
 
 /// Stable fields carried across compactions.
@@ -69,7 +70,7 @@ pub fn extract_relay_anchor(
     if previous.is_none()
         && let Some(goal) = goal_objective
     {
-        let goal = truncate_chars(goal, MAX_MESSAGE_CHARS);
+        let goal = goal.to_string();
         if seen.insert(goal.clone()) {
             user_messages.insert(0, goal);
         }
@@ -80,9 +81,9 @@ pub fn extract_relay_anchor(
         if query.is_empty() {
             continue;
         }
-        let capped = truncate_chars(query, MAX_MESSAGE_CHARS);
-        if seen.insert(capped.clone()) {
-            user_messages.push(capped);
+        let query = query.to_string();
+        if seen.insert(query.clone()) {
+            user_messages.push(query);
             new_user_messages += 1;
         }
     }
@@ -148,40 +149,49 @@ fn is_relay_anchor_item(item: &ConversationItem) -> bool {
         .starts_with(RELAY_ANCHOR_BEGIN)
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    text.chars().take(max_chars).collect()
-}
-
 fn cap_user_messages(messages: Vec<String>, original_goal: Option<&str>) -> Vec<String> {
+    if messages.is_empty() {
+        return Vec::new();
+    }
     let total_chars: usize = messages.iter().map(|message| message.chars().count()).sum();
     if messages.len() <= MAX_USER_MESSAGES && total_chars <= MAX_TOTAL_CHARS {
         return messages;
     }
 
-    let mut kept: Vec<String> = Vec::new();
-    let mut kept_chars = 0usize;
-    for message in messages.iter().rev() {
-        if kept.len() + 1 >= MAX_USER_MESSAGES {
+    // Pin the first user message verbatim regardless of length or budget: it
+    // defines the task. `original_goal` may be distinct when the first message
+    // was a slash command, so pin it too.
+    let first = messages[0].clone();
+    let mut pinned: Vec<String> = Vec::with_capacity(2);
+    pinned.push(first.clone());
+    if let Some(goal) = original_goal
+        && goal != first.as_str()
+        && pinned.len() < MAX_USER_MESSAGES
+    {
+        pinned.push(goal.to_string());
+    }
+    let pinned_chars: usize = pinned.iter().map(|message| message.chars().count()).sum();
+    let mut remaining_chars = MAX_TOTAL_CHARS.saturating_sub(pinned_chars);
+
+    let mut newest: Vec<String> = Vec::new();
+    for message in messages.iter().skip(1).rev() {
+        if pinned.len() + newest.len() >= MAX_USER_MESSAGES {
             break;
+        }
+        if pinned.iter().any(|pinned| pinned == message) {
+            continue;
         }
         let chars = message.chars().count();
-        if !kept.is_empty() && kept_chars + chars > MAX_TOTAL_CHARS {
-            break;
+        // Keep whole messages or omit them whole; never split a user message.
+        if chars > remaining_chars {
+            continue;
         }
-        kept_chars += chars;
-        kept.push(message.clone());
+        remaining_chars -= chars;
+        newest.push(message.clone());
     }
-    kept.reverse();
-
-    if let Some(goal) = original_goal {
-        if kept.iter().any(|message| message.as_str() == goal) {
-            kept.retain(|message| message.as_str() != goal);
-        }
-        kept.insert(0, goal.to_string());
-    }
+    newest.reverse();
+    let mut kept = pinned;
+    kept.extend(newest);
     kept
 }
 
@@ -326,6 +336,48 @@ mod tests {
         assert!(capped.len() <= MAX_USER_MESSAGES);
         assert!(capped.iter().any(|message| message == "message-39"));
         assert!(!capped.iter().any(|message| message == "message-1"));
+    }
+
+    #[test]
+    fn cap_pins_long_first_message_verbatim() {
+        let first = "g".repeat(40_000);
+        let messages = vec![first.clone(), "later-1".to_string(), "later-2".to_string()];
+        let capped = cap_user_messages(messages, Some(&first));
+        assert_eq!(capped, vec![first]);
+        assert_eq!(
+            capped[0].chars().count(),
+            40_000,
+            "first user message must never be truncated"
+        );
+    }
+
+    #[test]
+    fn cap_keeps_or_omits_subsequent_messages_whole() {
+        let huge = "a".repeat(30_000);
+        let messages = vec![
+            "goal".to_string(),
+            huge.clone(),
+            "small latest".to_string(),
+        ];
+        let capped = cap_user_messages(messages, Some("goal"));
+        assert_eq!(capped.first().map(String::as_str), Some("goal"));
+        assert!(capped.iter().any(|message| message == "small latest"));
+        assert!(
+            !capped.iter().any(|message| message == &huge),
+            "an over-budget later message must be omitted whole, not truncated"
+        );
+    }
+
+    #[test]
+    fn cap_tight_budget_prioritizes_first_message() {
+        let first = "f".repeat(30_000);
+        let messages = vec![
+            first.clone(),
+            "x".repeat(1_000),
+            "y".repeat(1_000),
+        ];
+        let capped = cap_user_messages(messages, Some(&first));
+        assert_eq!(capped, vec![first]);
     }
 
     #[test]

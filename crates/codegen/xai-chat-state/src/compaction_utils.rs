@@ -160,12 +160,103 @@ pub fn prepare_conversation_for_verbatim_summarization(
 fn estimate_item_tokens(item: &ConversationItem) -> u64 {
     crate::actor::state::estimate_item_tokens(item)
 }
+
+/// Context-window fallback used by compaction budgeting when the window is unknown.
+pub const UNKNOWN_CONTEXT_WINDOW_FALLBACK_TOKENS: u64 = 262_144;
+
+/// Transient placeholder used when a summary request stops at the last assistant
+/// message and must keep each tool call paired with a result on strict backends.
+pub const COMPACTION_TOOL_RESULT_STUB: &str = "[Tool result omitted for compaction]";
+
+/// Resolve a zero/unknown window to the conservative fallback.
+pub fn effective_compaction_context_window(context_window: u64) -> u64 {
+    if context_window == 0 {
+        UNKNOWN_CONTEXT_WINDOW_FALLBACK_TOKENS
+    } else {
+        context_window
+    }
+}
+
+/// Compaction-side conservative per-item estimate. Tool output tokenizes denser
+/// than prose on code and logs (~1.5 chars/token), so budget the compaction
+/// window with that floor while keeping the shared trigger estimate untouched.
+pub fn estimate_compaction_item_tokens(item: &ConversationItem) -> u64 {
+    let generic = estimate_item_tokens(item);
+    match item {
+        ConversationItem::ToolResult(tr) => {
+            let chars = tr.content.chars().count() as u64;
+            // ceil(chars * 2 / 3): 1.5 chars per token.
+            let conservative = chars.saturating_mul(2).saturating_add(2) / 3;
+            conservative.max(generic)
+        }
+        _ => generic,
+    }
+}
+
+/// Conservative bytes/tokens estimate for a whole compaction input.
+pub fn estimate_compaction_conversation_tokens(items: &[ConversationItem]) -> u64 {
+    items.iter().map(estimate_compaction_item_tokens).sum()
+}
+
+/// Scale a compaction input estimate with the provider-measured prefix when one
+/// exists (`measured_total_tokens` is provider usage total; `estimate_at_last_response`
+/// is the bytes/4 estimate at that response). Pending items added since the last
+/// response keep their estimate. Falls back to the input estimate when no anchor exists.
+pub fn calibrated_compaction_input_tokens(
+    simplified_estimate: u64,
+    fallback_full_estimate: u64,
+    measured_total_tokens: u64,
+    estimate_at_last_response: u64,
+    estimated_tokens_since_model: u64,
+) -> u64 {
+    if simplified_estimate == 0 {
+        return 0;
+    }
+    let baseline_full = if estimate_at_last_response > 0 {
+        estimate_at_last_response.saturating_add(estimated_tokens_since_model)
+    } else {
+        fallback_full_estimate.max(estimated_tokens_since_model)
+    };
+    if baseline_full == 0 || measured_total_tokens == 0 {
+        return simplified_estimate;
+    }
+    // Measured prefix + estimated pending items over the same heuristic basis.
+    let measured_full = measured_total_tokens.saturating_add(estimated_tokens_since_model);
+    let ratio = (measured_full as f64 / baseline_full as f64).clamp(0.25, 4.0);
+    let scaled = (simplified_estimate as f64 * ratio).round() as u64;
+    // Conservative floor: calibration may raise the estimate but never undercount
+    // below the compaction-side estimate.
+    scaled.max(simplified_estimate)
+}
+
+/// `grandTotal(A_k.usage) + toolStubTokens + instructionTokens + 2% margin`.
+pub fn summary_input_budget_with_margin(
+    measured_total_tokens: u64,
+    tool_stub_tokens: u64,
+    instruction_tokens: u64,
+) -> u64 {
+    let grand_total = measured_total_tokens
+        .saturating_add(tool_stub_tokens)
+        .saturating_add(instruction_tokens);
+    grand_total.saturating_mul(102) / 100
+}
+
+fn is_compaction_stub(item: &ConversationItem) -> bool {
+    matches!(
+        item,
+        ConversationItem::ToolResult(tr) if tr.content.as_ref() == COMPACTION_TOOL_RESULT_STUB
+    )
+}
+
 /// Shrink a verbatim conversation to `max_tokens`: drop oldest whole turns (System kept, tool runs unsplit; the last turn is truncated in place rather than dropped).
 pub fn fit_conversation_to_budget(
     conversation: Vec<ConversationItem>,
     max_tokens: u64,
 ) -> Vec<ConversationItem> {
-    let total: u64 = conversation.iter().map(estimate_item_tokens).sum();
+    let total: u64 = conversation
+        .iter()
+        .map(estimate_compaction_item_tokens)
+        .sum();
     if total <= max_tokens {
         return conversation;
     }
@@ -174,11 +265,15 @@ pub fn fit_conversation_to_budget(
     if matches!(body.first(), Some(ConversationItem::System(_))) {
         head.push(body.remove(0));
     }
-    let budget = max_tokens.saturating_sub(head.iter().map(estimate_item_tokens).sum::<u64>());
+    let budget = max_tokens.saturating_sub(
+        head.iter()
+            .map(estimate_compaction_item_tokens)
+            .sum::<u64>(),
+    );
     let mut remaining = budget;
     let mut start = body.len();
     for (i, item) in body.iter().enumerate().rev() {
-        let cost = estimate_item_tokens(item);
+        let cost = estimate_compaction_item_tokens(item);
         if cost > remaining {
             break;
         }
@@ -194,6 +289,79 @@ pub fn fit_conversation_to_budget(
         head.extend(recover_truncated_tail_unit(body, budget));
     }
     head
+}
+
+/// Clamp a summary request to the last assistant message when the tail is a run
+/// of tool results (the common tool-loop compaction point), replacing those
+/// results with transient stubs. Leaves inputs with non-tool trailing items
+/// (for example a fresh user prompt) untouched.
+pub fn clamp_summary_input_to_last_assistant(
+    items: Vec<ConversationItem>,
+) -> Vec<ConversationItem> {
+    let Some(k) = items
+        .iter()
+        .rposition(|item| matches!(item, ConversationItem::Assistant(_)))
+    else {
+        return items;
+    };
+    let trailing = &items[k + 1..];
+    if !trailing.is_empty()
+        && !trailing
+            .iter()
+            .all(|item| matches!(item, ConversationItem::ToolResult(_)))
+    {
+        return items;
+    }
+    if !matches!(items.get(k), Some(ConversationItem::Assistant(_))) {
+        return items;
+    }
+    let ConversationItem::Assistant(assistant) = &items[k] else {
+        unreachable!("rposition located an assistant item");
+    };
+    if trailing.is_empty() && assistant.tool_calls.is_empty() {
+        return items;
+    }
+
+    let mut out: Vec<ConversationItem> = items[..=k].to_vec();
+    for tc in &assistant.tool_calls {
+        let is_error = trailing.iter().find_map(|item| match item {
+            ConversationItem::ToolResult(tr) if tr.tool_call_id.as_str() == tc.id.as_ref() => {
+                Some(tr.is_error)
+            }
+            _ => None,
+        });
+        out.push(ConversationItem::ToolResult(ToolResultItem {
+            tool_call_id: tc.id.as_ref().to_owned(),
+            content: std::sync::Arc::<str>::from(COMPACTION_TOOL_RESULT_STUB),
+            images: Vec::new(),
+            is_error: is_error.unwrap_or(false),
+        }));
+    }
+    out
+}
+
+/// Fit a clamped summary input to budget while keeping transient tool-result
+/// stubs intact: shrinking only applies to the real prefix before them.
+pub fn fit_summary_input_to_budget(
+    items: Vec<ConversationItem>,
+    max_tokens: u64,
+) -> Vec<ConversationItem> {
+    // Find the start of the trailing run of transient tool-result stubs.
+    let mut stub_start = items.len();
+    while stub_start > 0 && is_compaction_stub(&items[stub_start - 1]) {
+        stub_start -= 1;
+    }
+    if stub_start >= items.len() {
+        return fit_conversation_to_budget(items, max_tokens);
+    }
+    let stub_tokens: u64 = items[stub_start..]
+        .iter()
+        .map(estimate_compaction_item_tokens)
+        .sum();
+    let prefix_budget = max_tokens.saturating_sub(stub_tokens);
+    let mut out = fit_conversation_to_budget(items[..stub_start].to_vec(), prefix_budget);
+    out.extend(items[stub_start..].iter().cloned());
+    out
 }
 /// Keep the most-recent turn but truncate its content to `budget` (with its owning `tool_use`) instead of dropping it.
 fn recover_truncated_tail_unit(
@@ -219,22 +387,34 @@ fn recover_truncated_tail_unit(
     } else {
         None
     };
-    let owner_cost = owner.as_ref().map(estimate_item_tokens).unwrap_or(0);
+    let Some(owner) = owner else {
+        // Tool results without their owning assistant would be invalid standalone
+        // messages; drop them and truncate the latest real message instead.
+        return match body.pop() {
+            Some(item) if !matches!(item, ConversationItem::ToolResult(_)) => {
+                vec![truncate_item_to_tokens(item, budget)]
+            }
+            _ => Vec::new(),
+        };
+    };
+    let owner_cost = estimate_compaction_item_tokens(&owner);
     let result_budget = budget.saturating_sub(owner_cost);
     let per = (result_budget / results.len() as u64).max(1);
     let mut unit: Vec<ConversationItem> = Vec::new();
-    if let Some(o) = owner {
-        unit.push(o);
-    }
+    unit.push(owner);
     unit.extend(results.into_iter().map(|r| truncate_item_to_tokens(r, per)));
     unit
 }
-/// Truncate one item's content text to at most `max_tokens`, appending a `[... truncated N bytes ...]` marker (structural fields kept).
+
+const TRUNCATION_MARKER: &str = "\n[... content truncated to fit the model window ...]\n";
+
+/// Truncate one item's content text to at most `max_tokens` (head + tail around
+/// the window marker; structural fields kept).
 fn truncate_item_to_tokens(item: ConversationItem, max_tokens: u64) -> ConversationItem {
-    let max_bytes = (max_tokens as usize).saturating_mul(4);
+    let max_bytes = usize::try_from(max_tokens.saturating_mul(4)).unwrap_or(usize::MAX);
     match item {
         ConversationItem::ToolResult(mut t) => {
-            if let Some(s) = truncate_text_to_bytes(&t.content, max_bytes) {
+            if let Some(s) = truncate_tool_result_text(&t.content, max_tokens) {
                 t.content = s;
             }
             ConversationItem::ToolResult(t)
@@ -258,21 +438,64 @@ fn truncate_item_to_tokens(item: ConversationItem, max_tokens: u64) -> Conversat
         other => other,
     }
 }
-/// Char-boundary-safe prefix of `s` (incl. truncation marker) within `max_bytes`; `None` if `s` already fits.
+
+/// Char-boundary-safe head + tail of `s` within `max_bytes`; `None` if it already fits.
 fn truncate_text_to_bytes(s: &str, max_bytes: usize) -> Option<std::sync::Arc<str>> {
     if s.len() <= max_bytes {
         return None;
     }
-    const MARKER_RESERVE: usize = 64;
-    let keep = max_bytes.saturating_sub(MARKER_RESERVE);
-    let mut end = keep.min(s.len());
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
+    if max_bytes <= TRUNCATION_MARKER.len() {
+        return Some(std::sync::Arc::<str>::from(TRUNCATION_MARKER));
     }
-    let dropped = s.len() - end;
+    let content_budget = max_bytes - TRUNCATION_MARKER.len();
+    let head_budget = content_budget / 2;
+    let tail_budget = content_budget - head_budget;
+    let mut head_end = head_budget.min(s.len());
+    while head_end > 0 && !s.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = s.len().saturating_sub(tail_budget);
+    while tail_start < s.len() && !s.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    let tail_start = tail_start.max(head_end);
+    let head = s.get(..head_end)?;
+    let tail = s.get(tail_start..)?;
     Some(std::sync::Arc::<str>::from(format!(
-        "{}\n[... truncated {dropped} bytes to fit the compaction window ...]",
-        s.get(..end)?
+        "{head}{TRUNCATION_MARKER}{tail}"
+    )))
+}
+
+/// Tool-result variant of the truncation using the conservative 1.5 chars/token
+/// budget, so a kept result still fits the compaction-side estimate.
+fn truncate_tool_result_text(s: &str, max_tokens: u64) -> Option<std::sync::Arc<str>> {
+    let max_chars = usize::try_from(max_tokens.saturating_mul(3) / 2).unwrap_or(usize::MAX);
+    let total_chars = s.chars().count();
+    if total_chars <= max_chars {
+        return None;
+    }
+    let marker_chars = TRUNCATION_MARKER.chars().count();
+    if max_chars <= marker_chars {
+        return Some(std::sync::Arc::<str>::from(TRUNCATION_MARKER));
+    }
+    let content_budget = max_chars - marker_chars;
+    let head_chars = content_budget / 2;
+    let tail_chars = content_budget - head_chars;
+    let head_end = s
+        .char_indices()
+        .map(|(index, _)| index)
+        .nth(head_chars)
+        .unwrap_or(s.len());
+    let tail_start_char = total_chars.saturating_sub(tail_chars).max(head_chars);
+    let tail_start = s
+        .char_indices()
+        .map(|(index, _)| index)
+        .nth(tail_start_char)
+        .unwrap_or(s.len());
+    let head = s.get(..head_end)?;
+    let tail = s.get(tail_start..)?;
+    Some(std::sync::Arc::<str>::from(format!(
+        "{head}{TRUNCATION_MARKER}{tail}"
     )))
 }
 /// Tags injected by the runtime that should be stripped from user queries.
@@ -859,6 +1082,7 @@ pub const COMPACTION_SUMMARY_CONTEXT_WINDOW_PERCENT: u64 = 8;
 ///
 /// A missing or zero max-output setting falls back to 32k.
 pub fn compaction_summary_token_budget(context_window: u64, max_output_tokens: Option<u64>) -> u64 {
+    let context_window = effective_compaction_context_window(context_window);
     let window_reserve =
         context_window.saturating_mul(COMPACTION_SUMMARY_CONTEXT_WINDOW_PERCENT) / 100;
     let window_reserve = window_reserve.max(MIN_COMPACTION_SUMMARY_TOKENS);

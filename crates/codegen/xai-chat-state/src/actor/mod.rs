@@ -408,6 +408,13 @@ impl ChatStateActor {
                 let _ =
                     reply.send(self.state.total_tokens + self.state.estimated_tokens_since_model);
             }
+            ChatStateCommand::GetCompactionTokenState { reply } => {
+                let _ = reply.send(crate::types::CompactionTokenState {
+                    total_tokens: self.state.total_tokens,
+                    estimate_at_last_response: self.state.estimate_at_last_response,
+                    estimated_tokens_since_model: self.state.estimated_tokens_since_model,
+                });
+            }
             ChatStateCommand::GetSamplingConfig { reply } => {
                 let _ = reply.send(self.state.sampling_config.clone());
             }

@@ -573,6 +573,15 @@ impl ChatStateHandle {
         .await
     }
 
+    /// Token accounting view used by compaction budgeting.
+    pub async fn get_compaction_token_state(&self) -> crate::types::CompactionTokenState {
+        self.query("GetCompactionTokenState", |reply| {
+            ChatStateCommand::GetCompactionTokenState { reply }
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     /// Bytes/4 estimate of all non-system conversation items.
     pub async fn get_estimated_messages_tokens(&self) -> u64 {
         self.query("GetEstimatedMessagesTokens", |reply| {

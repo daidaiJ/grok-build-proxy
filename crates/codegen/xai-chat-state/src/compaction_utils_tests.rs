@@ -3568,3 +3568,183 @@ fn compaction_summary_token_budget_matches_zcode_reserve() {
     assert_eq!(compaction_summary_token_budget(10_000, None), 10_000);
     assert_eq!(compaction_summary_token_budget(200_000, Some(0)), 21_000);
 }
+
+#[test]
+fn compaction_summary_token_budget_uses_unknown_window_fallback() {
+    assert_eq!(effective_compaction_context_window(0), 262_144);
+    assert_eq!(effective_compaction_context_window(100_000), 100_000);
+    assert_eq!(compaction_summary_token_budget(0, None), 21_000);
+}
+
+#[test]
+fn compaction_conservative_tool_estimate_uses_one_point_five_chars_per_token() {
+    let item = ConversationItem::tool_result("c1", "a".repeat(3_000));
+    assert_eq!(estimate_item_tokens(&item), 750);
+    assert_eq!(estimate_compaction_item_tokens(&item), 2_000);
+}
+
+#[test]
+fn fit_uses_conservative_tool_estimate() {
+    use xai_grok_sampling_types::ToolCall;
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("question"),
+        ConversationItem::assistant_tool_calls(vec![ToolCall {
+            id: "c1".into(),
+            name: "bash".to_string(),
+            arguments: "{}".into(),
+        }]),
+        ConversationItem::tool_result("c1", "z".repeat(3_000)),
+    ];
+    // The shared bytes/4 estimate (~750) would fit, but the conservative
+    // compaction estimate (~2000) must trigger a trim.
+    let out = fit_conversation_to_budget(conv, 1_000);
+    let tool = out
+        .iter()
+        .find_map(|item| match item {
+            ConversationItem::ToolResult(tr) => Some(tr),
+            _ => None,
+        })
+        .expect("tail tool result should remain paired and truncated");
+    assert!(tool.content.contains("content truncated to fit the model window"));
+    assert!(estimate_compaction_item_tokens(
+        out.iter()
+            .find(|item| matches!(item, ConversationItem::ToolResult(_)))
+            .expect("tool result present")
+    ) <= 1_000);
+}
+
+#[test]
+fn fit_truncation_keeps_head_and_tail_around_marker() {
+    let item = ConversationItem::user(format!("HEAD{}TAIL", "x".repeat(10_000)));
+    let out = fit_conversation_to_budget(vec![item], 100);
+    let text = out.first().expect("tail kept").text_content();
+    assert!(text.contains("HEAD"), "head must survive: {text}");
+    assert!(text.contains("TAIL"), "tail must survive: {text}");
+    assert!(text.contains("content truncated to fit the model window"));
+}
+
+#[test]
+fn fit_never_leaves_orphan_tool_result_without_owner() {
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::tool_result("orphan", "y".repeat(10_000)),
+    ];
+    let out = fit_conversation_to_budget(conv, 5);
+    assert!(out.first().is_some_and(|i| matches!(i, ConversationItem::System(_))));
+    assert!(!out
+        .iter()
+        .any(|i| matches!(i, ConversationItem::ToolResult(_))));
+}
+
+#[test]
+fn clamp_summary_input_replaces_pending_tool_results_with_stubs() {
+    use xai_grok_sampling_types::ToolCall;
+    let assistant = ConversationItem::assistant_tool_calls(vec![
+        ToolCall {
+            id: "c1".into(),
+            name: "read_file".to_string(),
+            arguments: "{}".into(),
+        },
+        ToolCall {
+            id: "c2".into(),
+            name: "bash".to_string(),
+            arguments: "{}".into(),
+        },
+    ]);
+    let mut failed = ConversationItem::tool_result("c2", "huge failure output");
+    if let ConversationItem::ToolResult(tr) = &mut failed {
+        tr.is_error = true;
+    }
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("task"),
+        assistant,
+        ConversationItem::tool_result("c1", "huge read output"),
+        failed,
+    ];
+    let clamped = clamp_summary_input_to_last_assistant(conv);
+    assert_eq!(clamped.len(), 5);
+    let stubs: Vec<_> = clamped
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::ToolResult(tr) => Some(tr),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stubs.len(), 2);
+    assert!(stubs.iter().all(|tr| tr.content.as_ref() == COMPACTION_TOOL_RESULT_STUB));
+    assert_eq!(stubs[0].tool_call_id, "c1");
+    assert!(!stubs[0].is_error);
+    assert_eq!(stubs[1].tool_call_id, "c2");
+    assert!(stubs[1].is_error, "error flag is preserved on the stub");
+}
+
+#[test]
+fn clamp_summary_input_leaves_non_tool_tail_untouched() {
+    use xai_grok_sampling_types::ToolCall;
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("task"),
+        ConversationItem::assistant_tool_calls(vec![ToolCall {
+            id: "c1".into(),
+            name: "read_file".to_string(),
+            arguments: "{}".into(),
+        }]),
+        ConversationItem::tool_result("c1", "tool output"),
+        ConversationItem::user("fresh user prompt"),
+    ];
+    let clamped = clamp_summary_input_to_last_assistant(conv.clone());
+    assert_eq!(clamped.len(), conv.len());
+    assert!(clamped
+        .iter()
+        .any(|i| matches!(i, ConversationItem::ToolResult(tr) if tr.content.as_ref() == "tool output")));
+}
+
+#[test]
+fn fit_summary_input_keeps_stubs_while_shrinking_real_prefix() {
+    use xai_grok_sampling_types::ToolCall;
+    let big = "x".repeat(20_000);
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user(&big),
+        ConversationItem::assistant_tool_calls(vec![ToolCall {
+            id: "c1".into(),
+            name: "read_file".to_string(),
+            arguments: "{}".into(),
+        }]),
+        ConversationItem::tool_result("c1", "huge tool output"),
+    ];
+    let clamped = clamp_summary_input_to_last_assistant(conv);
+    let fitted = fit_summary_input_to_budget(clamped, 400);
+    assert!(fitted
+        .iter()
+        .any(|i| matches!(i, ConversationItem::ToolResult(tr) if tr.content.as_ref() == COMPACTION_TOOL_RESULT_STUB)));
+    assert!(fitted
+        .iter()
+        .any(|i| matches!(i, ConversationItem::Assistant(a) if !a.tool_calls.is_empty())));
+}
+
+#[test]
+fn calibrated_compaction_tokens_uses_measured_prefix_and_pending() {
+    assert_eq!(
+        calibrated_compaction_input_tokens(1_000, 2_000, 0, 0, 0),
+        1_000,
+        "no measured anchor falls back to the input estimate"
+    );
+    assert_eq!(
+        calibrated_compaction_input_tokens(1_000, 2_000, 4_000, 2_000, 0),
+        2_000,
+        "provider ratio doubles the calibrated estimate"
+    );
+    assert_eq!(
+        calibrated_compaction_input_tokens(1_500, 2_000, 4_000, 2_000, 500),
+        2_700,
+        "pending estimate is added to both measured and heuristic sides"
+    );
+}
+
+#[test]
+fn summary_input_budget_adds_two_percent_margin() {
+    assert_eq!(summary_input_budget_with_margin(1_000, 100, 50), 1_173);
+}
