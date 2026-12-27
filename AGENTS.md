@@ -49,10 +49,10 @@
 - **验收标准：** 重启 TUI 后验路径错误 `Similar paths in repository`（≤3 条）、grep `glob` 数组/exclude 生效且单字符串兼容、空/`.*` 拦截与 Content footer 不回归；用例见 handoff。
 - **详情指针：** [`.handoff/pi-fff-adoption.md`](.handoff/pi-fff-adoption.md)、`docs-local/pi-fff-adoption-2026-12.md` §3.2/§3.3、PATCHES v1.0.102 节。
 
-### domestic-cli-absorption-2026-12 — active（v1.0.106 已发并部署，第 7/9/10 项待续，第 8 项条件挂起）
-- **当前状态：** 第 1 项流内回复循环守卫（record-only）随 v1.0.103；第 2 项 codemode 压缩后 store 键摘要 + 超限返回值落盘随 v1.0.104；第 3 项工具结果 `is_error` 贯通、第 5 项循环检测同错族 + Code Mode 子调用投影，以及穿插小件（R6 `[skills]` 热重载、R7 前台长 `sleep` 拦截、MiniMax §2.5 编辑行号前缀重试）随 v1.0.105；第 4 项推理投影卫生 + 400 一次性修复重试（`reasoning_reset` 持久化）、第 6 项 Kimi 压缩链路（首条用户消息逐字 pin、保守估算、未知窗口 262144、窗口挤压/empty_response 收缩 + `[Tool result omitted for compaction]` 占位、实测前缀计数），以及缓存 P1 单 pass 优先与 P2 账本加固随 v1.0.106（`ad018bff`）发版并三处部署；下一项为第 7 项后台 subagent 停滞提醒（第 8 项维持条件项，待前缀指纹审计；余第 9/10 项）。
-- **关键证据：** 第 1 项 build `51788560220`/release `51794700344`；第 2 项 build `51958878909`/release `51967627083`；第 3/5 项与小件 build `51979779305`/release `51984929892`；第 4/6 项与缓存 P1/P2 build `52054109157` 一次双绿（head `ad018bff`）/release `52057661176` 4 资产、exe sha256 `76a8f343…`，`--version` = `grok2 1.0.106 (ad018bff38ea)`；PATCHES v1.0.103–v1.0.106 节。
-- **验收标准：** 重启 TUI 后验 v1.0.106：推理投影卫生与 400 剥离重试一次（`reasoning_reset` 持久化）、压缩首条用户消息逐字保留/窗口挤压收缩占位/实测计数、缓存 P1 单 pass 压缩请求命中 ~99%（`two_pass_used=false`）、P2 `cache-breaks.jsonl` 的 `cachedDropTokens`/`dilution`/`prompt_tokens=0` 跳过；并续验 v1.0.103–v1.0.105 未验项（/stats、codemode 摘要/落盘、`is_error`、同错族、R6/R7/§2.5）；10 项顺序与后续任务单见 handoff。
+### domestic-cli-absorption-2026-12 — active（v1.0.107 已发并部署，第 1–7/9/10 项完成，第 8 项条件挂起，待活体验收）
+- **当前状态：** 第 1 项流内回复循环守卫（record-only）随 v1.0.103；第 2 项 codemode 压缩后 store 键摘要 + 超限返回值落盘随 v1.0.104；第 3 项工具结果 `is_error` 贯通、第 5 项循环检测同错族 + Code Mode 子调用投影，以及穿插小件（R6 `[skills]` 热重载、R7 前台长 `sleep` 拦截、MiniMax §2.5 编辑行号前缀重试）随 v1.0.105；第 4 项推理投影卫生 + 400 一次性修复重试（`reasoning_reset` 持久化）、第 6 项 Kimi 压缩链路与缓存 P1/P2 随 v1.0.106；第 7 项后台 subagent 停滞提醒（`shell.subagent_stall.*`）、第 9 项压缩后文件正文回补（read ledger + `## Restored Files`）、第 10 项 `search_tool` 查询面 + MCP `pending/needsAuth/failed` 状态事实与 grace 量测日志（`shell.mcp_startup_grace.done`）随 v1.0.107（`7b5876a1`）发版并三处部署；第 8 项维持条件项（前缀指纹审计 + grace 命中率量测）。
+- **关键证据：** 第 1 项 build `51788560220`/release `51794700344`；第 2 项 build `51958878909`/release `51967627083`；第 3/5 项与小件 build `51979779305`/release `51984929892`；第 4/6 项与缓存 P1/P2 build `52054109157`/release `52057661176`；第 7 项（`52071805519` 修复 `b5be16d5`）与第 9/10 项 build `52075499972` 双绿（head `7b5876a1`）/release `52079957691` 4 资产、exe sha256 `bb0e0709…`，`--version` = `grok2 1.0.107 (7b5876a1424e)`；PATCHES v1.0.103–v1.0.107 节。
+- **验收标准：** 重启 TUI 后验 v1.0.107：第 7 项无进展 15 分钟提醒/等审批暂停/投递前复验与日志；第 9 项压缩后 `## Restored Files`（5 文件/5k/50k/deny/删除/冷恢复）；第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`、`next_offset`、`oversized`、空命中 `available_servers`，并看 `shell.mcp_startup_grace.done` 命中率；并续验 v1.0.106 与 v1.0.103–v1.0.105 未验项（详见 PATCHES 各节）；10 项顺序与后续任务单见 handoff。
 - **详情指针：** [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)
 
 ### cache-strategy-p1p2 — active（v1.0.106 已发并部署，待活体验收）
@@ -61,6 +61,7 @@
 - **验收标准：** 400k 窗口压缩请求命中回到 ~99% 且 `two_pass_used=false`；`cache-breaks.jsonl` 新行带 `cachedDropTokens`，`prompt_tokens=0` 不写行/不覆盖锚点，`cachedAfter >= cachedBefore` 记 `dilution` 且 `/stats` 不计。
 
 ### 未验证事项
+- [ ] v1.0.107 活体验收：第 7 项停滞提醒（`shell.subagent_stall.reminder_enqueued`/`dropped`；等审批暂停、结束/新进展不投递）、第 9 项压缩后 `## Restored Files`（≤5 文件/单文件 5k/2000 行/总量 50k/deny 不弹窗/已删跳过/冷恢复不读盘）、第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`/`next_offset`/`oversized`/`available_servers` 及 `shell.mcp_startup_grace.done`（详见 PATCHES v1.0.107 节）
 - [ ] v1.0.106 活体验收：推理投影卫生/400 剥离重试与 `reasoning_reset`；压缩首条用户消息/窗口挤压收缩占位/实测计数；缓存 P1 单 pass 命中与 P2 账本字段（详见 PATCHES v1.0.106 节）
 - [ ] 连续压缩交接卡验收：多代后 `summary_raw_chars` 稳定、`summary_capped` 仅超预算；`.index.jsonl` 行区间可定位；压缩请求 `cached_prompt_tokens > 0`
 - [ ] `/stats` 行抽样（composition 字段已落盘）
@@ -118,7 +119,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- domestic-cli-absorption — v1.0.106 已发第 4/6 项（推理投影卫生 + 400 修复重试、Kimi 压缩链路）与缓存 P1/P2（单 pass 优先、账本加固）；第 7/9/10 项待续（下一项：后台 subagent 停滞提醒），第 8 项条件挂起，见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
+- domestic-cli-absorption — v1.0.107 已发第 7/9/10 项（subagent 停滞提醒、压缩后文件正文回补、`search_tool` 查询面 + MCP 状态事实）；第 1–7/9/10 项全部完成，第 8 项条件挂起（前缀指纹审计 + grace 命中率量测），见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
 - codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）、BM25/1 KiB 声明上限/首行 pragma 随 v1.0.98（`39da6f01`）、压缩后 store 摘要+超限返回值落盘随 v1.0.104（`6791f26c`）；余活体验收、worker 子进程隔离；`codemode-port/adoption-2026-12-15.md` §6–§9。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
 - 启动 500ms 目标 — v1.0.82：首帧 193/203ms、session 304ms；余 `tool_registry` 130–151ms、`skills` 42–63ms；PATCHES 78、`startup-perf/README.md` §5。
@@ -145,12 +146,13 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 - pi-fff v1.0.102（已包含在已部署 v1.0.106，待重启 TUI）：验路径错误 `Similar paths in repository` 全仓候选、grep `glob` 数组/exclude 与单字符串兼容、拦截/footer 不回归；见 PATCHES v1.0.102 节。
 - v1.0.105（已包含在已部署 v1.0.106）：重启 TUI 后验 `is_error`（Anthropic body、`PostToolUseFailure` 不重复、grep exit1 不置错、旧会话冷恢复）、同错族 4 提醒/8 停与 `loop-detect.jsonl` `kind=same_error_family`（含 codemode 子调用投影）、`[skills]` 配置热重载、长 `sleep` 拦截与放行边界、`search_replace` 行号前缀重试；并续验 v1.0.103 流内回复守卫与 v1.0.104 codemode 压缩摘要/落盘；见 PATCHES v1.0.105 节。
 - v1.0.106（已部署）：重启 TUI 后验推理投影卫生与 400 一次性剥离重试（`reasoning_reset` 落盘/冷恢复）、压缩首条用户消息逐字保留与超长消息整条取舍、窗口挤压 empty_response/thinking-only 收缩重试与 `[Tool result omitted for compaction]` 占位成对、压缩起止计数接近实测；缓存 P1 压缩请求 `two_pass_used=false` 且命中 ~99%，缓存 P2 `cache-breaks.jsonl` 新行 `cachedDropTokens`/`dilution`/`prompt_tokens=0` 跳过与 `/stats` 排除 dilution；见 PATCHES v1.0.106 节。
+- v1.0.107（已部署）：重启 TUI 后验后台 subagent 停滞提醒（`shell.subagent_stall.reminder_enqueued`/`dropped`；等审批暂停、结束/新进展不投递）、压缩后 `## Restored Files`（≤5 文件、单文件 5k/2000 行、总量 50k、deny 不弹窗、已删跳过、冷恢复不读盘）、`search_tool` 的 `select:`/`mcp__<server>`/中文 BM25/`regex`/`namespace` 分页/32 KiB `oversized`/空命中 `available_servers` 与 `pending`/`needsAuth`/`failed`，并记 `shell.mcp_startup_grace.done`；见 PATCHES v1.0.107 节。
 
 ### 未开工 / 待拍板
 - fork-harness-efficiency-special — H1 已发 v1.0.89；P2 暂缓（缓存命中）；P3 走 code mode，下个会话开始落地；见 `docs-local/harness-efficiency-special-2026-12/README.md` §5。
 - workflow-pi-port P2 T2；kimicode T2b；step-code P3/P4；dsh-port P1。
 - zcode 3.17.2 P1；opencode diff；webdav sync；`/dump`；startup-perf 缓解；21 套主题；harness-model-fit；agent-cli-refresh P3。
-- zcode v4.0.0 增补 — P1 推理修复（第 4 项）已随 v1.0.106 发版，tool `is_error` 随 v1.0.105 发版；P2 文件回补/停滞提醒/MCP 状态已并入 domestic-cli-absorption 顺序（第 7/9/10 项）；见 `docs-local/zcode-v4-port/README.md`。
+- zcode v4.0.0 增补 — R1–R7 已随 v1.0.105–v1.0.107 发版（R1 v1.0.106、R2 v1.0.105、R3/R4/R5 v1.0.107、R6/R7 v1.0.105）；R5 首提示 grace 仍待按 `shell.mcp_startup_grace.done` 量测（日志已加），R8（先量 token）/R9–R11 待续；见 `docs-local/zcode-v4-port/README.md`。
 - qwen 1.0 增补 — idle cost（P0 余项）、microcompaction 规格（并入 P1）、调度闸门 Tier A 已随 v1.0.93 发版并部署（待活体验收）、Tier B 设计已定稿；`agent-cli-tracking/notes/qwen-code-1.0-2026-11.md`。
 
 ### 长期挂起
@@ -158,8 +160,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.106 `76a8f343…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.106 (ad018bff38ea)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 13480，部署前启动）仍为旧映像，重启后加载 v1.0.106；旧 v1.0.105 备份 `.running-1.0.105-6e9cb5b8` 已清理，目录仅剩新 exe。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.106」节）。最近：v1.0.106 推理投影卫生 + 400 一次性修复重试（`reasoning_reset` 持久化）、Kimi 压缩链路（首条用户消息逐字 pin、保守估算、未知窗口 262144、窗口挤压收缩占位、实测前缀计数）、缓存 P1 完整历史单 pass 优先 + P2 账本加固（`dilution`/`cachedDropTokens`/`prompt_tokens=0`）；根 `README.md` 已同步当前实现状态与特性/修复清单。
+- 本机标准 v1.0.107 `bb0e0709…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.107 (7b5876a1424e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 13480，部署前启动）仍为旧映像，重启后加载 v1.0.107；旧 v1.0.106 备份 `.running-1.0.106-76a8f343` 已清理，目录仅剩新 exe。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.107」节）。最近：v1.0.107 后台 subagent 停滞提醒、压缩后文件正文回补（read ledger + `## Restored Files`）、`search_tool` 查询面（`select:`/`mcp__<server>`/中文 BM25/`regex`/`namespace` 分页/32 KiB 帽）与 MCP `pending`/`needsAuth`/`failed` 状态事实 + `shell.mcp_startup_grace.done` 量测；根 `README.md` 已同步当前实现状态与特性/修复清单。
 
 ## 文档地图（docs-local）
 

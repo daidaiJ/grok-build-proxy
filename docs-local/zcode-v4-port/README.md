@@ -73,11 +73,11 @@ TUI 便利性**，不碰架构，不引入内置模型目录/厂商 preset。
 
 | # | 项 | 落点 | 估计 | 状态 |
 |---|---|---|---|---|
-| R1 | 推理修复持久化 + 投影卫生 | `xai-grok-sampler/src/retry.rs`、`actor/request_task.rs`、`xai-grok-sampling-types/src/error.rs`、`conversation.rs`、`conversation/responses.rs`、`conversation/messages.rs`、`xai-grok-shell/src/session/acp_session_impl/sampler_turn.rs` | 2–3 人天 | ⏳ 待拍板 |
-| R2 | 工具结果 `is_error` 上线 + 冷恢复 + Hook 失败路由 | `xai-grok-sampling-types/src/conversation.rs`、`messages.rs`、`conversation/messages.rs`、`xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`、`xai-chat-state` JSONL 回放 | 1–2 人天 | ⏳ 待拍板 |
-| R3 | 压缩后文件正文回补 | `xai-grok-shell/src/session/compaction.rs`、`helpers/compaction_context.rs`、新增 read ledger（可放 `xai-grok-shell/src/session/` 或 `xai-grok-tools`） | 2–3 人天 | ⏳ 待拍板 |
-| R4 | 后台 subagent 停滞提醒 | `xai-grok-shell/src/agent/subagent/` + session 定时器/通知队列 | 2–3 人天 | ⏳ 待拍板 |
-| R5 | MCP 首提示等待收缩 + `search_tool` 状态事实 | `xai-grok-shell/src/session/acp_session_impl/mcp_snapshot.rs`、`prompt_build.rs`、`session/tool_index.rs`、`xai-grok-tools/src/types/tool_index.rs`、`implementations/search_tool/mod.rs` | 1–2 人天 | ⏳ 待量测 |
+| R1 | 推理修复持久化 + 投影卫生 | `xai-grok-sampler/src/retry.rs`、`actor/request_task.rs`、`xai-grok-sampling-types/src/error.rs`、`conversation.rs`、`conversation/responses.rs`、`conversation/messages.rs`、`xai-grok-shell/src/session/acp_session_impl/sampler_turn.rs` | 2–3 人天 | ✅ v1.0.106 |
+| R2 | 工具结果 `is_error` 上线 + 冷恢复 + Hook 失败路由 | `xai-grok-sampling-types/src/conversation.rs`、`messages.rs`、`conversation/messages.rs`、`xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`、`xai-chat-state` JSONL 回放 | 1–2 人天 | ✅ v1.0.105 |
+| R3 | 压缩后文件正文回补 | `xai-grok-shell/src/session/compaction.rs`、`helpers/compaction_context.rs`、新增 read ledger（可放 `xai-grok-shell/src/session/` 或 `xai-grok-tools`） | 2–3 人天 | ✅ v1.0.107 |
+| R4 | 后台 subagent 停滞提醒 | `xai-grok-shell/src/agent/subagent/` + session 定时器/通知队列 | 2–3 人天 | ✅ v1.0.107 |
+| R5 | MCP 首提示等待收缩 + `search_tool` 状态事实 | `xai-grok-shell/src/session/acp_session_impl/mcp_snapshot.rs`、`prompt_build.rs`、`session/tool_index.rs`、`xai-grok-tools/src/types/tool_index.rs`、`implementations/search_tool/mod.rs` | 1–2 人天 | ✅ v1.0.107（查询面/状态事实；grace 待量测） |
 | R6 | `[skills]` 配置变化触发重载 | `xai-grok-shell/src/agent/app.rs:1319-1324` → `reload_skills_all_sessions()` 或 internal `ReloadSkills` | 0.5 人天 | ⏳ 可随手做 |
 | R7 | Bash 前台长 sleep 拦截 | `xai-grok-tools/src/implementations/grok_build/bash/mod.rs` 输入校验 | 0.5–1 人天 | ⏳ 可随手做 |
 | R8 | 压缩后 skill 名单增量补发 | `xai-grok-tools/src/types/skill_discovery_tracker/listing.rs:605-615`、`compaction.rs:1465` | 1–2 人天 | ⏳ 先量测 |
@@ -161,6 +161,17 @@ Read/Write/Edit 成功路径写入；压缩 summary 返回后选文件、读盘�
 不触发权限弹窗；补回内容随 compaction 持久化，冷恢复不再读盘；append/prune 模式下不重复
 补回保留段里已有的文件。
 
+**状态（2026-12-27，v1.0.107）**：已实现——新 `session/read_ledger.rs`（挂在
+`CompactionConfig`）记录成功 Read 与 SearchReplace 的路径、时间、内容 hash、部分视图与原始
+路径参数；压缩摘要成功后按最近读序取 ≤5 个文件（跳过 `.git`、`.codex/memories`、plan、
+指令文件、`MEMORY.md`、保留段已有文件与已删/不可读文件），按规范化路径与原始路径过
+deny-only 权限检查（不弹窗；`xai-grok-workspace` 新增 `PermissionHandle::is_read_denied`），
+单文件 >5k token / 2000 行或 >10 MiB 只放引用提示，总量 >50k token 丢弃；渲染
+`## Restored Files` 并入压缩 reminder 并随压缩结果落盘（冷恢复不再读盘），日志
+`compaction: post-compaction file restore`。单测在 `read_ledger.rs`；build `52075499972`
+双绿，随 v1.0.107（tag → `7b5876a1`）发版并三处部署；活体验收项见
+`docs-local/PATCHES.md` v1.0.107 节。
+
 ### 3.4 R4：后台 subagent 停滞提醒（P2）
 
 fork 已有崩溃对账（`agent/subagent/mod.rs:2529-2675`：`ORPHAN_RECONCILE_REASON`、
@@ -177,6 +188,18 @@ fork 已有崩溃对账（`agent/subagent/mod.rs:2529-2675`：`ORPHAN_RECONCILE_
 （`agent-cli-refresh-2026-11/README.md` §3），v4 只补了参数与投递复验细节。
 
 **验收**：卡死 agent 只提醒一条；正常长工具不误报；提醒前 agent 已结束则不投递。
+
+**状态（2026-12-27，v1.0.107）**：已实现——`session/subagent_activity.rs`（经
+`SessionSignalsHandle` 共享）记录模型请求/响应、工具开始/结束（运行中工具带 200 字符参数
+摘要，≤64 个）、审批等待与 `progress_seq`；`agent/subagent/stall.rs` 的
+`SubagentStallMonitor` 仅跟踪后台 running 子代理（含不 surface 完成事件的 wake），无进展
+15 分钟首次提醒、30/60… 翻倍到 4 小时上限，有新进展清零，等审批暂停；非子代理会话每 60
+秒轮询 coordinator `list_running`（5 秒超时），到期提醒以 `NotificationSource::SubagentStall`
+入队，`notification_drain.rs` 投递前用 `stall_reminder_is_current` 复验（结束/新进展/等审批/
+attempt 变化则丢弃）；日志 `shell.subagent_stall.reminder_enqueued` / `dropped`。单测在
+`stall.rs` / `subagent_activity.rs`；build `52075499972` 双绿（含 `b5be16d5` 测试辅助修复），
+随 v1.0.107（tag → `7b5876a1`）发版并三处部署；活体验收项见 `docs-local/PATCHES.md`
+v1.0.107 节。
 
 ### 3.5 R5：MCP 首提示等待与状态事实（P2，先量测）
 
@@ -198,6 +221,18 @@ fork 的执行期握手等待已有（`servers.rs:3645 ensure_initialized`，`mc
 
 **验收**：有慢 server 时首提示 TTFT 不再固定吃满 2 秒；`search_tool` 能区分 pending 与
 needs-auth；无 MCP 会话的 tools 段字节不变。
+
+**状态（2026-12-27，v1.0.107）**：`search_tool` 查询面与状态事实已实现——`ToolSearchRequest`
+/ `McpServerStatusFacts`（`types/tool_index.rs`）与 shell `Bm25ToolSearchIndex` 支持
+`select:`（≤64 精确名）、`mcp__<server>` 列表、中文 BM25、`regex`（≤256）、`namespace`
+（≤128，精确/前缀）、`top_k`（≤20）/`offset` 分页；响应输出 `pending` / `needsAuth` /
+`failed`（含单行 error）、空命中 `available_servers`、`next_offset`，单响应 ≤32 KiB 且超大
+定义标 `oversized` 省去 `input_schema`；无 MCP 会话的 tools 提示字节不变。首提示 2 秒 grace
+保留（仅量测，不改 0）：只对存在 MCP server 且尚未 `is_initialized()` 的会话等待，并写
+`shell.mcp_startup_grace.done`（session_id/waited_ms/grace_ms/hit_deadline/pending_after）供
+后续按命中率决定是否收紧；`WaitForMcpServers` 未单独引入。单测 `tool_index_tests` 7 条 +
+`search_tool` 4 条；build `52075499972` 双绿，随 v1.0.107（tag → `7b5876a1`）发版并三处部署；
+活体验收项见 `docs-local/PATCHES.md` v1.0.107 节。
 
 ### 3.6 R6 / R7 / R8：低成本小件
 
@@ -269,9 +304,9 @@ zcode `bash-semantics.ts` 对齐）。build `51979779305` 双绿，随 v1.0.105�
 
 - [ ] **R1** 推理投影卫生（零重试部分）先落地，再加 400 修复重试与 `reasoning_reset` 标记
 - [x] **R2** `ToolResultItem.is_error` + Anthropic wire + Hook Failure 路由（2026-12-27 实现，随 v1.0.105 发版部署）
-- [ ] **R3** read ledger 与压缩后文件回补；先复用现有 compaction 附件顺序
-- [ ] **R4** subagent `last_progress_at` + 分段定时器 + 投递复验
-- [ ] **R5** 先量首提示 grace 命中率；再决定是否 0，以及 `search_tool` 状态事实的字段形态
+- [x] **R3** read ledger 与压缩后文件回补（2026-12-27 实现，随 v1.0.107 发版）
+- [x] **R4** subagent `progress_seq`/活动跟踪 + 60 秒轮询 + 投递复验（2026-12-27 实现，随 v1.0.107 发版）
+- [ ] **R5** 首提示 grace 仍待按 `shell.mcp_startup_grace.done` 命中率量测后决定是否收紧；`search_tool` 查询面与状态事实已完成（2026-12-27，随 v1.0.107 发版）
 - [x] **R6 / R7** 2026-12-27 实现，随 v1.0.105 发版部署
 - [ ] **R8** 先量 token，再决定是否做增量名单
 - [ ] **R9 / R10 / R11** 等拍板，不随 P1/P2 批次

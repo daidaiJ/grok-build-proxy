@@ -140,6 +140,8 @@
 - **本仓现状：** `search_tool` 只有 BM25 `query` + `limit`，按 server 分组；有工具集合指纹用于变化提醒；无精确名/正则/namespace/分页/结果字节帽/`mcp__<server>` 列表；没有窗口冻结与压缩后恢复可用性说明。
 - **建议：** 先补 `select:` 精确名（BM25 命中不到时仍可精确加载）与 `regex`/`namespace`/`offset`，再加 32 KiB 响应帽；这些是独立小改动。窗口冻结结合本仓前缀审计与现有指纹提醒决定，若做，直接照搬“声明保持 + 新增走尾部通知 + 压缩后补回”的规则。
 
+**状态（2026-12-27，v1.0.107）**：查询面部分已实现（与 ZCode R5 同批）——`search_tool` 支持 `select:name[,name...]`（≤64 精确名）、`mcp__<server>` 列出 server 工具、中文 BM25、`regex`（≤256，忽略大小写，跨名称/描述/schema）、`namespace`（≤128，精确/前缀）、`top_k`（默认 5、≤20）与 `offset`/`next_offset` 分页，单响应 ≤32 KiB 且超大定义标 `oversized`；空命中列 `available_servers`，响应附 per-server `pending`/`needsAuth`/`failed` 状态事实。窗口冻结与压缩后可用性通知未做，仍随前缀稳定性审计（见 `zcode-v4-port/README.md` §3.5/§7 与 `cache-strategy-port/ledger-cache-breaks-2026-12-27.md` §5）。
+
 ### 2.4 媒体请求上限与拒收记忆
 
 - **源码：** `packages/agent-core/src/pi-turn-runner/request-image-limit.ts`、`rejected-media-retry.ts`、`thinking-prefix-binding.ts`。
@@ -264,3 +266,23 @@
 - 验证与发布：build `51979779305` 双绿；release `51984929892` 4 资产；随 v1.0.105
   （tag → `b1db6a20`）发版并三处部署（exe sha256 `6e9cb5b8…`）；详见
   `docs-local/PATCHES.md` v1.0.105 节。
+
+### 2026-12-27：第 10 项 search_tool 查询面与 MCP 状态事实（v1.0.107 批次）
+
+- `xai-grok-tools/src/types/tool_index.rs`：`ToolSearchRequest{query,regex,namespace,limit,offset}`、
+  `McpServerStatusFacts{pending,needs_auth,failed}`（failed 带单行 error）、`parse_select_query`、
+  上限常量（64 select 名 / 20 结果 / 32 KiB 响应 / 256 regex / 128 namespace）；`SearchSnapshot`
+  增加 `mcp_status`/`total_matches`/`next_offset`；trait 增加默认 `search_request` 兼容旧实现。
+- `implementations/search_tool/{types,mod}.rs`：输入加 `regex`/`namespace`/`top_k`/`offset`
+  （`query` 可省），校验空值与长度、regex 编译、select 列表 ≤64；响应按 schema 序列化大小
+  循环降级（先标 `oversized` 去 `input_schema`，仍超则从尾部丢结果并回算 `next_offset`），
+  输出 `pending`/`needsAuth`/`failed`、空命中 `available_servers` 与说明文字；+4 单测。
+- `xai-grok-shell/src/session/tool_index.rs`：`Bm25ToolSearchIndex` 实现 `search_request`
+  （`select:` 精确名与剥 `mcp__`、`mcp__<server>` 列表、英文 BM25 + 中文 Han 单字/双字 BM25、
+  `regex` 跨名称/描述/schema、`namespace` 硬过滤、分页）；`mcp_snapshot.rs`/`mcp.rs` 写入
+  `mcp_status` 并把 `snapshot.mcp_status` 同步到 catalog；`wait_for_mcp_startup_grace` 仅在
+  有 MCP server 且未初始化时等待并记 `shell.mcp_startup_grace.done`；+7 shell 单测。
+- 验证与发布：本机未编译；build `52075499972` 双绿（head `7b5876a1`）；release `52079957691`
+  4 资产，随 v1.0.107 发版并三处部署（详见 `docs-local/PATCHES.md` v1.0.107 节）。
+- 代码落点：`crates/codegen/xai-grok-tools/src/{types/{tool_index.rs,mod.rs},implementations/search_tool/{mod.rs,types.rs}}`、
+  `crates/codegen/xai-grok-shell/src/session/{tool_index.rs,tool_index_tests.rs,acp_session_impl/{mcp.rs,mcp_snapshot.rs}}`。

@@ -70,6 +70,9 @@ jobs:
         run: cargo test --locked -p xai-grok-tools --lib scheduler
       - name: Test codemode tool input
         run: cargo test --locked -p xai-grok-tools --lib codemode
+      # search_tool query surface (select:/regex/namespace/pagination/32 KiB cap) and MCP status facts.
+      - name: Test search tool query surface
+        run: cargo test --locked -p xai-grok-tools --lib -- search_tool_
       # Tool-name aliases, unknown-tool suggestions, and read_file argument aliases.
       - name: Test tool resolution and argument aliases
         run: >-

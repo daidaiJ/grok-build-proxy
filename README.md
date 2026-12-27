@@ -56,7 +56,7 @@
 
 ## 当前实现状态
 
-当前发布基线为 **v1.0.106**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+当前发布基线为 **v1.0.107**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
 
 | 版本 | 主要改动 |
 |---|---|
@@ -79,8 +79,9 @@
 | v1.0.104 | Code Mode 收尾：压缩后 store 键摘要提醒；超限返回值结构化缩短 + 完整 JSON 落盘 `tool-outputs/` |
 | v1.0.105 | 工具结果 `is_error` 贯通（Anthropic wire / Hook 失败路由 / 冷恢复）；循环检测同错族 `same_error_family` 与 Code Mode 子调用投影；`[skills]` 配置变化自动重载；前台顶层长 `sleep` 拦截；`search_replace` 读行号前缀失败重试 |
 | v1.0.106 | 推理投影卫生（跨模型/backend 丢弃 encrypted reasoning、无正文尾部 reasoning 丢弃、`reasoning_reset` 持久化）与 400 一次性剥离修复重试；Kimi 压缩链路（首条用户消息逐字 pin、保守估算、未知窗口 262144、窗口挤压/empty_response 收缩到最近 assistant + 工具结果占位、实测前缀计数）；缓存 P1 完整历史单 pass 优先（跳过 prefire/two-pass final，保留窗口紧张 fallback）与 P2 账本加固（`dilution`、`cached_drop_tokens`、跳过 `prompt_tokens=0`） |
+| v1.0.107 | 后台 subagent 停滞提醒（无进展 15 分钟起 30/60…≤4 小时、等审批暂停、投递前复验、`shell.subagent_stall.*`）；压缩后文件正文回补（read ledger、最近 5 文件、单文件 5k token/2000 行、总量 50k token、deny-only 权限、`## Restored Files`）；`search_tool` 查询面（`select:`、`mcp__<server>`、中文 BM25、`regex`/`namespace`/`top_k`/`offset` 分页、32 KiB 响应帽与 `oversized`）与 MCP `pending`/`needsAuth`/`failed` 状态事实、空命中 `available_servers` |
 
-后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、压缩后文件正文回补（第 9 项）、后台 subagent 停滞提醒（第 7 项）、`search_tool` 查询面与 MCP 状态事实（第 10 项）、缓存前缀指纹审计与 provider/relay miss 定位。
+后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、缓存前缀指纹审计与 provider/relay miss 定位、`search_tool` 窗口冻结与 MCP 首提示 grace 命中率量测（`shell.mcp_startup_grace.done`）。
 
 ## 快速开始
 
@@ -210,6 +211,7 @@ explore = "fallback"
 - 压缩侧使用保守估算（工具结果约 1.5 字符/token），未知上下文窗口回退 262144；压缩开始/完成计数使用最近实测前缀 + 新增估算（无锚点回退全量估算）。
 - 窗口挤压的 empty_response / thinking-only 停止会先收缩到最近 assistant（其 tool calls 配 `[Tool result omitted for compaction]` 占位）并保持 owner+占位成对，再重试一次；溢出 ladder 的 fitted/lossy 阶段同样收缩真实前缀。
 - 缓存对齐：完整历史 + 32k 输出预留放得下窗口时优先单 pass，把压缩指令追加在完整历史尾部以复用主请求前缀，并跳过 prefire 与 two-pass final；仅在窗口紧张时回退 two-pass（prefire pass-1 + pass-2）。
+- 压缩后文件回补（v1.0.107）：会话级 read ledger 记录成功 Read/SearchReplace 的路径、时间、内容 hash 与部分视图；压缩摘要后按最近顺序重读最多 5 个文件（跳过 `.git`、指令文件、plan、`MEMORY.md`、保留段已有文件与已删除/不可读文件），只做 deny-only 权限检查（不弹窗），单文件超 5k token/2000 行或 10 MiB 只放引用提示，总量超 50k token 丢弃；`## Restored Files` 并入压缩 reminder 随压缩结果落盘，冷恢复不再读盘。
 - `GROK_COMPACTION_HANDOFF=0` 关闭新的自动记录；已有记录仍可读。
 
 ### Replay diet 与空闲压缩
@@ -330,6 +332,8 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 - **工具结果错误态（v1.0.105）**：`ToolResultItem.is_error` 贯穿会话持久化、Anthropic `tool_result.is_error`（仅 true 序列化）、Hook 失败路由；旧会话 JSONL 缺字段默认 false，不按正文推断。
 - **Skills 热重载（v1.0.105）**：config watcher 检测到 `[skills]` 变化后向会话注入 `x.ai/internal/reload_skills` 请求，无需重启即可刷新技能目录。
 - **Bash 长 sleep 拦截（v1.0.105）**：前台顶层 `sleep N`（N ≥ 25 秒）在 hook/权限之前直接拒绝并提示改用后台等待/`run_in_background`；`enabled_background`、`is_background`、`timeout: 0`、`block_until_ms: 0`、环境变量前缀、`timeout 40 sleep 30`、`echo a; sleep 30` 均放行。
+- **后台子 agent 停滞提醒（v1.0.107）**：仅跟踪后台 running 子代理；模型请求/响应、工具开始/结束（含 codemode 嵌套调用）与审批结束算进展，等审批不算进展且暂停提醒；无进展 15 分钟首次提醒，随后 30/60… 翻倍至 4 小时上限，有新进展清零；提醒入会话通知队列并在投递前复验（已结束/有新进展/等审批/attempt 变化则丢弃），写 `shell.subagent_stall.reminder_enqueued` / `dropped` 日志。
+- **MCP 工具发现（v1.0.107）**：`search_tool` 支持关键词 BM25（含中文）、`select:name[,name...]`（≤64 精确名）、`mcp__<server>` 列出某 server 工具、`regex`（≤256，忽略大小写，跨名称/描述/schema）、`namespace`（≤128 精确或前缀）、`top_k`（默认 5，≤20）与 `offset`/`next_offset` 分页；单响应 ≤32 KiB，超大工具定义标 `oversized` 并省略 `input_schema`；响应带 per-server `pending`/`needsAuth`/`failed`（failed 含单行 error）状态事实与空命中 `available_servers`；无 MCP 会话的 tools 提示字节不变。
 
 ## Windows
 

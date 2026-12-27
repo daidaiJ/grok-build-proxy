@@ -6638,3 +6638,117 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - 缓存 P2：`cache-breaks.jsonl` 新行带 `cachedDropTokens`；`prompt_tokens=0`
   样本不再写行也不覆盖锚点；`cachedAfter >= cachedBefore` 的新低命中记
   `dilution` 且 `/stats` 汇总不计；旧账本可正常加载。
+
+## v1.0.107 — 2026-12-27（第 7 项后台 subagent 停滞提醒、第 9 项压缩后文件正文回补、第 10 项 `search_tool` 查询面与 MCP 状态事实）
+
+### 变更
+
+- 第 7 项（ZCode R4 §3.4）：后台 subagent 停滞提醒。
+  - 新 `session/subagent_activity.rs`（经 `SessionSignalsHandle` 共享）：记录模型请求/响应、
+    工具开始/结束（运行中工具带 200 字符参数摘要、最多 64 个，`SubagentToolActivityGuard` /
+    `SubagentPermissionWaitGuard` 自动清理）、等待审批与 `progress_seq`；等待审批不视为进展
+    且暂停提醒。
+  - 新 `agent/subagent/stall.rs`：`SubagentStallMonitor` 仅跟踪后台 running 子代理（含不
+    surface 完成事件的 wake）；无进展 15 分钟首次提醒、随后 30/60… 翻倍到 4 小时上限，
+    有新进展清零；`stall_reminder_is_current` 在投递前复验（结束/新进展/等审批/attempt 变化
+    则丢弃）；报告带 4 行 SYSTEM NOTIFICATION 横幅（避开 `<task-notification>`），列出运行中
+    工具（≤5 个，其余按数量概括）与下一步（`BackgroundTaskAction` / `KillTaskAction`）。
+  - 新 `session/acp_session_impl/subagent_stall.rs` + `run_loop.rs`：非子代理会话每 60 秒轮询
+    coordinator `list_running`（5 秒超时），到期提醒以 `NotificationPriority::Later` /
+    `NotificationSource::SubagentStall` 入待发队列并触发 drain；`notification_drain.rs` 投递前
+    调用 `prune_stale_stall_notifications`；结构化日志 `shell.subagent_stall.reminder_enqueued`
+    （task_id/ordinal/running_for_ms/no_progress_for_ms/next_report_in_ms）与
+    `shell.subagent_stall.dropped`。
+  - `grok_build/task/{types,coordinator_state}.rs`：`SubagentInspection` 增加 `attempt_id` /
+    `background` / `surface_completion` / `activity`，`SubagentActivity` / `SubagentRunningTool`
+    随 `SubagentSnapshot` 更新；coordinator 在 wake 与事件转换时记录 `attempt_id` /
+    `background` 并暴露实时 activity；`tool_calls.rs` / `codemode/nested.rs` / `sampler_turn.rs` /
+    `sampling_events.rs` / `mcp_file_input.rs` 在模型调用、工具开始/结束、审批等待处埋点。
+  - 单测：`stall.rs` 10 条、`subagent_activity.rs` 7 条、`subagent_stall.rs` 3 条。
+- 第 9 项（ZCode R3 §3.3）：压缩后文件正文回补。
+  - 新 `session/read_ledger.rs`（`ReadLedger` 挂在 `CompactionConfig`）：成功 Read（`FileContent`）
+    与 SearchReplace（`EditsApplied`）结果写入 path/读取时间/内容 hash/是否部分视图/原始路径
+    参数；失败读与 unchanged stub 不计入。
+  - 压缩摘要成功后 `build_restored_files_after_compaction`：按最近读序取 ≤5 个文件；跳过
+    `.git`、`.codex/memories`、`docs/superpowers/plans`、当前 plan 文件、指令文件
+    （`INSTRUCTION_FILENAMES` 与已提醒 AGENTS.md）、`MEMORY.md`、保留段已有读取文件与
+    已删/不可读文件；按规范化路径与原始路径做 deny-only 权限检查（不弹窗；`xai-grok-workspace`
+    `PermissionHandle` 保留 `CompiledPolicy` 副本并新增 `is_read_denied`）；单文件
+    >5k token / 2000 行或 >10 MiB 只放引用提示，总量 >50k token 丢弃（后续小文件仍可补）；
+    重读磁盘当前内容并渲染 `## Restored Files`，经 `splice_reminder_section` 并入压缩 reminder，
+    保留文件的新 hash/时间写回 ledger；压缩结果落盘后冷恢复不依赖 ledger。
+  - 日志 `compaction: post-compaction file restore`（considered/restored/skipped_denied/
+    skipped_missing/restored_tokens）；单测 10 条。
+- 第 10 项（MiniMax §2.3 / ZCode R5 §3.5）：`search_tool` 查询面 + MCP 状态事实。
+  - `xai-grok-tools/src/types/tool_index.rs`：`ToolSearchRequest{query,regex,namespace,limit,offset}`、
+    `McpServerStatusFacts{pending,needs_auth,failed}`（failed 带单行 error）、`parse_select_query`、
+    常量（64 select 名 / 20 结果 / 32 KiB 响应 / 256 regex / 128 namespace）；`SearchSnapshot`
+    增加 `mcp_status` / `total_matches` / `next_offset`；trait 新增默认 `search_request`（旧实现
+    不需改动）。
+  - `implementations/search_tool/{types,mod}.rs`：输入加 `regex` / `namespace` / `top_k` /
+    `offset`（`query` 可省）；校验空 query/regex/namespace、长度、regex 编译与 select 列表
+    （非空且 ≤64）报 `invalid_arguments`；`top_k`/`limit` 默认 5、clamp 1–20；响应按 schema
+    序列化大小循环降级（32 KiB 内：先按超大 schema 降序标 `oversized` 去 `input_schema`，仍超
+    则从尾部丢结果并回算 `next_offset`）；输出 `pending` / `needsAuth` / `failed`（error 单行化
+    并截 200 字符）与对应 `note`；空命中列 `available_servers: [{name, tool_count}]`；`status`
+    仍为 `ready`/`partial`，无 MCP 会话 tools 提示字节不变。
+  - `session/tool_index.rs`（`Bm25ToolSearchIndex`）：`select:` 精确名快路径（按序去重，
+    qualified/bare/剥 `mcp__`）、`mcp__<server>` 列出该 server 工具、英文 BM25 + 中文 Han
+    单字/双字自实现 BM25（k1=1.5, b=0.75）、`regex`（忽略大小写，跨名称/描述/schema；空命中
+    回退过滤池 1.0）、`namespace` 精确/前缀硬过滤、分页输出 `total_matches` / `next_offset`、
+    透传 `mcp_status`。
+  - `session/acp_session_impl/mcp_snapshot.rs` / `mcp.rs`：`mcp_status_facts(&McpState)` 由
+    `handshaking_servers_iter` / `auth_required` / `init_failed` 计算互斥三段（排序；failed
+    带 error）；`McpCatalog` / `build_mcp_catalog` / `SnapshotRefresher::refresh` 与
+    `InitPublication::complete` / `run_init_pass` / `update_mcp_configs` / `restart_mcp_init`
+    同步写 `snapshot.mcp_status`。
+  - 首提示 2 秒 grace 保留（仅量测，不改 0）：`wait_for_mcp_startup_grace` 仅在存在 MCP
+    server 且尚未 `is_initialized()` 时等待，并写 `shell.mcp_startup_grace.done`
+    （session_id/waited_ms/grace_ms/hit_deadline/pending_after）。
+  - 单测：shell `tool_index_tests` 新增 7 条（中文、`select:`、`mcp__<server>`、`regex`、
+    `namespace`、分页、状态透传）；`search_tool` 新增 4 条（状态事实、空命中 server、
+    超大 schema `oversized`、非法参数校验）。
+- 提交：`bf217137`（第 7 项）+ `b5be16d5`（测试辅助先改字段再包 `Arc`）+ `16fc6a47`（第 9 项）+
+  `7b5876a1`（第 10 项）+ 文档/CI 过滤步收尾提交。
+- 文档：根 `README.md`、`AGENTS.md`、`zcode-v4-port/README.md` §3.3–§3.5/§7、
+  `minimax-code-2026-12/README.md` §2.3/§6、本文件；`build.yml` 补
+  `Test search tool query surface`（`-- search_tool_`）。
+
+### CI / release / 部署
+
+- 第 7 项首轮 build `52068150499`（head `bf217137`）windows 绿、linux 红
+  （`subagent_stall.rs:339` 测试辅助 `E0594`：先包 `Arc` 后改字段）；`b5be16d5` 修复后
+  build `52071805519`（head `b5be16d5`）windows/linux 双绿。
+- 第 9/10 项 build `52075499972`（head `7b5876a1`）一次双绿：created 07:31:45Z →
+  updated 08:13:49Z（windows 07:42:25Z，linux 08:13:48Z）。
+- tag `v1.0.107` → `7b5876a1424e81922f246c66f105e47560bcaf15`；release run `52079957691`
+  双绿（created 08:14:33Z → updated 08:32:18Z；linux 08:28:47Z，windows 08:32:17Z），4 资产。
+- 资产：Linux tar.gz 86,543,168 B，sha256
+  `537a689e33e391c2c51e7206fc4ca711ef9eddcb0d0f610ce565e5ffdbd28e41`；Windows zip
+  68,078,394 B，sha256 `9eb7ec56519d5ad041f9f41f2cd6b4f409273db1fe151075fe62b5d0e7a371a2`；
+  `.sha256` 文件（digest `36d20aef…` / `2583f09e…`）与 GitHub digest、`sha256sum -c` 均一致。
+- 解包 Windows `grok2.exe` sha256
+  `bb0e07095aaa9f226f99dde4af705e41e441902ec5978b19f172a7e3b9d101d1`，
+  `--version` = `grok2 1.0.107 (7b5876a1424e)`。
+- 本机三处部署同 hash `bb0e0709…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 分别输出
+  `grok2`/`grok`/`agent 1.0.107 (7b5876a1424e)`。运行中 TUI（PID 13480，部署前启动）仍为旧
+  映像，重启后加载 v1.0.107；旧 v1.0.106 备份 `.running-1.0.106-76a8f343` 已清理，两个目录
+  仅剩新 exe。
+
+### 待活体验收
+
+- 第 7 项：后台子代理长时间无进展时出现一条停滞提醒（默认 15 分钟；测试可缩短间隔），
+  带 4 行 SYSTEM NOTIFICATION 横幅与运行中工具/下一步；有模型请求/响应、工具开始/结束或
+  审批结束时计时清零；等待审批期间不提醒；提醒投递前子代理已结束/有新进展/换 attempt 则
+  不投递；日志见 `shell.subagent_stall.reminder_enqueued` / `dropped`。
+- 第 9 项：读 6 个文件后压缩只补最近 5 个（保留段已有文件不重复）；单文件 >5k token 或
+  >2000 行只出引用提示；总量 >50k token 丢弃；被删文件跳过；deny 规则命中的文件跳过且不弹
+  权限窗；`## Restored Files` 随压缩结果落盘，重启/冷恢复后仍在且不从 ledger 重读；日志
+  `compaction: post-compaction file restore`。
+- 第 10 项：`search_tool` 的 `select:name[,name...]`（≤64）、`mcp__<server>` 列表、中文关键词、
+  `regex`、`namespace`、`top_k`/`offset` 分页（`next_offset` 续页）与非法参数报错；
+  超大 schema 在 32 KiB 内标 `oversized`（无 `input_schema`）；有慢/需授权/失败 server 时
+  响应含 `pending`/`needsAuth`/`failed`（互斥、按名排序）；空命中有 `available_servers`；
+  无 MCP 会话的工具提示字节不变；`/api_dump` 或日志里核对 `shell.mcp_startup_grace.done`
+  的 `hit_deadline` / `pending_after` 命中率，再决定后续是否收紧 grace。
