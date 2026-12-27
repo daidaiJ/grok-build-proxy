@@ -3726,6 +3726,36 @@ fn fit_summary_input_keeps_stubs_while_shrinking_real_prefix() {
 }
 
 #[test]
+fn fit_summary_input_keeps_stub_owner_paired_at_tiny_budget() {
+    use xai_grok_sampling_types::ToolCall;
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("x".repeat(20_000)),
+        ConversationItem::assistant_tool_calls(vec![ToolCall {
+            id: "c1".into(),
+            name: "read_file".to_string(),
+            arguments: "{}".into(),
+        }]),
+        ConversationItem::tool_result("c1", "huge tool output"),
+    ];
+    let clamped = clamp_summary_input_to_last_assistant(conv);
+    let fitted = fit_summary_input_to_budget(clamped, 1);
+    let stub_idx = fitted
+        .iter()
+        .position(|i| matches!(i, ConversationItem::ToolResult(tr) if tr.content.as_ref() == COMPACTION_TOOL_RESULT_STUB))
+        .expect("stub survives");
+    assert!(stub_idx > 0);
+    assert!(
+        matches!(
+            fitted.get(stub_idx - 1),
+            Some(ConversationItem::Assistant(a))
+                if a.tool_calls.iter().any(|tc| tc.id.as_ref() == "c1")
+        ),
+        "stub must stay paired with its owning assistant"
+    );
+}
+
+#[test]
 fn calibrated_compaction_tokens_uses_measured_prefix_and_pending() {
     assert_eq!(
         calibrated_compaction_input_tokens(1_000, 2_000, 0, 0, 0),

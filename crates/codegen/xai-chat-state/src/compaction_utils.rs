@@ -343,7 +343,7 @@ pub fn clamp_summary_input_to_last_assistant(
 /// Fit a clamped summary input to budget while keeping transient tool-result
 /// stubs intact: shrinking only applies to the real prefix before them.
 pub fn fit_summary_input_to_budget(
-    items: Vec<ConversationItem>,
+    mut items: Vec<ConversationItem>,
     max_tokens: u64,
 ) -> Vec<ConversationItem> {
     // Find the start of the trailing run of transient tool-result stubs.
@@ -354,13 +354,25 @@ pub fn fit_summary_input_to_budget(
     if stub_start >= items.len() {
         return fit_conversation_to_budget(items, max_tokens);
     }
-    let stub_tokens: u64 = items[stub_start..]
+    // The assistant immediately before the stub run owns them; keep the pair intact
+    // so shrinking the real prefix can never leave orphan tool results.
+    let owner_idx = stub_start.checked_sub(1).filter(|&index| {
+        matches!(
+            items.get(index),
+            Some(ConversationItem::Assistant(assistant)) if !assistant.tool_calls.is_empty()
+        )
+    });
+    let Some(owner_idx) = owner_idx else {
+        items.truncate(stub_start);
+        return fit_conversation_to_budget(items, max_tokens);
+    };
+    let owner_and_stubs_tokens: u64 = items[owner_idx..]
         .iter()
         .map(estimate_compaction_item_tokens)
         .sum();
-    let prefix_budget = max_tokens.saturating_sub(stub_tokens);
-    let mut out = fit_conversation_to_budget(items[..stub_start].to_vec(), prefix_budget);
-    out.extend(items[stub_start..].iter().cloned());
+    let prefix_budget = max_tokens.saturating_sub(owner_and_stubs_tokens);
+    let mut out = fit_conversation_to_budget(items[..owner_idx].to_vec(), prefix_budget);
+    out.extend(items[owner_idx..].iter().cloned());
     out
 }
 /// Keep the most-recent turn but truncate its content to `budget` (with its owning `tool_use`) instead of dropping it.
