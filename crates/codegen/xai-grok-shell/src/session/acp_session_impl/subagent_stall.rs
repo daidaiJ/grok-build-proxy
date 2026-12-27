@@ -331,10 +331,9 @@ mod tests {
     async fn actor_with_listing(listed: Rc<RefCell<Vec<SubagentInspection>>>) -> Arc<SessionActor> {
         let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
         let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
-        let actor = Arc::new(
+        let mut actor =
             super::super::support::create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx)
-                .await,
-        );
+                .await;
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         actor.tool_context.subagent_event_tx = Some(event_tx);
         tokio::task::spawn_local(async move {
@@ -358,7 +357,7 @@ mod tests {
                 }
             }
         });
-        actor
+        Arc::new(actor)
     }
 
     #[tokio::test(flavor = "current_thread")]
