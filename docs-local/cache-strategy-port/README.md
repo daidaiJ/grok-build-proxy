@@ -267,3 +267,18 @@ deepseek 条目实际走 chat_completions/responses——probe 门（dsh-port §
   4. **P4 sidecar 串行化**：7d `title` 仅 0.12M（1.1%），量级小，排后。
 - **对 item 8（前缀冻结/工具清单稳定）的影响**：当前数据未显示工具/技能
   清单会话内改写是主要断崖源，维持条件项，先做 P2 的前缀指纹审计再决定。
+- **实施补记（v1.0.106 批次，待 CI/发版）**：
+  - **P1 已实现**：`compaction.rs` 新增 `single_pass_full_history_fits`
+    （估算总量 + 32k 预留 ≤ 有效窗口）；`should_prefire_two_pass` 在完整历史
+    单 pass 放得下时跳过 prefire；`try_two_pass_pass2_apply` 在 `Verbatim`
+    阶段且实测总量放得下时跳过 pass2（清缓存/中止 in-flight），由单 pass
+    把压缩指令追加在完整历史尾部以复用主请求前缀；窗口紧张时保留
+    prefire + pass2 fallback。单测见 `compaction_verbatim_input_tests.rs`、
+    `compaction_inline_auto_compact_flow_tests.rs`。
+  - **P2 已实现**：`cache_break.rs` 跳过 `prompt_tokens=0` 退化样本且不替换
+    上次有效锚点，`load`/轮转过滤旧退化行；`CacheBreakRecord` 新增
+    `#[serde(default)] cached_drop_tokens`（旧 JSONL 兼容）；命中率下降但
+    `cached_after >= cached_before` 记为 `dilution`，`/stats` 汇总不计入
+    dilution；`session.cache_break` 统一日志补 `cached_drop_tokens`。
+  - **未做/后续**：pass2 前缀复用改造（NOTE₁ 尾部追加方案）、前缀指纹关联
+    （P2 第二阶段）与 provider/relay miss 定位（P3）。
