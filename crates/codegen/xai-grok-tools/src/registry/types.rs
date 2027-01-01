@@ -2407,7 +2407,7 @@ fn enrich_argument_parse_error(
             if schema_has(key) {
                 return false;
             }
-            properties.is_some_and(|props| {
+            !properties.is_some_and(|props| {
                 props.keys().any(|prop| {
                     crate::util::input_aliases::aliases_for(prop)
                         .iter()

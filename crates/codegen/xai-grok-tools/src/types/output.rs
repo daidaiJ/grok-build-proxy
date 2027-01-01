@@ -420,9 +420,11 @@ impl BashOutput {
     /// Compute `output_for_prompt` from raw output string.
     /// Strips ANSI escapes, collapses `\r` progress overwrites / CRLF, and soft-wraps long lines.
     pub fn make_output_for_prompt(raw: &str) -> String {
-        let stripped = strip_str(raw);
-        let collapsed = crate::util::truncate::collapse_carriage_returns(&stripped);
-        soft_wrap_lines(&collapsed, DEFAULT_SOFT_WRAP_WIDTH)
+        // Collapse `\r` before ANSI stripping: `strip_str` drops control characters
+        // like `\r`, which would concatenate progress frames instead of collapsing them.
+        let collapsed = crate::util::truncate::collapse_carriage_returns(raw);
+        let stripped = strip_str(&collapsed);
+        soft_wrap_lines(&stripped, DEFAULT_SOFT_WRAP_WIDTH)
     }
 }
 /// Output when a background task is started (matches the vendor-compat XML format)
