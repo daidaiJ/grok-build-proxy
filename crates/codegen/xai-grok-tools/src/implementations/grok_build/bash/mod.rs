@@ -4005,12 +4005,10 @@ mod tests {
             std::fs::read_to_string(&snapshot).unwrap(),
             "head\nmiddle\ntail\n"
         );
+        let snapshot_str = snapshot.to_string_lossy();
         assert!(
-            bash.output_for_prompt
-                .contains("full output at: ")
-                && bash
-                    .output_for_prompt
-                    .contains(&snapshot.to_string_lossy())
+            bash.output_for_prompt.contains("full output at: ")
+                && bash.output_for_prompt.contains(snapshot_str.as_ref())
         );
         assert!(
             bash.output_for_prompt
