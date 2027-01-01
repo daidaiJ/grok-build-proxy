@@ -6882,7 +6882,7 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
     `Missing required field(s): …`、`Unexpected field(s): …`（别名键不误报；过滤条件写反
     导致未知字段丢失由 `23508dc5` 修复）、`Expected parameters:` 排序清单与
     required/optional 标注；非法 JSON、未知工具等错误路径不变。
-- 测试与 CI：`.github/workflows/build.yml` 新增过滤步 `Test harness work UX P1`（26 项，
+- 测试与 CI：`.github/workflows/build.yml` 新增过滤步 `Test harness work UX P1`（28 项，
   覆盖上述 diff/write/图像路径/`\r`/行边界切/行号/快照/超时/耗时/别名/缺参/截断流式回归）；
   `2da45e4a` 修复 terminal drain 循环 E0499 借用；`0b1fe556` 修复测试内 `Cow<str>` 借用
   （`.contains(snapshot_str.as_ref())`）。
