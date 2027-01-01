@@ -1,6 +1,6 @@
 # oppi 与 pi-rich 吸收评估：harness work 体验（2027-01-01）
 
-**状态：** P1 五项已实现（2027-01-01，待 CI 与活体验收）；P2-2/P2-3 按「不购买 xAI 订阅」约束放弃（见 AGENTS.md 订阅约束）；P2-1/P2-4 待拍板。
+**状态：** P1 五项随 v1.0.109（`23508dc5`）发版并三处部署（2027-01-01，待活体验收）；P2-2/P2-3 按「不购买 xAI 订阅」约束放弃（见 AGENTS.md 订阅约束）；P2-1/P2-4 待拍板。
 **来源：**
 - `huggingface/oppi` `@huggingface/oppi` 0.1.0，commit `7524422`（2026-12-28），单文件扩展 `extension/oppi.ts`。
 - `oilbeater/pi-rich` 0.2.0，commit `1f2502e`（2027-01-01），扩展 `extensions/oppi`、`extensions/grok`、`extensions/pi-docs` 等。
@@ -39,7 +39,7 @@
 | 默认超时 | 300s（环境变量可调），错误文案说明如何加时/转后台 | 前台默认 120s，上限 300s；auto-bg 可选；`block_until_ms` 契约前台到点转后台（`grok_build/bash/mod.rs:126-155, 1810-1835`） | 机制已有且更强；只借**超时后的说明文案** |
 | 后台进程存活 | 输出写文件不走管道；超时 SIGINT 进程组后仅 SIGKILL 未忽略 SIGINT 的前台成员（`oppi.ts:203-209`；pi-rich 同） | `current` 契约前台不杀；显式后台有独立 task 生命周期；旧契约/显式 timeout 才 killpg（SIGTERM→1s→SIGKILL），提示已写明 `setsid`/`nohup` 可存活 | 暂不改语义；待活体失败证据 |
 | 输出截断 | 1/3 头 + 2/3 尾、按行边界、marker 带省略行号与全文路径 + `grep -n`/`sed -n` 提示（`oppi.ts:127-150`） | 50/50 按字符切（`computer/local/terminal.rs:389-413`），marker `... (output truncated) ...`，footer `[truncated: showing first/last … - full output at: …]`（`bash/mod.rs:362-369`），全文路径已有 | **P1 吸收**：比例、按行、行号范围、续读提示 |
-| `\r` 进度条 | 每行取最后一个 `\r` 后的文本，CRLF 归一（`oppi.ts:111-122`） | 无处理（`strip_str` + `soft_wrap_lines` 保留 `\r`，`types/output.rs:418-421`） | **P1 吸收** |
+| `\r` 进度条 | 每行取最后一个 `\r` 后的文本，CRLF 归一（`oppi.ts:111-122`） | 无处理（`strip_str` 的 vte 解析会丢弃 `\r`，进度帧被直接拼接，`types/output.rs:418-421`） | **P1 吸收** |
 | 截断全文快照 | 截断时复制 `.full.log`，避免后台任务继续 append 导致"全文"漂移（`oppi.ts:361-364`） | 全文路径指向任务日志本身，后台子进程可能继续写；有输出文件上限 | **P1 顺带**（低成本，见 P1-2） |
 | 图像读取 | 文本为 `Image /app/chart.png [image/png]`（`oppi.ts:396-405`） | 文本为 `[Image content of type: … is included inline in this tool result]`（`types/output.rs:675-681`），`ImageContent` 无路径字段 | **P1 吸收** |
 | 编辑结果 | 返回变更行 `- old/+ new`，上限 3000 字符，超出提示重读（`oppi.ts:428-436`；pi-rich 同） | 只回成功句（`search_replace/mod.rs:763-781`）；`SearchReplaceEditsApplied.edits` 已带新旧串/行号，只服务 UI（`types/output.rs:269-300`） | **P1 吸收**（复用已有 details） |

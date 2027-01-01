@@ -62,7 +62,14 @@
 - **关键证据：** v1.0.108 build `52121226486` 双绿/release `52130820026` 4 资产；PATCHES v1.0.108 节；`docs-local/cache-strategy-port/ledger-cache-breaks-2026-12-27.md` §5.1–§5.2 审计与教训。
 - **验收标准：** 重启 TUI 后 400k 窗口压缩请求 `cached_prompt_tokens` 回到 ~99%（非 12,032）且 `two_pass_used=false`；提示/记忆变更后主回合与 `/btw`/title/压缩请求前缀保持一致；`cache-breaks.jsonl` 新行带 `cachedDropTokens`，`prompt_tokens=0` 不写行/不覆盖锚点，`cachedAfter >= cachedBefore` 记 `dilution` 且 `/stats` 不计。
 
+### oppi-pi-rich-p1 — active（v1.0.109 已发并部署，待活体验收）
+- **当前状态：** P1 五项随 v1.0.109（`23508dc5`）发版并三处部署：编辑 diff + write 计数；bash `\r` 折叠、1/3 头+2/3 尾行边界截断与行号 marker、`.full.log` 快照与续读提示、超时/`[took X]` 提示；图像结果带路径；参数别名补齐与缺参全量提示。P2-2（`service_tier=priority`）与 P2-3（hosted `code_interpreter`）按订阅约束放弃；P2-1（`edits[]`）与 P2-4（事实优先级提示句）待拍板。
+- **关键证据：** build `53153288443` 双绿（head `23508dc5`）；release `53158159622` 4 资产，Windows zip sha256 `4f0cfa5f…`，exe sha256 `52af204f…`，`--version` = `grok2 1.0.109 (23508dc5cba7)`；PATCHES v1.0.109 节。
+- **验收标准：** 重启 TUI 后验 `search_replace` diff/截断提示与 `replace_all` 次数、`write` 行列计数、图像 `Image <path> [<mime>]`、bash 进度折叠/行号范围/快照续读/超时文案/`[took X]`、全部参数别名与缺参缺失+未知+期望清单；并观察编辑后紧邻 `read_file` 重读是否减少。
+- **详情指针：** `docs-local/oppi-pi-rich-adoption-2027-01.md`、PATCHES v1.0.109 节。
+
 ### 未验证事项
+- [ ] v1.0.109 活体验收：编辑 diff/截断提示与 `replace_all` 次数、`write` 行列计数、图像路径文案、bash `\r` 折叠与 1/3-2/3 行号 marker/`.full.log` 快照续读/超时与 `[took X]`、参数别名（含秒→毫秒）与缺参全量提示（详见 PATCHES v1.0.109 节）
 - [ ] v1.0.108 活体验收：压缩请求 `cached ~99%`/`two_pass_used=false`（不再 12,032）、提示变更与 `/btw`/title/压缩前缀对齐、promptId 回显与插话幂等认领（详见 PATCHES v1.0.108 节）
 - [ ] v1.0.107 活体验收：第 7 项停滞提醒（`shell.subagent_stall.reminder_enqueued`/`dropped`；等审批暂停、结束/新进展不投递）、第 9 项压缩后 `## Restored Files`（≤5 文件/单文件 5k/2000 行/总量 50k/deny 不弹窗/已删跳过/冷恢复不读盘）、第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`/`next_offset`/`oversized`/`available_servers` 及 `shell.mcp_startup_grace.done`（详见 PATCHES v1.0.107 节）
 - [ ] v1.0.106 活体验收：推理投影卫生/400 剥离重试与 `reasoning_reset`；压缩首条用户消息/窗口挤压收缩占位/实测计数；缓存 P1 单 pass 命中与 P2 账本字段（详见 PATCHES v1.0.106 节）
@@ -169,8 +176,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.108 `ccd08315…`（含 `codemode-monty`）三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.108 (38d149abfb1e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 2624，部署前启动）仍为 v1.0.107 映像，重启后加载 v1.0.108；旧 exe 备份 `D:\tool-cli\grok2\grok2.exe.running-1.0.107-bb0e0709` 待 TUI 重启后清理。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.108」节）。最近：v1.0.108 promptId 关联与插话幂等认领（`PromptCompletionKind::Interjected`、`_meta.interjected`、host-turn 回显带 `promptId`）；单 pass 压缩缓存回归修复（实测放得下保留完整 `Verbatim` 历史）；同类缓存前缀对齐（`get_wire_conversation()`、in-history 锚定快照跨轮重建、`effective_turn_tool_specs()` 统一压缩/`/btw` 工具清单）；根 `README.md` 已同步当前实现状态与特性/修复清单。
+- 本机标准 v1.0.109 `52af204f…` 三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.109 (23508dc5cba7)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 16648，部署前启动）仍为 v1.0.108 映像，重启后加载 v1.0.109；旧 exe 备份 `D:\tool-cli\grok2\grok2.exe.running-1.0.108-ccd08315` 待 TUI 重启后清理（v1.0.107 备份已删）。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.109」节）。最近：v1.0.109 oppi/pi-rich P1（编辑 diff/write 计数、bash `\r` 折叠与 1/3+2/3 行边界截断/快照/续读/超时/`[took X]`、图像路径、参数别名与缺参全量提示）；`docs-local/oppi-pi-rich-adoption-2027-01.md` 记录 P1 落点与 P2 放弃/待拍板项。
 
 ## 文档地图（docs-local）
 

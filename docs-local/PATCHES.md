@@ -6833,3 +6833,96 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
 - promptId / 插话：队列行 Send now 插话后已绘制的用户块保留到 `interjected=true` 广播认领且
   只出现一次；重复广播不重复处理；被移除/插话的 prompt 响应为 `removedFromQueue`（插话带
   `_meta.interjected=true`）；host-turn 回显（实时与回放）带 `promptId`。
+
+## v1.0.109 — 2027-01-01（oppi/pi-rich P1：编辑 diff / bash 输出整形与快照 / 图像路径 / 参数别名与缺参提示）
+
+### 变更
+
+- P1-1 编辑结果回显改动行 + write 计数（`abcc62de`）。
+  - `search_replace`：成功结果追加带行号的 `-`/`+` 变更行片段（`helpers.rs`
+    `render_edit_diff_for_prompt`，上限 `EDIT_SNIPPET_CHARS=3000`，超限追加
+    `[... diff cut; read the file to see the rest]`，按字符边界截断保持 UTF-8 合法；
+    `replace_all`/多处替换首行报 `Replaced N occurrences.`）；concise 输出不变；工具描述补
+    一句结果会显示改动行。
+  - `write`：成功句附 `(N lines, M bytes)`（`content_stats`，空文件 `(0 lines, 0 bytes)`，
+    末尾换行不额外计行）。
+- P1-2/P1-5 bash 输出整形、截断续读、耗时与超时提示（`dcd98880`）。
+  - `\r` 进度折叠：`util/truncate.rs` `collapse_carriage_returns`（CRLF 归一、每行取最后
+    非空 `\r` 段、保留空行）在 `types/output.rs::BashOutput::make_output_for_prompt` 中先于
+    ANSI 剥离执行（`strip_str` 基于 vte 会丢掉 `\r` 控制符，顺序反了会把进度帧拼成一长串，
+    由 `23508dc5` 修复）。
+  - 截断比例与行号：`computer/local/terminal.rs` 改 1/3 头 + 2/3 尾（`front_buffer` 冻结
+    头，尾部预算 2/3 触发），两端优先回退/前进到换行边界（单行超长回落行内字符切），
+    新增 `newlines_seen` / `last_byte_newline` 原始流统计（`account_appended` 避免 drain
+    循环双重可变借用，`2da45e4a`），marker 改为
+    `[output truncated: lines A-B of N omitted (M bytes)]`（无法对齐行边界时回落字节数）。
+  - 截断快照与续读：前台结果 `truncated` 时把任务日志复制为 `<stem>.full.log`，footer
+    `full output at:` 指向快照（复制失败回落任务日志）；footer 追加由 `TemplateRenderer`
+    解析的续读提示（`read_file` offset/limit 或重命名后的 Read/Search 工具名；仅
+    `has_unix_utilities` 时提 `sed -n`/`grep -n`）。
+  - 超时与耗时：前台计时 `Instant`；超时结果追加可行动说明（增加动态解析的 timeout 参数
+    名、最大值、是否可转后台及参数、Windows 后台作业随命令终止 / POSIX 可能已停止）；
+    成功且非超时、耗时 ≥30s 追加 `[took X]`（<60s 一位小数秒，≥60s `Nm Ns`）。
+- P1-3 图像结果携带路径（`dcd98880`）。
+  - `types/output.rs` `ImageContent.path: Option<String>`（`#[serde(default,
+    skip_serializing_if = "Option::is_none")]`，None 时 wire 字节不变）；prompt 文本
+    `Image <path> [<mime>]`，无路径保留旧文案。`grok_build/read_file` 传 `display_path`，
+    opencode read 传输入路径；opencode PDF 页图 `path: None`；`xai-grok-shell` 采样测试
+    同步 `path: None`。
+- P1-4 参数别名补齐与缺参全量提示（`dcd98880`）。
+  - 新增 `util/input_aliases.rs`（canonical 优先、别名不覆盖 canonical、不出现在 schema/
+    序列化）；接入 `search_replace`（`path`/`filePath`、`oldString`/`oldText`/`old_str`/
+    `old`、`newString`/`newText`/`new_str`/`new`、`replaceAll`）、`write`（`path`/`filePath`/
+    `filename`/`file`/`absolute_path`、`contents`/`text`/`data`）、`read_file`（原有路径别名
+    迁入统一归一化，并新增 `offset` 别名 `start_line`/`line`、`limit` 别名
+    `lines`/`max_lines`）、`BashToolInput`（`command` 别名 `cmd`/`script`；
+    `timeout_seconds`/`timeoutSeconds`/`timeout_sec` 秒→毫秒换算，显式 canonical
+    `timeout` 优先，null 保持无界，非数字报错）。
+  - `registry/types.rs` `try_parse` 捕获 `input_schema`，对 `missing field` 反序列化失败追加
+    `Missing required field(s): …`、`Unexpected field(s): …`（别名键不误报；过滤条件写反
+    导致未知字段丢失由 `23508dc5` 修复）、`Expected parameters:` 排序清单与
+    required/optional 标注；非法 JSON、未知工具等错误路径不变。
+- 测试与 CI：`.github/workflows/build.yml` 新增过滤步 `Test harness work UX P1`（26 项，
+  覆盖上述 diff/write/图像路径/`\r`/行边界切/行号/快照/超时/耗时/别名/缺参/截断流式回归）；
+  `2da45e4a` 修复 terminal drain 循环 E0499 借用；`0b1fe556` 修复测试内 `Cow<str>` 借用
+  （`.contains(snapshot_str.as_ref())`）。
+- 文档：`docs-local/oppi-pi-rich-adoption-2027-01.md`（评估、P1 落点、P2-2/P2-3 按订阅约束
+  放弃）；`AGENTS.md` 顶部订阅约束。
+- 提交：`abcc62de` + `dcd98880` + `11d9831b`（docs）+ `2da45e4a` + `0b1fe556` + `23508dc5`。
+
+### CI / release / 部署
+
+- build `53153288443`（head `23508dc5`）双绿：created 14:40:45Z → updated 15:22:06Z；
+  windows 14:40:48Z–14:51:52Z，linux 14:40:48Z–15:22:06Z。此前失败轮次与修复：
+  `53148725617`（E0499 drain 借用）、`53149607975`（测试编译 `Cow`）、`53150470224`
+  （`\r` 折叠顺序、未知参数过滤反写）。
+- tag `v1.0.109` → `23508dc5cba7e92cdf4aab4620b99c769e73cf9e`；release run `53158159622`
+  双绿（created 15:22:47Z → updated 15:40:08Z；linux 15:22:49Z–15:40:07Z / windows
+  15:22:49Z–15:38:49Z），4 资产。
+- 资产：Linux tar.gz 86,656,773 B，sha256
+  `39e9a3638adfc80ccff4b0123f95d5a1440c4db4594e0c539036710e1644d833`；Windows zip
+  68,028,130 B，sha256 `4f0cfa5f395d1cabb1ef48dc7200b0fd198355ce1a3afde5804bc4de0f57a1e8`；
+  `.sha256` 文件（digest `e9a40211…` / `8b874b76…`）与 GitHub digest、`sha256sum -c`
+  一致。
+- 解包 Windows `grok2.exe` sha256
+  `52af204f909508b7e8455bbe1f0efebf2fe4afeb57e4273b3450704fe71dc6d1`，
+  `--version` = `grok2 1.0.109 (23508dc5cba7)`。
+- 本机三处部署同 hash `52af204f…`：`D:\tool-cli\grok2\grok2.exe`、
+  `C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 分别输出
+  `grok2`/`grok`/`agent 1.0.109 (23508dc5cba7)`。运行中 TUI（PID 16648）在部署前已加载
+  v1.0.108，磁盘新 exe 为 v1.0.109；旧 v1.0.108 exe 改名备份为
+  `D:\tool-cli\grok2\grok2.exe.running-1.0.108-ccd08315`（待 TUI 重启后清理），更旧的
+  v1.0.107 备份已删除。
+
+### 待活体验收
+
+- 编辑/写入：`search_replace` 结果含变更行与行号、`replace_all` 报次数；大改动出现
+  `[... diff cut; read the file to see the rest]`；`write` 成功句含 `(N lines, M bytes)`；
+  concise 行为不变；观察编辑后紧邻 `read_file` 重读是否减少。
+- bash 整形：`\r` 进度条只剩最终帧、CRLF 归一；长输出 1/3 头 + 2/3 尾、marker 行号范围
+  与字节数正确；截断结果指向 `<stem>.full.log` 快照且可续读；续读提示使用当前工具/参数
+  名；超时文案含加时/转后台/平台提醒；成功且 ≥30s 出现 `[took X]`，<30s 不出现。
+- 图像：`read_file` 图像 prompt 文本为 `Image <path> [<mime>]`；无路径回退旧文案。
+- 参数：`cmd`/`script`、`timeout_seconds` 等别名生效且秒→毫秒；`path`/`oldString`/
+  `newText`/`replaceAll`、write 与 `read_file` offset/limit 别名生效；缺参报错列出缺失、
+  未知与全部期望参数（别名不误报）；非法 JSON/未知工具提示不回归。
