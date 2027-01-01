@@ -398,11 +398,7 @@ impl ProcessState {
 
     /// Account for raw bytes appended to the stream (line tracking survives trimming).
     fn note_appended(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        self.newlines_seen += bytes.iter().filter(|b| **b == b'\n').count();
-        self.last_byte_newline = bytes.last() == Some(&b'\n');
+        account_appended(&mut self.newlines_seen, &mut self.last_byte_newline, bytes);
     }
 
     /// Front-and-back truncation by char count (not bytes): keep 1/3 head and 2/3 tail,
@@ -3000,6 +2996,14 @@ fn spawn_detached_drain(
     });
 }
 
+fn account_appended(newlines_seen: &mut usize, last_byte_newline: &mut bool, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    *newlines_seen += bytes.iter().filter(|b| **b == b'\n').count();
+    *last_byte_newline = bytes.last() == Some(&b'\n');
+}
+
 /// Bounded by `DRAIN_TIMEOUT`: a backgrounded child holding the pipe open
 /// must not block the actor loop indefinitely.
 async fn drain_remaining_output(process: &mut ProcessState) {
@@ -3011,7 +3015,11 @@ async fn drain_remaining_output(process: &mut ProcessState) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let chunk = buf.get(..n).unwrap_or(&[]);
-                        process.note_appended(chunk);
+                        account_appended(
+                            &mut process.newlines_seen,
+                            &mut process.last_byte_newline,
+                            chunk,
+                        );
                         process.output_buffer.extend_from_slice(chunk);
                         process.total_bytes += n;
                         if let Some(ref mut file) = process.file_handle {
@@ -3029,7 +3037,11 @@ async fn drain_remaining_output(process: &mut ProcessState) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let chunk = buf.get(..n).unwrap_or(&[]);
-                        process.note_appended(chunk);
+                        account_appended(
+                            &mut process.newlines_seen,
+                            &mut process.last_byte_newline,
+                            chunk,
+                        );
                         process.output_buffer.extend_from_slice(chunk);
                         process.total_bytes += n;
                         if let Some(ref mut file) = process.file_handle {

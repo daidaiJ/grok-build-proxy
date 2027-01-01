@@ -209,7 +209,7 @@ impl crate::types::resources::ResourceType for BashParams {
 // ───────────────────────────────────────────────────────────────────────────
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// Product default advertised in the model-facing schema (FG). Not applied as a
 /// serde default: omit/`None` must remain "use host/FG policy, BG unbounded".
