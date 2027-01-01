@@ -1,5 +1,7 @@
 # 项目工作规则（LOCAL fork）
 
+> **订阅约束（2027-01-01，用户要求）：** 不购买 xAI 订阅；依赖 xAI 订阅/服务端付费能力的功能（如 hosted `code_interpreter`、`service_tier=priority`）后续不再考虑。
+
 > **本地构建/检查禁令（2026-11-28，用户拍板）：** 本机禁止运行
 > `cargo build` / `cargo check` / `cargo test`、`scripts-local/ctest.sh` 或
 > 等价编译命令，除非用户当次明确授权。构建会占用用户的存储与时间；
