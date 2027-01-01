@@ -67,6 +67,7 @@ pub fn compress_image_for_conversation(
 pub async fn image_read_output(
     file_bytes: Vec<u8>,
     mime_type: String,
+    path: Option<String>,
 ) -> crate::types::output::ReadFileOutput {
     use crate::types::output::{ImageContent, ReadFileOutput};
     use base64::Engine as _;
@@ -94,6 +95,7 @@ pub async fn image_read_output(
     ReadFileOutput::ImageContent(ImageContent {
         data: base64::engine::general_purpose::STANDARD.encode(&encoded_bytes),
         mime_type: mime,
+        path,
         annotations: None,
         uri: None,
         meta: None,

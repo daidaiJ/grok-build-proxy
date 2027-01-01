@@ -8,6 +8,7 @@ pub mod git_detect;
 pub mod grok_home;
 pub mod hash;
 pub mod image_compress;
+pub(crate) mod input_aliases;
 pub use xai_grok_image as image_validate;
 pub mod lock_path;
 pub mod mcp_truncate;

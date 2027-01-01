@@ -22,7 +22,10 @@ use crate::computer::types::{
     TerminalBackend, TerminalRunRequest, TerminalRunResult,
 };
 use crate::notification::types::{BashNotificationBase, BashOutputChunk, ToolNotificationHandle};
-use crate::util::truncate::FRONT_BACK_TRUNCATION_MARKER;
+use crate::util::truncate::{
+    FRONT_BACK_TRUNCATION_MARKER, count_lines, head_cut_at_line_boundary,
+    tail_start_at_line_boundary,
+};
 
 use super::SearchShadowConfig;
 #[cfg(unix)]
@@ -311,8 +314,16 @@ struct ProcessState {
     process_group: Option<std::sync::Arc<crate::util::ProcessGroup>>,
     /// Tail of the output; the front is frozen in `front_buffer` once truncation fires.
     output_buffer: Vec<u8>,
-    /// First half of the char budget, frozen at first truncation.
+    /// Head of the char budget, frozen at first truncation.
     front_buffer: Option<Vec<u8>>,
+    /// Whether the frozen front ends on a line boundary.
+    front_aligned: bool,
+    /// Whether the current tail starts on a line boundary.
+    tail_aligned: bool,
+    /// Newlines seen in the raw stream; monotonic, unaffected by trimming.
+    newlines_seen: usize,
+    /// Whether the most recently appended byte was `\n`.
+    last_byte_newline: bool,
     truncated: bool,
     /// Monotonic byte count, unaffected by buffer truncation.
     total_bytes: usize,
@@ -385,31 +396,46 @@ impl ProcessState {
         }
     }
 
-    /// Front-and-back truncation by char count (not bytes); `to_result` re-joins the halves.
+    /// Account for raw bytes appended to the stream (line tracking survives trimming).
+    fn note_appended(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.newlines_seen += bytes.iter().filter(|b| **b == b'\n').count();
+        self.last_byte_newline = bytes.last() == Some(&b'\n');
+    }
+
+    /// Front-and-back truncation by char count (not bytes): keep 1/3 head and 2/3 tail,
+    /// snapping cuts to line boundaries where possible; `to_result` re-joins the halves.
     fn maybe_truncate(&mut self) {
         let s = String::from_utf8_lossy(&self.output_buffer);
         let char_count = s.chars().count();
-        if char_count <= self.output_byte_limit {
+        let front_budget = self.output_byte_limit / 3;
+        let tail_budget = self.output_byte_limit.saturating_sub(front_budget);
+        // Once the head is frozen it already holds up to 1/3 of the budget, so
+        // the tail must stay within the remaining 2/3 for the total to fit.
+        let tail_trigger = if self.front_buffer.is_some() {
+            tail_budget
+        } else {
+            self.output_byte_limit
+        };
+        if char_count <= tail_trigger {
             return;
         }
-        let half = self.output_byte_limit / 2;
 
         if self.front_buffer.is_none() {
-            let front_end = s
-                .char_indices()
-                .nth(half)
-                .map(|(i, _)| i)
-                .unwrap_or(s.len());
+            let (front_end, front_aligned) = head_cut_at_line_boundary(&s, front_budget);
+            let (tail_start, tail_aligned) = tail_start_at_line_boundary(&s, tail_budget);
+            let tail_start = tail_start.max(front_end);
             self.front_buffer = Some(s.get(..front_end).unwrap_or("").as_bytes().to_vec());
+            self.output_buffer = s.get(tail_start..).unwrap_or("").as_bytes().to_vec();
+            self.front_aligned = front_aligned;
+            self.tail_aligned = tail_aligned;
+        } else {
+            let (tail_start, tail_aligned) = tail_start_at_line_boundary(&s, tail_budget);
+            self.output_buffer = s.get(tail_start..).unwrap_or("").as_bytes().to_vec();
+            self.tail_aligned = tail_aligned;
         }
-
-        let tail_start_char = char_count.saturating_sub(half);
-        let tail_start_byte = s
-            .char_indices()
-            .nth(tail_start_char)
-            .map(|(i, _)| i)
-            .unwrap_or(s.len());
-        self.output_buffer = s.get(tail_start_byte..).unwrap_or("").as_bytes().to_vec();
         self.truncated = true;
     }
 
@@ -524,11 +550,45 @@ impl ProcessState {
 
     fn ring_output(&self) -> String {
         match self.front_buffer.as_ref() {
-            Some(front) => format!(
-                "{}{FRONT_BACK_TRUNCATION_MARKER}{}",
-                String::from_utf8_lossy(front).trim_end(),
-                String::from_utf8_lossy(&self.output_buffer).trim_start()
-            ),
+            Some(front) => {
+                let front_text = String::from_utf8_lossy(front);
+                let tail_text = String::from_utf8_lossy(&self.output_buffer);
+                let omitted_bytes = self
+                    .total_bytes
+                    .saturating_sub(front.len() + self.output_buffer.len());
+                let total_lines = if self.total_bytes == 0 {
+                    0
+                } else {
+                    self.newlines_seen + usize::from(!self.last_byte_newline)
+                };
+                let note = if self.front_aligned && self.tail_aligned && !tail_text.is_empty() {
+                    let front_lines = count_lines(&front_text);
+                    let tail_lines = count_lines(&tail_text);
+                    let first_omitted = front_lines + 1;
+                    let last_omitted = total_lines.saturating_sub(tail_lines);
+                    if first_omitted <= last_omitted {
+                        format!(
+                            "[output truncated: lines {}-{} of {} omitted ({} bytes)]",
+                            first_omitted, last_omitted, total_lines, omitted_bytes
+                        )
+                    } else {
+                        format!("[output truncated: {} bytes omitted]", omitted_bytes)
+                    }
+                } else {
+                    format!("[output truncated: {} bytes omitted]", omitted_bytes)
+                };
+                let tail_body: &str = if self.tail_aligned {
+                    &tail_text
+                } else {
+                    tail_text.trim_start()
+                };
+                format!(
+                    "{}{FRONT_BACK_TRUNCATION_MARKER}{}\n\n{}",
+                    front_text.trim_end(),
+                    note,
+                    tail_body
+                )
+            }
             None => String::from_utf8_lossy(&self.output_buffer).into_owned(),
         }
     }
@@ -1013,6 +1073,7 @@ impl LocalTerminalActor {
                     return;
                 };
                 if !output.is_empty() {
+                    process.note_appended(&output);
                     process.output_buffer.extend_from_slice(&output);
                     process.total_bytes += output.len();
                     if let Some(ref mut file) = process.file_handle {
@@ -1238,6 +1299,10 @@ impl LocalTerminalActor {
             process_group: Some(self.enroll_spawned(process_group)),
             output_buffer: Vec::new(),
             front_buffer: None,
+            front_aligned: false,
+            tail_aligned: false,
+            newlines_seen: 0,
+            last_byte_newline: false,
             truncated: false,
             total_bytes: 0,
             lifecycle: Lifecycle::Running,
@@ -1390,6 +1455,10 @@ impl LocalTerminalActor {
             process_group: Some(self.enroll_spawned(process_group)),
             output_buffer: Vec::new(),
             front_buffer: None,
+            front_aligned: false,
+            tail_aligned: false,
+            newlines_seen: 0,
+            last_byte_newline: false,
             truncated: false,
             total_bytes: 0,
             lifecycle: Lifecycle::Running,
@@ -1739,6 +1808,10 @@ impl LocalTerminalActor {
                 // The log file has everything, and a drained task adds no more.
                 process.output_buffer.clear();
                 process.front_buffer = None;
+                process.front_aligned = false;
+                process.tail_aligned = false;
+                process.newlines_seen = 0;
+                process.last_byte_newline = false;
                 newly_completed.push(task_id.clone());
             }
         }
@@ -1929,6 +2002,7 @@ impl LocalTerminalActor {
 
         // Flush so readers (`read_file` on the output file) see output promptly.
         if !new_bytes.is_empty() {
+            process.note_appended(&new_bytes);
             process.output_buffer.extend_from_slice(&new_bytes);
             process.total_bytes += new_bytes.len();
             if let Some(ref mut file) = process.file_handle {
@@ -2936,12 +3010,12 @@ async fn drain_remaining_output(process: &mut ProcessState) {
                 match stdout.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        process
-                            .output_buffer
-                            .extend_from_slice(buf.get(..n).unwrap_or(&[]));
+                        let chunk = buf.get(..n).unwrap_or(&[]);
+                        process.note_appended(chunk);
+                        process.output_buffer.extend_from_slice(chunk);
                         process.total_bytes += n;
                         if let Some(ref mut file) = process.file_handle {
-                            let _ = file.write_all(buf.get(..n).unwrap_or(&[])).await;
+                            let _ = file.write_all(chunk).await;
                         }
                     }
                 }
@@ -2954,12 +3028,12 @@ async fn drain_remaining_output(process: &mut ProcessState) {
                 match stderr.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        process
-                            .output_buffer
-                            .extend_from_slice(buf.get(..n).unwrap_or(&[]));
+                        let chunk = buf.get(..n).unwrap_or(&[]);
+                        process.note_appended(chunk);
+                        process.output_buffer.extend_from_slice(chunk);
                         process.total_bytes += n;
                         if let Some(ref mut file) = process.file_handle {
-                            let _ = file.write_all(buf.get(..n).unwrap_or(&[])).await;
+                            let _ = file.write_all(chunk).await;
                         }
                     }
                 }
@@ -2999,6 +3073,7 @@ async fn take_available_output(process: &mut ProcessState) {
     if collected.is_empty() {
         return;
     }
+    process.note_appended(&collected);
     process.output_buffer.extend_from_slice(&collected);
     process.total_bytes += collected.len();
     if let Some(file) = process.file_handle.as_mut() {
@@ -4195,6 +4270,26 @@ mod tests {
 
         assert!(result.combined_output.contains("chunk_1"));
         assert!(result.combined_output.contains("chunk_3"));
+    }
+
+    #[tokio::test]
+    async fn truncated_output_keeps_one_third_head_two_thirds_tail_with_line_range() {
+        let backend = LocalTerminalBackend::new();
+        let mut request = make_request("for i in $(seq -w 1 30); do echo L$i; done");
+        request.output_byte_limit = 30;
+        let result = backend.run(request).await.unwrap();
+        assert!(result.truncated, "expected truncation");
+        let out = result.combined_output;
+        let marker_pos = out
+            .find(FRONT_BACK_TRUNCATION_MARKER)
+            .expect("truncation marker missing");
+        assert_eq!(&out[..marker_pos], "L01\nL02", "{out}");
+        assert!(
+            out.contains("[output truncated: lines 3-25 of 30 omitted (92 bytes)]"),
+            "{out}"
+        );
+        assert!(out.ends_with("L26\nL27\nL28\nL29\nL30\n"), "{out}");
+        assert!(!out.contains("L15"), "{out}");
     }
 
     #[tokio::test]

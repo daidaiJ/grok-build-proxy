@@ -217,8 +217,10 @@ fn schema_default_timeout_ms() -> Option<u64> {
     Some(120_000)
 }
 
+const BASH_INPUT_ALIASES: &[(&str, &[&str])] = &[("command", &["cmd", "script"])];
+
 /// Input for the bash/terminal command tool.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BashToolInput {
     #[cfg_attr(unix, schemars(description = "The bash command to run."))]
     #[cfg_attr(not(unix), schemars(description = "The command to run."))]
@@ -235,11 +237,7 @@ pub struct BashToolInput {
     // Some models serialize numeric tool args as JSON strings (`"120000"`), which a plain `Option<u64>` rejects. Accept
     // string-or-number here; the schema still advertises an integer. Serde default stays None so omit ≠ Some(120000):
     // background omit must stay unbounded (see resolve_effective_timeout). Schema still advertises 120000.
-    #[serde(
-        default,
-        deserialize_with = "crate::types::schema::deserialize_lenient_u64",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
 
     /// One sentence explanation as to why this command needs to be run and how it contributes to the goal.
@@ -254,10 +252,7 @@ pub struct BashToolInput {
     #[schemars(
         description = "Set to true for long-running commands that should run in the background (e.g., dev servers, long builds). Returns a task id immediately while the command keeps running in the background${%- if system_reminders_enabled %}; you are notified on completion, so do not poll or sleep-wait for it${%- elif tools.by_kind.background_task_action %}; check on it later with the ${{ tools.by_kind.background_task_action }} tool${%- endif %}."
     )]
-    #[serde(
-        default,
-        deserialize_with = "crate::types::schema::deserialize_lenient_bool"
-    )]
+    #[serde(default)]
     pub is_background: bool,
 
     /// Foreground wait in ms under the `current` contract. `0` starts the command in the background at once.
@@ -265,12 +260,86 @@ pub struct BashToolInput {
     #[schemars(
         description = "How long to block and wait for the command to complete before moving it to background (in milliseconds). Defaults to 30000ms. Set to 0 to immediately run the command in the background. The timer includes the shell startup time."
     )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_until_ms: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct BashToolInputRaw {
+    command: String,
     #[serde(
         default,
-        deserialize_with = "crate::types::schema::deserialize_lenient_u64",
-        skip_serializing_if = "Option::is_none"
+        deserialize_with = "crate::types::schema::deserialize_lenient_u64"
     )]
-    pub block_until_ms: Option<u64>,
+    timeout: Option<u64>,
+    description: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::types::schema::deserialize_lenient_bool"
+    )]
+    is_background: bool,
+    #[serde(
+        default,
+        deserialize_with = "crate::types::schema::deserialize_lenient_u64"
+    )]
+    block_until_ms: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct LenientU64Value {
+    #[serde(
+        default,
+        deserialize_with = "crate::types::schema::deserialize_lenient_u64"
+    )]
+    value: Option<u64>,
+}
+
+const TIMEOUT_SECOND_ALIASES: &[&str] = &["timeout_seconds", "timeoutSeconds", "timeout_sec"];
+
+impl<'de> serde::Deserialize<'de> for BashToolInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error as _;
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        let mut normalized =
+            crate::util::input_aliases::normalize_alias_keys(value, BASH_INPUT_ALIASES);
+        if let Some(map) = normalized.as_object_mut() {
+            if map.contains_key("timeout") {
+                for alias in TIMEOUT_SECOND_ALIASES {
+                    map.remove(*alias);
+                }
+            } else {
+                for alias in TIMEOUT_SECOND_ALIASES {
+                    if let Some(alias_value) = map.remove(*alias) {
+                        if !alias_value.is_null() {
+                            let parsed: LenientU64Value = serde_json::from_value(
+                                serde_json::json!({ "value": alias_value }),
+                            )
+                            .map_err(|e| D::Error::custom(format!("{alias}: {e}")))?;
+                            if let Some(secs) = parsed.value {
+                                map.insert(
+                                    "timeout".to_owned(),
+                                    serde_json::json!(secs.saturating_mul(1000)),
+                                );
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let raw: BashToolInputRaw =
+            serde_json::from_value(normalized).map_err(D::Error::custom)?;
+        Ok(Self {
+            command: raw.command,
+            timeout: raw.timeout,
+            description: raw.description,
+            is_background: raw.is_background,
+            block_until_ms: raw.block_until_ms,
+        })
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -359,7 +428,7 @@ impl std::fmt::Display for KillReason {
     }
 }
 
-fn annotations(bash: &BashOutput) -> String {
+fn annotations(bash: &BashOutput, truncation_hint: Option<&str>) -> String {
     let mut s = String::new();
     if bash.truncated {
         let shown = format_bytes(bash.output.len() as u64);
@@ -368,6 +437,10 @@ fn annotations(bash: &BashOutput) -> String {
             " [truncated: showing first/last {} of {} - full output at: {}]",
             shown, total, bash.output_file
         ));
+        if let Some(hint) = truncation_hint.filter(|h| !h.is_empty()) {
+            s.push(' ');
+            s.push_str(hint);
+        }
     }
     if let Some(signal) = &bash.signal {
         // Synthetic kill reasons are conveyed by the `exit: killed (reason)`
@@ -380,10 +453,114 @@ fn annotations(bash: &BashOutput) -> String {
     s
 }
 
+/// Resolved names for the truncated-output continuation hint. Built from the
+/// live toolset so renamed Read/Search tools and params appear correctly.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TruncationHint {
+    pub read_tool: Option<String>,
+    pub offset_param: String,
+    pub limit_param: String,
+    pub search_tool: Option<String>,
+    pub has_unix_utilities: bool,
+}
+
+impl TruncationHint {
+    pub(crate) fn render(&self) -> String {
+        let offset = if self.offset_param.is_empty() {
+            "offset"
+        } else {
+            self.offset_param.as_str()
+        };
+        let limit = if self.limit_param.is_empty() {
+            "limit"
+        } else {
+            self.limit_param.as_str()
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(read) = self.read_tool.as_deref() {
+            parts.push(format!(
+                "use {read} on that path with {offset}/{limit} to read the rest"
+            ));
+        }
+        if let Some(search) = self.search_tool.as_deref() {
+            parts.push(format!("{search} can search that path directly"));
+        }
+        if self.has_unix_utilities {
+            parts.push("in the shell use sed -n or grep -n on that path".to_string());
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("To read the omitted part: {}.", parts.join("; "))
+        }
+    }
+}
+
+/// Extra lines/annotations appended by `run_terminal_cmd` beyond the plain
+/// `format_default_prompt` output.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PromptNotice<'a> {
+    pub truncation_hint: Option<&'a str>,
+    pub timeout_guidance: Option<&'a str>,
+    pub took: Option<Duration>,
+}
+
+const TOOK_ANNOTATION_THRESHOLD: Duration = Duration::from_secs(30);
+
+/// `[took X]` for successful foreground commands that ran at least 30s.
+pub(crate) fn took_annotation(elapsed: Duration) -> Option<String> {
+    if elapsed < TOOK_ANNOTATION_THRESHOLD {
+        return None;
+    }
+    let label = if elapsed < Duration::from_secs(60) {
+        format!("{:.1}s", elapsed.as_secs_f64())
+    } else {
+        let total = elapsed.as_secs();
+        format!("{}m {}s", total / 60, total % 60)
+    };
+    Some(format!("[took {label}]"))
+}
+
+/// Actionable note appended after a timed-out foreground result.
+pub(crate) fn timeout_guidance_text(
+    waited: Duration,
+    timeout_param: &str,
+    max_timeout_ms: u64,
+    background_hint: Option<&str>,
+    is_windows: bool,
+) -> String {
+    let waited_ms = waited.as_millis().min(u128::from(u64::MAX)) as u64;
+    let wait_label = format!("{}s", millis_as_secs_label(waited_ms));
+    let mut out = format!(
+        "Command timed out after {wait_label} and was stopped. To allow more time, increase {timeout_param} (max {max_timeout_ms}ms)"
+    );
+    if let Some(hint) = background_hint {
+        out.push_str(&format!(", or run it in the background with {hint}"));
+    }
+    out.push('.');
+    if is_windows {
+        out.push_str(
+            " Background jobs started by the command are terminated with it on Windows.",
+        );
+    } else {
+        out.push_str(
+            " Background jobs started by the command may have been stopped on POSIX.",
+        );
+    }
+    out
+}
+
 /// Build the full DEFAULT prompt text from a `BashOutput`. Normal: `exit: N [annotations]\n<stripped_output>` Killed by
 /// harness/signal: `exit: killed (reason) [annotations]\n<stripped_output>` Backgrounded: verbose `[Command moved to
 /// background]...` format.
 pub(crate) fn format_default_prompt(bash: &BashOutput) -> String {
+    format_default_prompt_with_notice(bash, &PromptNotice::default())
+}
+
+pub(crate) fn format_default_prompt_with_notice(
+    bash: &BashOutput,
+    notice: &PromptNotice<'_>,
+) -> String {
     let output_str = if bash.output_for_prompt.is_empty() {
         let raw = String::from_utf8_lossy(&bash.output);
         strip_ansi_escapes::strip_str(&raw).to_string()
@@ -405,15 +582,32 @@ pub(crate) fn format_default_prompt(bash: &BashOutput) -> String {
             shown, total, output_str, bash.output_file, bash.current_dir
         )
     } else {
-        let header = match bash
+        let mut header = match bash
             .signal
             .as_deref()
             .and_then(|s| s.parse::<KillReason>().ok())
         {
-            Some(reason) => format!("exit: killed ({}){}", reason, annotations(bash)),
-            None => format!("exit: {}{}", bash.exit_code, annotations(bash)),
+            Some(reason) => format!(
+                "exit: killed ({}){}",
+                reason,
+                annotations(bash, notice.truncation_hint)
+            ),
+            None => format!(
+                "exit: {}{}",
+                bash.exit_code,
+                annotations(bash, notice.truncation_hint)
+            ),
         };
-        format!("{}\n{}", header, output_str)
+        if let Some(took) = notice.took.and_then(took_annotation) {
+            header.push(' ');
+            header.push_str(&took);
+        }
+        let mut prompt = format!("{}\n{}", header, output_str);
+        if let Some(guidance) = notice.timeout_guidance.filter(|g| !g.is_empty()) {
+            prompt.push_str("\n\n");
+            prompt.push_str(guidance);
+        }
+        prompt
     }
 }
 
@@ -1656,6 +1850,31 @@ impl BashTool {
         format!("{name}={value}")
     }
 
+    /// Resolve Read/Search tool names and params for the truncated-output hint.
+    async fn resolve_truncation_hint(resources: &SharedResources) -> TruncationHint {
+        let res = resources.lock().await;
+        let renderer = res.get::<TemplateRenderer>();
+        let read_tool = match renderer {
+            Some(r) => r.tool_for_kind(ToolKind::Read).map(str::to_string),
+            None => Some("read_file".to_string()),
+        };
+        TruncationHint {
+            read_tool,
+            offset_param: renderer
+                .and_then(|r| r.param_for_kind(ToolKind::Read, "offset"))
+                .unwrap_or("offset")
+                .to_string(),
+            limit_param: renderer
+                .and_then(|r| r.param_for_kind(ToolKind::Read, "limit"))
+                .unwrap_or("limit")
+                .to_string(),
+            search_tool: renderer
+                .and_then(|r| r.tool_for_kind(ToolKind::Search))
+                .map(str::to_string),
+            has_unix_utilities: xai_grok_config::shell::has_unix_utilities(),
+        }
+    }
+
     /// Model-facing input schema. `timeout_param_name` is the client-facing
     /// timeout field (canonical or alias) — must match the remapped key.
     fn exported_input_schema(
@@ -2428,6 +2647,7 @@ impl xai_tool_runtime::Tool for BashTool {
 
             let command_wait_span =
                 tracing::info_span!("bash.command_wait", output_bytes = tracing::field::Empty,);
+            let started = std::time::Instant::now();
             let result = match backend.run(request).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -2441,6 +2661,7 @@ impl xai_tool_runtime::Tool for BashTool {
                     return Err(bash_err.into());
                 }
             };
+            let elapsed = started.elapsed();
             command_wait_span.record("output_bytes", result.total_bytes as i64);
             drop(command_wait_span);
 
@@ -2529,6 +2750,24 @@ impl xai_tool_runtime::Tool for BashTool {
                 });
             }
 
+            // Snapshot the full log when the result is truncated, so detached
+            // children writing to the live task log cannot change what the
+            // returned "full output at" path points to.
+            let mut prompt_output_file = result.output_file.clone();
+            if result.truncated {
+                let snapshot = result.output_file.with_extension("full.log");
+                if let Err(e) = tokio::fs::copy(&result.output_file, &snapshot).await {
+                    tracing::debug!(
+                        error = %e,
+                        from = %result.output_file.display(),
+                        to = %snapshot.display(),
+                        "failed to snapshot truncated output log; keeping task log path"
+                    );
+                } else {
+                    prompt_output_file = snapshot;
+                }
+            }
+
             let mut bash = BashOutput {
                 output_for_prompt: BashOutput::make_output_for_prompt(&result.combined_output),
                 output: result.combined_output.into_bytes(),
@@ -2539,12 +2778,49 @@ impl xai_tool_runtime::Tool for BashTool {
                 timed_out: result.timed_out,
                 description: Some(input.description).filter(|d| !d.trim().is_empty()),
                 current_dir: cwd.to_string_lossy().to_string(),
-                output_file: output_file.to_string_lossy().to_string(),
+                output_file: prompt_output_file.to_string_lossy().to_string(),
                 total_bytes: result.total_bytes,
                 output_delta: None,
                 was_bare_echo: false,
             };
-            bash.output_for_prompt = format_default_prompt(&bash);
+
+            let truncation_hint = if bash.truncated {
+                Some(
+                    Self::resolve_truncation_hint(&resources)
+                        .await
+                        .render(),
+                )
+            } else {
+                None
+            };
+            let timeout_guidance = if bash.timed_out {
+                let canonical_timeout = if single_knob { "block_until_ms" } else { "timeout" };
+                let timeout_param = Self::execute_param_name(&resources, canonical_timeout).await;
+                let background_hint = if background_enabled {
+                    Some(Self::background_setting_hint(&resources, single_knob).await)
+                } else {
+                    None
+                };
+                Some(timeout_guidance_text(
+                    timeout,
+                    &timeout_param,
+                    Self::effective_max_timeout_ms(&params),
+                    background_hint.as_deref(),
+                    cfg!(windows),
+                ))
+            } else {
+                None
+            };
+            let took = (bash.exit_code == 0 && !bash.timed_out)
+                .then_some(elapsed);
+            bash.output_for_prompt = format_default_prompt_with_notice(
+                &bash,
+                &PromptNotice {
+                    truncation_hint: truncation_hint.as_deref(),
+                    timeout_guidance: timeout_guidance.as_deref(),
+                    took,
+                },
+            );
 
             // Bare `echo "<msg>"` usage (common model anti-pattern for "just output something").
             // We tag it for statistics (grok_build backend) and can surface an educational
@@ -2786,6 +3062,66 @@ mod tests {
             serde_json::from_str(r#"{"command":"echo hi","description":"test","timeout":null}"#)
                 .unwrap();
         assert_eq!(null.timeout, None);
+    }
+
+    #[test]
+    fn bash_input_accepts_command_and_timeout_aliases() {
+        for command_key in ["command", "cmd", "script"] {
+            let mut map = serde_json::Map::new();
+            map.insert(command_key.into(), serde_json::json!("echo hi"));
+            map.insert("description".into(), serde_json::json!("why"));
+            let input: BashToolInput = serde_json::from_value(serde_json::Value::Object(map))
+                .unwrap_or_else(|e| panic!("command alias {command_key} must parse: {e}"));
+            assert_eq!(input.command, "echo hi");
+            assert_eq!(input.description, "why");
+            assert_eq!(input.timeout, None);
+        }
+        for timeout_key in ["timeout_seconds", "timeoutSeconds", "timeout_sec"] {
+            for raw in [serde_json::json!(10), serde_json::json!("10")] {
+                let mut map = serde_json::Map::new();
+                map.insert("command".into(), serde_json::json!("sleep 10"));
+                map.insert("description".into(), serde_json::json!("wait"));
+                map.insert(timeout_key.into(), raw);
+                let input: BashToolInput =
+                    serde_json::from_value(serde_json::Value::Object(map))
+                        .unwrap_or_else(|e| panic!("timeout alias {timeout_key} must parse: {e}"));
+                assert_eq!(
+                    input.timeout,
+                    Some(10_000),
+                    "{timeout_key} is in seconds and must convert to milliseconds"
+                );
+            }
+        }
+        // Canonical wins over aliases.
+        let both: BashToolInput = serde_json::from_str(
+            r#"{"command":"canonical","cmd":"alias","script":"other","description":"why","timeout":500,"timeout_seconds":10}"#,
+        )
+        .unwrap();
+        assert_eq!(both.command, "canonical");
+        assert_eq!(both.timeout, Some(500));
+        // Null alias stays unbounded.
+        let null_alias: BashToolInput =
+            serde_json::from_str(r#"{"command":"x","description":"why","timeout_seconds":null}"#)
+                .unwrap();
+        assert_eq!(null_alias.timeout, None);
+        // Non-numeric alias errors instead of silently dropping the timeout.
+        assert!(
+            serde_json::from_str::<BashToolInput>(
+                r#"{"command":"x","description":"why","timeout_seconds":"soon"}"#
+            )
+            .is_err()
+        );
+        // Missing required fields still report the canonical serde error.
+        let missing = serde_json::from_str::<BashToolInput>(r#"{"description":"why"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("missing field `command`"), "{missing}");
+        // Aliases stay out of the schema.
+        let schema = serde_json::to_value(schemars::schema_for!(BashToolInput)).unwrap();
+        let properties = schema.get("properties").and_then(|p| p.as_object()).unwrap();
+        assert!(properties.contains_key("command"));
+        assert!(!properties.contains_key("cmd"));
+        assert!(!properties.contains_key("timeout_seconds"));
     }
 
     #[test]
@@ -3620,6 +3956,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn truncated_foreground_result_snapshots_full_log_and_hints() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let log = tmp.path().join("call-snap.log");
+        std::fs::write(&log, "head\nmiddle\ntail\n").unwrap();
+
+        let mut mock = MockTerminal::success("head\ntail", 0);
+        mock.foreground_result = Ok(TerminalRunResult {
+            combined_output: "head\ntail".to_string(),
+            exit_code: Some(0),
+            truncated: true,
+            signal: None,
+            timed_out: false,
+            output_file: log.clone(),
+            total_bytes: 17,
+            pid: None,
+        });
+        let mut resources = make_resources(mock);
+        resources.insert(TemplateRenderer::new(
+            HashMap::from([(ToolKind::Read, "read_file".to_string())]),
+            HashMap::from([(
+                ToolKind::Read,
+                HashMap::from([
+                    ("offset".to_string(), "offset".to_string()),
+                    ("limit".to_string(), "limit".to_string()),
+                ]),
+            )]),
+        ));
+
+        let result = xai_tool_runtime::Tool::run(
+            &BashTool,
+            test_ctx(resources.into_shared()),
+            make_input("cat big.log"),
+        )
+        .await
+        .unwrap();
+
+        let BashToolOutput::Foreground(bash) = result else {
+            panic!("Expected foreground output");
+        };
+        let snapshot = tmp.path().join("call-snap.full.log");
+        assert_eq!(
+            bash.output_file,
+            snapshot.to_string_lossy().into_owned(),
+            "truncated result must point at the full-log snapshot"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&snapshot).unwrap(),
+            "head\nmiddle\ntail\n"
+        );
+        assert!(
+            bash.output_for_prompt
+                .contains("full output at: ")
+                && bash
+                    .output_for_prompt
+                    .contains(&snapshot.to_string_lossy())
+        );
+        assert!(
+            bash.output_for_prompt
+                .contains("use read_file on that path with offset/limit to read the rest"),
+            "{}",
+            bash.output_for_prompt
+        );
+    }
+
+    #[tokio::test]
+    async fn timed_out_foreground_result_appends_actionable_guidance() {
+        let resources = make_resources(MockTerminal::timed_out("partial output"));
+        let result = xai_tool_runtime::Tool::run(
+            &BashTool,
+            test_ctx(resources.into_shared()),
+            make_input("slow --build"),
+        )
+        .await
+        .unwrap();
+        let BashToolOutput::Foreground(bash) = result else {
+            panic!("Expected foreground output");
+        };
+        assert!(bash.timed_out);
+        assert!(
+            bash.output_for_prompt
+                .contains("Command timed out after "),
+            "{}",
+            bash.output_for_prompt
+        );
+        assert!(
+            bash.output_for_prompt.contains("increase "),
+            "{}",
+            bash.output_for_prompt
+        );
+        assert!(
+            bash.output_for_prompt
+                .contains("run it in the background with "),
+            "{}",
+            bash.output_for_prompt
+        );
+        assert!(
+            bash.output_for_prompt.contains("Background jobs started")
+                && (bash.output_for_prompt.contains("Windows")
+                    || bash.output_for_prompt.contains("POSIX")),
+            "{}",
+            bash.output_for_prompt
+        );
+    }
+
+    #[tokio::test]
     async fn foreground_command_error() {
         let resources = make_resources(MockTerminal::failing());
         let tool = BashTool;
@@ -4154,6 +4595,134 @@ mod tests {
         assert!(!bash.output_for_prompt.contains("[signal=timeout]"));
         assert!(!bash.output_for_prompt.contains("[timeout]"));
         assert!(!bash.output_for_prompt.starts_with("exit: -1"));
+    }
+
+    #[test]
+    fn took_annotation_only_for_slow_commands() {
+        assert_eq!(took_annotation(Duration::from_secs(29)), None);
+        assert_eq!(
+            took_annotation(Duration::from_secs(30)).as_deref(),
+            Some("[took 30.0s]")
+        );
+        assert_eq!(
+            took_annotation(Duration::from_millis(45_250)).as_deref(),
+            Some("[took 45.2s]")
+        );
+        assert_eq!(
+            took_annotation(Duration::from_secs(95)).as_deref(),
+            Some("[took 1m 35s]")
+        );
+    }
+
+    #[test]
+    fn timeout_guidance_names_param_background_and_platform() {
+        let windows = timeout_guidance_text(
+            Duration::from_secs(120),
+            "block_until_ms",
+            300_000,
+            Some("block_until_ms=0"),
+            true,
+        );
+        assert!(windows.contains("timed out after 120s"), "{windows}");
+        assert!(windows.contains("increase block_until_ms"), "{windows}");
+        assert!(windows.contains("max 300000ms"), "{windows}");
+        assert!(windows.contains("block_until_ms=0"), "{windows}");
+        assert!(
+            windows.contains("terminated with it on Windows"),
+            "{windows}"
+        );
+        assert!(!windows.contains("POSIX"), "{windows}");
+
+        let posix = timeout_guidance_text(
+            Duration::from_secs(120),
+            "timeout",
+            300_000,
+            None,
+            false,
+        );
+        assert!(posix.contains("increase timeout"), "{posix}");
+        assert!(posix.contains("POSIX"), "{posix}");
+        assert!(!posix.contains("run it in the background"), "{posix}");
+        assert!(!posix.contains("Windows"), "{posix}");
+    }
+
+    #[test]
+    fn truncation_hint_uses_resolved_tool_and_param_names() {
+        let resolved = TruncationHint {
+            read_tool: Some("Read".to_string()),
+            offset_param: "start_line".to_string(),
+            limit_param: "lines".to_string(),
+            search_tool: Some("Grep".to_string()),
+            has_unix_utilities: false,
+        };
+        let hint = resolved.render();
+        assert!(
+            hint.contains("use Read on that path with start_line/lines to read the rest"),
+            "{hint}"
+        );
+        assert!(hint.contains("Grep can search that path directly"), "{hint}");
+        assert!(!hint.contains("sed -n"), "{hint}");
+        assert!(!hint.contains("grep -n"), "{hint}");
+
+        let unix = TruncationHint {
+            read_tool: None,
+            search_tool: None,
+            has_unix_utilities: true,
+            ..Default::default()
+        };
+        let hint = unix.render();
+        assert!(hint.contains("sed -n or grep -n"), "{hint}");
+        assert!(TruncationHint::default().render().is_empty());
+    }
+
+    #[test]
+    fn bash_prompt_notice_appends_took_hint_and_timeout_guidance() {
+        let mut bash = make_bash_output(0, "head\ntail\n");
+        bash.truncated = true;
+        bash.total_bytes = 10_000;
+        bash.output_file = "/tmp/out.full.log".to_string();
+        bash.timed_out = true;
+        bash.output_for_prompt = format_default_prompt_with_notice(
+            &bash,
+            &PromptNotice {
+                truncation_hint: Some("To read the omitted part: use Read."),
+                timeout_guidance: Some("Command timed out after 120s and was stopped."),
+                took: None,
+            },
+        );
+        let first_line = bash.output_for_prompt.lines().next().unwrap();
+        assert!(first_line.starts_with("exit: 0 [truncated:"), "{first_line}");
+        assert!(
+            first_line.contains("full output at: /tmp/out.full.log"),
+            "{first_line}"
+        );
+        assert!(
+            first_line.contains("To read the omitted part: use Read."),
+            "{first_line}"
+        );
+        assert!(!first_line.contains("[took"), "{first_line}");
+        assert!(bash.output_for_prompt.contains("head\ntail"));
+        assert!(bash
+            .output_for_prompt
+            .ends_with("Command timed out after 120s and was stopped."));
+
+        let mut ok = make_bash_output(0, "done\n");
+        ok.output_for_prompt = format_default_prompt_with_notice(
+            &ok,
+            &PromptNotice {
+                took: Some(Duration::from_secs(42)),
+                ..Default::default()
+            },
+        );
+        assert!(
+            ok.output_for_prompt.starts_with("exit: 0 [took 42.0s]\n"),
+            "{}",
+            ok.output_for_prompt
+        );
+
+        // Plain formatter stays free of optional notices.
+        let plain = make_bash_output(0, "done\n");
+        assert!(!plain.output_for_prompt.contains("[took"));
     }
 
     #[test]

@@ -41,6 +41,7 @@ mod tests {
         let img = ToolsImageContent {
             data: "AAA".to_string(),
             mime_type: "image/png".to_string(),
+            path: None,
             uri: Some("https://example.com/image.png".to_string()),
             annotations: None,
             meta: None,
@@ -53,6 +54,7 @@ mod tests {
         let img = ToolsImageContent {
             data: "VGVzdA==".to_string(),
             mime_type: "image/png".to_string(),
+            path: None,
             uri: None,
             annotations: None,
             meta: None,

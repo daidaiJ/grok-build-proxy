@@ -1828,13 +1828,14 @@ impl FinalizedToolset {
         tool_name: &str,
         tool_params: &serde_json::Value,
     ) -> Result<ToolInput, xai_tool_runtime::ToolError> {
-        let (reverse_params, parse_input, is_mcp_wrapper) = {
+        let (reverse_params, parse_input, is_mcp_wrapper, input_schema) = {
             let tools = self.tools.read();
             let tool = Self::find_tool_or_not_found(&tools, tool_name)?;
             (
                 tool.reverse_params.clone(),
                 tool.parse_input.clone(),
                 tool.metadata.kind() == ToolKind::UseTool,
+                tool.input_schema.clone(),
             )
         };
         let canonical_params = if is_mcp_wrapper {
@@ -1845,7 +1846,15 @@ impl FinalizedToolset {
         } else {
             remap_json_keys(tool_params.clone(), &reverse_params)
         };
-        (parse_input)(canonical_params)
+        match (parse_input)(canonical_params.clone()) {
+            Ok(input) => Ok(input),
+            Err(err) => Err(enrich_argument_parse_error(
+                err,
+                &canonical_params,
+                &input_schema,
+                &reverse_params,
+            )),
+        }
     }
     /// Execute a tool, returning only its raw output. Unlike [`call()`], this skips reminders and persistence. Used by `InnerDispatchForToolset` so
     /// that `use_tool`'s dispatch to a target tool does not double-run post-processing: the outer `call("use_tool")` does one round of
@@ -2338,6 +2347,105 @@ pub fn generate_schema<T: schemars::JsonSchema>() -> serde_json::Value {
     }
     value
 }
+/// Enrich a `missing field` deserialization failure with the full argument picture:
+/// every missing required field, unexpected keys, and the tool's expected parameters
+/// with required/optional markers. Other parse errors (invalid JSON, wrong type, unknown
+/// tool) pass through unchanged.
+fn enrich_argument_parse_error(
+    err: xai_tool_runtime::ToolError,
+    canonical_params: &serde_json::Value,
+    input_schema: &serde_json::Value,
+    reverse_params: &HashMap<String, String>,
+) -> xai_tool_runtime::ToolError {
+    let detail = err.to_string();
+    if !detail.contains("missing field") {
+        return err;
+    }
+    let Some(obj) = canonical_params.as_object() else {
+        return err;
+    };
+    let properties = input_schema.get("properties").and_then(|p| p.as_object());
+    let required: Vec<&str> = input_schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let display_name = |canonical: &str| -> String {
+        reverse_params
+            .iter()
+            .find(|(_, canonical_name)| canonical_name.as_str() == canonical)
+            .map(|(client, _)| client.clone())
+            .unwrap_or_else(|| canonical.to_owned())
+    };
+    let schema_has = |property: &str| properties.is_some_and(|p| p.contains_key(property));
+    let has_input = |canonical: &str| -> bool {
+        if obj.contains_key(canonical) {
+            return true;
+        }
+        schema_has(canonical)
+            && crate::util::input_aliases::aliases_for(canonical)
+                .iter()
+                .any(|alias| obj.contains_key(*alias))
+    };
+    let mut missing: Vec<String> = required
+        .iter()
+        .filter(|name| !has_input(name))
+        .map(|name| display_name(name))
+        .collect();
+    if let Some((_, rest)) = detail.split_once("missing field `")
+        && let Some((name, _)) = rest.split_once('`')
+    {
+        let display = display_name(name);
+        if !missing.contains(&display) && !has_input(name) {
+            missing.push(display);
+        }
+    }
+    let mut unknown: Vec<String> = obj
+        .keys()
+        .filter(|key| {
+            let key = key.as_str();
+            if schema_has(key) {
+                return false;
+            }
+            properties.is_some_and(|props| {
+                props.keys().any(|prop| {
+                    crate::util::input_aliases::aliases_for(prop)
+                        .iter()
+                        .any(|alias| *alias == key)
+                })
+            })
+        })
+        .cloned()
+        .collect();
+    unknown.sort();
+    let mut lines = Vec::new();
+    if !missing.is_empty() {
+        lines.push(format!("Missing required field(s): {}", missing.join(", ")));
+    }
+    if !unknown.is_empty() {
+        lines.push(format!("Unexpected field(s): {}", unknown.join(", ")));
+    }
+    if let Some(props) = properties {
+        let mut names: Vec<&String> = props.keys().collect();
+        names.sort();
+        lines.push("Expected parameters:".to_owned());
+        for name in names {
+            let marker = if required.contains(&name.as_str()) {
+                "required"
+            } else {
+                "optional"
+            };
+            lines.push(format!("  - {} ({marker})", display_name(name)));
+        }
+    }
+    if lines.is_empty() {
+        return err;
+    }
+    let mut enriched = err;
+    enriched.detail = format!("{detail}\n{}", lines.join("\n"));
+    enriched
+}
+
 fn merge_json(base: &serde_json::Value, overlay: &serde_json::Value) -> serde_json::Value {
     match (base, overlay) {
         (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
@@ -3907,6 +4015,104 @@ mod tests {
             "got: {fuzzy_message}"
         );
     }
+    #[tokio::test]
+    async fn missing_argument_error_lists_missing_unknown_and_expected_fields() {
+        use crate::implementations::grok_build::{
+            BashTool, ReadFileTool, SearchReplaceTool,
+        };
+        let tmp = TempDir::new().unwrap();
+        let toolset = ToolRegistryBuilder::new()
+            .finalize(
+                ToolServerConfig {
+                    tools: vec![
+                        ToolConfig::from(&SearchReplaceTool),
+                        ToolConfig::from(&BashTool)
+                            .with_param("enabled_background", false)
+                            .with_name("run_terminal_command"),
+                        ToolConfig::from(&ReadFileTool),
+                    ],
+                    behavior_preset: None,
+                },
+                test_session_context(&tmp),
+            )
+            .expect("argument hint toolset should finalize");
+
+        let err = toolset
+            .try_parse(
+                "search_replace",
+                &serde_json::json!({
+                    "file_path": "a.rs",
+                    "comment": "stray"
+                }),
+            )
+            .await
+            .expect_err("old_string and new_string are missing");
+        let msg = err.to_string();
+        assert!(msg.contains("missing field `old_string`"), "{msg}");
+        assert!(
+            msg.contains("Missing required field(s): old_string, new_string"),
+            "{msg}"
+        );
+        assert!(msg.contains("Unexpected field(s): comment"), "{msg}");
+        assert!(msg.contains("Expected parameters:"), "{msg}");
+        assert!(msg.contains("- file_path (required)"), "{msg}");
+        assert!(msg.contains("- replace_all (optional)"), "{msg}");
+
+        let ok = toolset
+            .try_parse(
+                "search_replace",
+                &serde_json::json!({"path": "a.rs", "oldString": "a", "newText": "b"}),
+            )
+            .await
+            .expect("aliases should parse");
+        assert!(matches!(ok, ToolInput::SearchReplace(_)));
+
+        let err = toolset
+            .try_parse(
+                "search_replace",
+                &serde_json::json!({"path": "a.rs", "comment": "stray"}),
+            )
+            .await
+            .expect_err("old/new still missing");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Missing required field(s): old_string, new_string"),
+            "an alias satisfying file_path must not be reported missing: {msg}"
+        );
+        assert!(
+            !msg.contains("Missing required field(s): file_path")
+                && !msg.contains("Unexpected field(s): path"),
+            "the path alias must not be listed as unexpected/missing: {msg}"
+        );
+
+        let err = toolset
+            .try_parse("read_file", &serde_json::json!({"comment": "stray"}))
+            .await
+            .expect_err("target_file is missing");
+        let msg = err.to_string();
+        assert!(msg.contains("missing field `target_file`"), "{msg}");
+        assert!(
+            msg.contains("Missing required field(s): target_file"),
+            "{msg}"
+        );
+        assert!(msg.contains("- offset (optional)"), "{msg}");
+        assert!(msg.contains("- pages (optional)"), "{msg}");
+
+        let err = toolset
+            .try_parse(
+                "run_terminal_command",
+                &serde_json::json!({"description": "why"}),
+            )
+            .await
+            .expect_err("command is missing");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Missing required field(s): command"),
+            "{msg}"
+        );
+        assert!(msg.contains("- description (required)"), "{msg}");
+    }
+
     #[tokio::test]
     async fn call_sets_effective_tool_name_for_use_tool_dispatch() {
         let tmp = TempDir::new().unwrap();

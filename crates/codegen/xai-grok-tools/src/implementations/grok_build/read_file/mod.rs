@@ -129,23 +129,20 @@ Usage:
 fn schema_default_offset() -> Option<i64> {
     Some(1)
 }
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+const READ_FILE_INPUT_ALIASES: &[(&str, &[&str])] = &[
+    ("target_file", &["file_path", "filePath", "path"]),
+    ("offset", &["start_line", "line"]),
+    ("limit", &["lines", "max_lines"]),
+];
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct ReadFileInput {
-    #[serde(
-        rename = "target_file",
-        alias = "file_path",
-        alias = "filePath",
-        alias = "path"
-    )]
+    #[serde(rename = "target_file")]
     #[schemars(
         description = "The path of the file to read. You can use either a relative path in the workspace or an absolute path. If an absolute path is provided, it will be preserved as is."
     )]
     pub path: String,
-    #[serde(
-        default,
-        deserialize_with = "crate::types::schema::deserialize_lenient_i64",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         with = "GrokIntegerSchema",
         default = "schema_default_offset",
@@ -168,6 +165,43 @@ pub struct ReadFileInput {
         description = "Output format for PDF files. 'image' (default) renders pages as images. 'text' extracts text content. Ignored for non-PDF files."
     )]
     pub format: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReadFileInputRaw {
+    #[serde(rename = "target_file")]
+    path: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::types::schema::deserialize_lenient_i64"
+    )]
+    offset: Option<i64>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    pages: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for ReadFileInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        let normalized =
+            crate::util::input_aliases::normalize_alias_keys(value, READ_FILE_INPUT_ALIASES);
+        let raw: ReadFileInputRaw =
+            serde_json::from_value(normalized).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            path: raw.path,
+            offset: raw.offset,
+            limit: raw.limit,
+            pages: raw.pages,
+            format: raw.format,
+        })
+    }
 }
 async fn cursor_rules_on_read_enabled(resources: &SharedResources) -> bool {
     let res = resources.lock().await;
@@ -539,6 +573,7 @@ pub(crate) async fn run_read_file(
             let output = crate::implementations::read_file::image::image_read_output(
                 file_bytes,
                 metadata.mime_type,
+                Some(display_path.to_string_lossy().into_owned()),
             )
             .await;
             observed.note_typed_output(&output);
@@ -3172,6 +3207,40 @@ pub fn verify(req: &HttpRequest) -> Result<Claims, Error> {
             Some("x")
         );
         assert!(serialized.get("path").is_none());
+        for key in ["offset", "start_line", "line"] {
+            let mut map = serde_json::Map::new();
+            map.insert("target_file".into(), serde_json::json!("x"));
+            map.insert(key.into(), serde_json::json!(7));
+            let input: ReadFileInput = serde_json::from_value(serde_json::Value::Object(map))
+                .unwrap_or_else(|error| panic!("offset alias {key} must parse: {error}"));
+            assert_eq!(input.offset, Some(7));
+        }
+        for key in ["limit", "lines", "max_lines"] {
+            let mut map = serde_json::Map::new();
+            map.insert("target_file".into(), serde_json::json!("x"));
+            map.insert(key.into(), serde_json::json!(20));
+            let input: ReadFileInput = serde_json::from_value(serde_json::Value::Object(map))
+                .unwrap_or_else(|error| panic!("limit alias {key} must parse: {error}"));
+            assert_eq!(input.limit, Some(20));
+        }
+        // Canonical keys win over aliases.
+        let both: ReadFileInput = serde_json::from_value(serde_json::json!({
+            "target_file": "canonical",
+            "path": "alias",
+            "offset": 2,
+            "start_line": 99,
+            "limit": 10,
+            "lines": 99
+        }))
+        .unwrap();
+        assert_eq!(both.path, "canonical");
+        assert_eq!(both.offset, Some(2));
+        assert_eq!(both.limit, Some(10));
+        let schema = serde_json::to_value(schemars::schema_for!(ReadFileInput)).unwrap();
+        let properties = schema.get("properties").and_then(|p| p.as_object()).unwrap();
+        assert!(properties.contains_key("target_file"));
+        assert!(!properties.contains_key("start_line"));
+        assert!(!properties.contains_key("max_lines"));
     }
     #[test]
     fn stored_read_offset_drops_negatives() {

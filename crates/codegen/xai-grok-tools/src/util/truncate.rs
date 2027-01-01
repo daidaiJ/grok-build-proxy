@@ -240,6 +240,93 @@ pub fn soft_wrap_lines(text: &str, wrap_width: usize) -> String {
     result
 }
 
+/// Collapse carriage-return progress output: normalize CRLF to LF and, for
+/// each line, keep the last non-empty `\r`-separated segment (the final frame).
+/// Lines with no `\r` pass through unchanged; pure blank lines are preserved.
+pub(crate) fn collapse_carriage_returns(input: &str) -> Cow<'_, str> {
+    if !input.contains('\r') {
+        return Cow::Borrowed(input);
+    }
+    let normalized = input.replace("\r\n", "\n");
+    let mut out = String::with_capacity(normalized.len());
+    for (i, line) in normalized.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if !line.contains('\r') {
+            out.push_str(line);
+            continue;
+        }
+        let mut chosen = "";
+        for segment in line.split('\r') {
+            if !segment.is_empty() {
+                chosen = segment;
+            }
+        }
+        out.push_str(chosen);
+    }
+    Cow::Owned(out)
+}
+
+/// Byte offset of the `n`-th char (or the end when `n` is past the string).
+fn char_index_to_byte(s: &str, n: usize) -> usize {
+    s.char_indices().nth(n).map(|(i, _)| i).unwrap_or(s.len())
+}
+
+/// Line count in the `str::lines` sense for non-empty text (a trailing newline
+/// terminates the last line rather than starting a new one).
+pub(crate) fn count_lines(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.bytes().filter(|b| *b == b'\n').count() + usize::from(!text.ends_with('\n'))
+    }
+}
+
+/// Choose a head end at most `max_chars` chars from the start, preferring to
+/// end right after a newline. Returns `(byte_end, aligned_to_line_boundary)`;
+/// when the prefix has no newline the cut happens mid-line.
+pub(crate) fn head_cut_at_line_boundary(s: &str, max_chars: usize) -> (usize, bool) {
+    if max_chars == 0 {
+        return (0, true);
+    }
+    let max_byte = char_index_to_byte(s, max_chars);
+    match s.get(..max_byte).and_then(|prefix| prefix.rfind('\n')) {
+        Some(pos) => (pos + 1, true),
+        None => (max_byte, false),
+    }
+}
+
+/// Choose a tail start whose suffix holds at most `max_chars` chars, preferring
+/// to start at a line boundary (right after a newline). Returns
+/// `(byte_start, aligned_to_line_boundary)`; when the window has no usable
+/// newline the cut happens mid-line.
+pub(crate) fn tail_start_at_line_boundary(s: &str, max_chars: usize) -> (usize, bool) {
+    let total_chars = s.chars().count();
+    if total_chars <= max_chars {
+        return (0, true);
+    }
+    let lower_char = total_chars - max_chars;
+    let lower_byte = char_index_to_byte(s, lower_char);
+    let at_boundary =
+        lower_byte == 0 || s.as_bytes().get(lower_byte.wrapping_sub(1)) == Some(&b'\n');
+    if at_boundary {
+        return (lower_byte, true);
+    }
+    let candidate = match s.get(lower_byte..).and_then(|suffix| suffix.find('\n')) {
+        Some(rel) => {
+            let start = lower_byte + rel + 1;
+            // Cutting after a final newline would leave an empty tail; keep the
+            // in-line window instead.
+            if start < s.len() { start } else { lower_byte }
+        }
+        None => lower_byte,
+    };
+    let aligned =
+        candidate == 0 || s.as_bytes().get(candidate.wrapping_sub(1)) == Some(&b'\n');
+    (candidate, aligned)
+}
+
 /// Separator between the retained head and tail of a truncated output.
 pub(crate) const FRONT_BACK_TRUNCATION_MARKER: &str = "\n\n... (output truncated) ...\n\n";
 
@@ -630,6 +717,69 @@ mod tests {
     fn wrap_lines_preserves_trailing_newline() {
         assert_eq!(soft_wrap_lines("hello\n", 2_000), "hello\n");
         assert_eq!(soft_wrap_lines("hello", 2_000), "hello");
+    }
+
+    // ---- collapse_carriage_returns / line-boundary cuts ----
+
+    #[test]
+    fn collapse_carriage_returns_keeps_last_progress_frame() {
+        let frames: Vec<String> = (1..=200).map(|i| format!("{i}%")).collect();
+        let raw = frames.join("\r");
+        assert_eq!(collapse_carriage_returns(&raw), "200%");
+        assert_eq!(collapse_carriage_returns("a\r\nb\r\n"), "a\nb\n");
+        assert_eq!(collapse_carriage_returns("x\ry\n"), "y\n");
+        assert_eq!(collapse_carriage_returns("a\r\rb"), "b");
+        assert_eq!(collapse_carriage_returns("\r\r"), "");
+        assert_eq!(collapse_carriage_returns("a\n\nb"), "a\n\nb");
+        assert!(matches!(
+            collapse_carriage_returns("plain\ntext\n"),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn line_boundary_cuts_snap_and_fall_back_on_utf8() {
+        let s = "line1\nline2\nline3\nline4\n";
+        let (head_end, aligned) = head_cut_at_line_boundary(s, 10);
+        assert!(aligned);
+        assert_eq!(s.get(..head_end), Some("line1\n"));
+        let (tail_start, aligned) = tail_start_at_line_boundary(s, 12);
+        assert!(aligned);
+        assert_eq!(s.get(tail_start..), Some("line3\nline4\n"));
+        assert_eq!(s.get(tail_start..).map(|t| t.chars().count()), Some(12));
+
+        // A single long line must fall back to an in-line char cut.
+        let long = "abcdefghij";
+        let (head_end, aligned) = head_cut_at_line_boundary(long, 4);
+        assert!(!aligned);
+        assert_eq!(head_end, 4);
+        let (tail_start, aligned) = tail_start_at_line_boundary(long, 4);
+        assert!(!aligned);
+        assert_eq!(tail_start, 6);
+        assert_eq!(long.get(tail_start..), Some("ghij"));
+
+        // UTF-8: the head cut backs up to the newline before the char-budget boundary.
+        let multi = "日本語\nabc";
+        let (head_end, aligned) = head_cut_at_line_boundary(multi, 4);
+        assert!(aligned);
+        assert_eq!(multi.get(..head_end), Some("日本語\n"));
+        let (tail_start, aligned) = tail_start_at_line_boundary(multi, 3);
+        assert!(aligned);
+        assert_eq!(multi.get(tail_start..), Some("abc"));
+
+        // A trailing newline never yields an empty tail.
+        let (tail_start, aligned) = tail_start_at_line_boundary("a\n", 1);
+        assert!(!aligned);
+        assert_eq!(tail_start, 1);
+    }
+
+    #[test]
+    fn count_lines_matches_line_terminator_rules() {
+        assert_eq!(count_lines(""), 0);
+        assert_eq!(count_lines("a"), 1);
+        assert_eq!(count_lines("a\n"), 1);
+        assert_eq!(count_lines("a\nb"), 2);
+        assert_eq!(count_lines("a\nb\n"), 2);
     }
 
     // ---- truncate_front_and_back ----

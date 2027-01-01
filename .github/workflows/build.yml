@@ -98,6 +98,36 @@ jobs:
           inject_anchors_preserves_read_next_footer
           grep_glob
           request_describes_the_rg_call
+      # oppi/pi-rich P1: edit diff/write counts, bash output shaping/snapshots/notes,
+      # image path in prompt, argument aliases + missing-argument hints.
+      - name: Test harness work UX P1
+        run: >-
+          cargo test --locked -p xai-grok-tools --lib --
+          search_replace_input_accepts_argument_aliases
+          edit_diff_
+          basic_replacement
+          replace_all_mode
+          write_input_accepts_argument_aliases
+          write_new_file_creates_with_correct_content
+          empty_content_write
+          image_file_detection
+          image_content_prompt_includes_path_when_known
+          bash_input_accepts_command_and_timeout_aliases
+          took_annotation_only_for_slow_commands
+          timeout_guidance_names_param_background_and_platform
+          truncation_hint_uses_resolved_tool_and_param_names
+          bash_prompt_notice_appends_took_hint_and_timeout_guidance
+          truncated_foreground_result_snapshots_full_log_and_hints
+          timed_out_foreground_result_appends_actionable_guidance
+          missing_argument_error_lists_missing_unknown_and_expected_fields
+          collapse_carriage_returns_keeps_last_progress_frame
+          line_boundary_cuts_snap_and_fall_back_on_utf8
+          count_lines_matches_line_terminator_rules
+          bash_make_output_for_prompt_collapses_progress_and_crlf
+          truncated_output_keeps_one_third_head_two_thirds_tail_with_line_range
+          chunk_notifications_keep_flowing_after_truncation
+          bash_streaming_progress_survives_truncation
+          small_output_file_not_truncated_after_exit
       - name: Test path suggestions production
         run: cargo test --locked -p xai-grok-tools --test path_suggestions_production
       # MiniMax in-stream reply loop guard: unit tests in reply_loop_guard plus the

@@ -220,6 +220,10 @@ pub struct ImageContent {
     pub data: String,
     /// MIME type of the image (e.g., "image/png", "image/jpeg")
     pub mime_type: String,
+    /// Model-visible path of the image file, when known. Used only in the prompt
+    /// text so the model can tell multiple images apart; omitted from JSON when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,10 +418,11 @@ pub struct BashOutput {
 }
 impl BashOutput {
     /// Compute `output_for_prompt` from raw output string.
-    /// Strips ANSI escapes and soft-wraps long lines.
+    /// Strips ANSI escapes, collapses `\r` progress overwrites / CRLF, and soft-wraps long lines.
     pub fn make_output_for_prompt(raw: &str) -> String {
         let stripped = strip_str(raw);
-        soft_wrap_lines(&stripped, DEFAULT_SOFT_WRAP_WIDTH)
+        let collapsed = crate::util::truncate::collapse_carriage_returns(&stripped);
+        soft_wrap_lines(&collapsed, DEFAULT_SOFT_WRAP_WIDTH)
     }
 }
 /// Output when a background task is started (matches the vendor-compat XML format)
@@ -672,12 +677,14 @@ impl ToolOutput {
                     }
                 }
                 ReadFileOutput::FileContent(file_content) => file_content.content.clone(),
-                ReadFileOutput::ImageContent(image_content) => {
-                    format!(
+                ReadFileOutput::ImageContent(image_content) => match image_content.path.as_deref()
+                {
+                    Some(path) => format!("Image {path} [{}]", image_content.mime_type),
+                    None => format!(
                         "[Image content of type: {} is included inline in this tool result]",
                         image_content.mime_type,
-                    )
-                }
+                    ),
+                },
                 ReadFileOutput::FileNotFound(error_msg)
                 | ReadFileOutput::IsADirectory(error_msg)
                 | ReadFileOutput::PermissionDenied(error_msg)
@@ -1499,6 +1506,45 @@ mod tests {
         fc.content = "1→a\nb\nc".to_string();
         let output = ToolOutput::ReadFile(ReadFileOutput::FileContent(fc));
         assert_eq!(output.to_prompt_format(), "1→a\nb\nc");
+    }
+    #[test]
+    fn bash_make_output_for_prompt_collapses_progress_and_crlf() {
+        let frames: Vec<String> = (1..=200).map(|i| format!("{i}%")).collect();
+        let raw = format!("{}\r\nready\r\n", frames.join("\r"));
+        assert_eq!(BashOutput::make_output_for_prompt(&raw), "200%\nready\n");
+        assert_eq!(
+            BashOutput::make_output_for_prompt("\x1b[31mred\x1b[0m\r\nok"),
+            "red\nok"
+        );
+        // Pure blank lines survive.
+        assert_eq!(BashOutput::make_output_for_prompt("a\r\n\r\nb\n"), "a\n\nb\n");
+    }
+    #[test]
+    fn image_content_prompt_includes_path_when_known() {
+        let with_path = ReadFileOutput::ImageContent(ImageContent {
+            data: "AAA".to_string(),
+            mime_type: "image/png".to_string(),
+            path: Some("/repo/chart.png".to_string()),
+            annotations: None,
+            uri: None,
+            meta: None,
+        });
+        assert_eq!(
+            ToolOutput::ReadFile(with_path).to_prompt_format(),
+            "Image /repo/chart.png [image/png]"
+        );
+        let without_path = ReadFileOutput::ImageContent(ImageContent {
+            data: "AAA".to_string(),
+            mime_type: "image/png".to_string(),
+            path: None,
+            annotations: None,
+            uri: None,
+            meta: None,
+        });
+        assert_eq!(
+            ToolOutput::ReadFile(without_path).to_prompt_format(),
+            "[Image content of type: image/png is included inline in this tool result]"
+        );
     }
     #[test]
     fn text_output_to_prompt_format_omits_consumed_completion_task_id() {

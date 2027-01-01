@@ -241,6 +241,7 @@ impl xai_tool_runtime::Tool for ReadTool {
             return Ok(crate::implementations::read_file::image::image_read_output(
                 file_bytes,
                 meta.mime_type,
+                Some(input.file_path.clone()),
             )
             .await);
         }
@@ -251,6 +252,7 @@ impl xai_tool_runtime::Tool for ReadTool {
             return Ok(ReadFileOutput::ImageContent(ImageContent {
                 data: image_b64,
                 mime_type: "application/pdf".to_string(),
+                path: None,
                 annotations: None,
                 uri: None,
                 meta: None,
@@ -872,6 +874,11 @@ mod tests {
         match result {
             ReadFileOutput::ImageContent(img) => {
                 assert_eq!(img.mime_type, "image/png");
+                assert_eq!(
+                    img.path.as_deref(),
+                    Some(file_path.to_string_lossy().as_ref()),
+                    "image result should carry the model-visible path"
+                );
                 // The base64 data must be non-empty and decode back to our bytes.
                 let decoded = general_purpose::STANDARD.decode(&img.data).unwrap();
                 assert_eq!(decoded, png_bytes);
