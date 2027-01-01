@@ -108,6 +108,53 @@ pub(crate) fn replace_using_positions(
     (new_text, new_positions)
 }
 
+/// Hard cap for the rendered edit diff returned to the model, in characters.
+/// The diff enters conversation history, so a large edit must not blow the token budget.
+pub(crate) const EDIT_SNIPPET_CHARS: usize = 3_000;
+
+const EDIT_SNIPPET_CUT_NOTE: &str = "[... diff cut; read the file to see the rest]";
+
+/// Render applied edits as line-numbered `-`/`+` lines for the model-facing tool result.
+/// Returns `None` when there are no details to show.
+pub(crate) fn render_edit_diff_for_prompt(details: &[SearchReplaceEditDetail]) -> Option<String> {
+    let first = details.first()?;
+    let mut out = String::new();
+    if details.len() > 1 {
+        out.push_str(&format!("Replaced {} occurrences.\n", details.len()));
+    }
+    out.push_str(&format!("@@ line {} @@\n", first.new_line));
+    push_diff_lines(&mut out, '-', &first.old_string);
+    push_diff_lines(&mut out, '+', &first.new_string);
+    if out.chars().count() > EDIT_SNIPPET_CHARS {
+        let cut = out
+            .char_indices()
+            .nth(EDIT_SNIPPET_CHARS)
+            .map(|(i, _)| i)
+            .unwrap_or(out.len());
+        out.truncate(cut);
+        out.push('\n');
+        out.push_str(EDIT_SNIPPET_CUT_NOTE);
+    }
+    Some(out)
+}
+
+fn push_diff_lines(out: &mut String, marker: char, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // A trailing newline is the line terminator, not an extra changed line.
+    if text.ends_with('\n') {
+        lines.pop();
+    }
+    for line in lines {
+        out.push(marker);
+        out.push(' ');
+        out.push_str(line.trim_end_matches('\r'));
+        out.push('\n');
+    }
+}
+
 /// Build edit details for each replacement.
 pub(crate) fn build_edit_details(
     new_text: &str,

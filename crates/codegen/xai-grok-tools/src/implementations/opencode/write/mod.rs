@@ -24,14 +24,45 @@ const DESCRIPTION: &str = r#"Create or overwrite a file.
 
 // ─── Input ───────────────────────────────────────────────────────────
 
+const WRITE_INPUT_ALIASES: &[(&str, &[&str])] = &[
+    (
+        "file_path",
+        &["path", "filePath", "filename", "file", "absolute_path"],
+    ),
+    ("content", &["contents", "text", "data"]),
+];
+
 /// Input for the `write` tool.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct WriteInput {
     /// The absolute path to the file to write.
     pub file_path: String,
 
     /// The full file content to write.
     pub content: String,
+}
+
+#[derive(serde::Deserialize)]
+struct WriteInputRaw {
+    file_path: String,
+    content: String,
+}
+
+impl<'de> serde::Deserialize<'de> for WriteInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        let normalized =
+            crate::util::input_aliases::normalize_alias_keys(value, WRITE_INPUT_ALIASES);
+        let raw: WriteInputRaw =
+            serde_json::from_value(normalized).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            file_path: raw.file_path,
+            content: raw.content,
+        })
+    }
 }
 
 // ─── Tool ────────────────────────────────────────────────────────────
@@ -188,10 +219,21 @@ impl xai_tool_runtime::Tool for WriteTool {
             line_prefix: String::new(),
         }];
 
+        let (line_count, byte_count) = content_stats(&new_string);
         let tool_output_for_prompt = if existed {
-            format!("Wrote file successfully to {}.", path.display())
+            format!(
+                "Wrote file successfully to {} ({} lines, {} bytes).",
+                path.display(),
+                line_count,
+                byte_count
+            )
         } else {
-            format!("The file {} has been created.", path.display())
+            format!(
+                "The file {} has been created ({} lines, {} bytes).",
+                path.display(),
+                line_count,
+                byte_count
+            )
         };
 
         // Counter span: lines written (diffed against prior content so an
@@ -219,6 +261,16 @@ impl xai_tool_runtime::Tool for WriteTool {
             },
         ))
     }
+}
+
+/// `(lines, bytes)` for a written file: an empty file has 0 lines, and a trailing
+/// newline terminates the last line instead of starting an empty one.
+fn content_stats(content: &str) -> (usize, usize) {
+    if content.is_empty() {
+        return (0, 0);
+    }
+    let lines = content.split('\n').count() - usize::from(content.ends_with('\n'));
+    (lines, content.len())
 }
 
 #[cfg(test)]
@@ -262,6 +314,13 @@ mod tests {
         match &result {
             SearchReplaceOutput::EditsApplied(applied) => {
                 assert!(applied.tool_output_for_prompt.contains("created"));
+                assert!(
+                    applied
+                        .tool_output_for_prompt
+                        .contains("(2 lines, 12 bytes)"),
+                    "write result should report line/byte counts: {}",
+                    applied.tool_output_for_prompt
+                );
             }
             other => panic!("Expected EditsApplied, got {:?}", other),
         }
@@ -346,6 +405,43 @@ mod tests {
         assert!(!serialized.contains("filePath"));
     }
 
+    #[test]
+    fn write_input_accepts_argument_aliases() {
+        for path_key in ["file_path", "path", "filePath", "filename", "file", "absolute_path"] {
+            let mut map = serde_json::Map::new();
+            map.insert(path_key.into(), serde_json::json!("/tmp/a.txt"));
+            map.insert("content".into(), serde_json::json!("hello"));
+            let input: WriteInput = serde_json::from_value(serde_json::Value::Object(map))
+                .unwrap_or_else(|e| panic!("path alias {path_key} must parse: {e}"));
+            assert_eq!(input.file_path, "/tmp/a.txt");
+            assert_eq!(input.content, "hello");
+        }
+        for content_key in ["content", "contents", "text", "data"] {
+            let mut map = serde_json::Map::new();
+            map.insert("path".into(), serde_json::json!("/tmp/a.txt"));
+            map.insert(content_key.into(), serde_json::json!("hello"));
+            let input: WriteInput = serde_json::from_value(serde_json::Value::Object(map))
+                .unwrap_or_else(|e| panic!("content alias {content_key} must parse: {e}"));
+            assert_eq!(input.file_path, "/tmp/a.txt");
+            assert_eq!(input.content, "hello");
+        }
+        // Canonical keys win over aliases.
+        let both: WriteInput = serde_json::from_value(serde_json::json!({
+            "file_path": "/canonical.txt",
+            "path": "/alias.txt",
+            "content": "canonical",
+            "text": "alias"
+        }))
+        .unwrap();
+        assert_eq!(both.file_path, "/canonical.txt");
+        assert_eq!(both.content, "canonical");
+        let schema = serde_json::to_value(schemars::schema_for!(WriteInput)).unwrap();
+        let properties = schema.get("properties").and_then(|p| p.as_object()).unwrap();
+        assert!(properties.contains_key("file_path"));
+        assert!(!properties.contains_key("path"));
+        assert!(!properties.contains_key("contents"));
+    }
+
     // ── Empty content write ────────────────────────────────────
 
     #[tokio::test]
@@ -363,7 +459,18 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(matches!(result, SearchReplaceOutput::EditsApplied(_)));
+        match &result {
+            SearchReplaceOutput::EditsApplied(applied) => {
+                assert!(
+                    applied
+                        .tool_output_for_prompt
+                        .contains("(0 lines, 0 bytes)"),
+                    "empty write should report zero counts: {}",
+                    applied.tool_output_for_prompt
+                );
+            }
+            other => panic!("Expected EditsApplied, got {:?}", other),
+        }
         assert!(file_path.exists());
         let content = std::fs::read_to_string(&file_path).unwrap();
         assert!(content.is_empty());

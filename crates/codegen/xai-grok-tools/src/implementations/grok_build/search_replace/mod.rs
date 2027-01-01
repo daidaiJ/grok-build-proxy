@@ -30,7 +30,8 @@ use crate::util::truncate_str_with_marker;
 use crate::{notification::types::ToolNotificationHandle, register_resource};
 use helpers::{
     NormalizedMatchResult, build_edit_details, find_normalized_match_positions,
-    replace_normalized_matches, replace_using_positions, strip_read_line_number_prefixes,
+    render_edit_diff_for_prompt, replace_normalized_matches, replace_using_positions,
+    strip_read_line_number_prefixes,
 };
 pub(crate) const CONTEXT_LINES: usize = 3;
 /// Internal version discriminant for search_replace.
@@ -59,14 +60,22 @@ ${% if tools.by_kind.read -%}
 - `${{ tools.by_kind.read }}` prefixes each line with "LINE_NUMBER→". That prefix is not part of the file: match only what comes after the →, with its exact indentation.
 ${% endif -%}
 - `${{ params.edit.old_string }}` must match exactly one place in the file. If it appears more than once, add surrounding lines to make it unique, or set `${{ params.edit.replace_all }}` to change every occurrence (handy for renaming an identifier).
+- The result shows the changed lines as `-`/`+` with line numbers; only read the file again if more context is needed or the diff was cut.
 - To create a new file, set `${{ params.edit.old_string }}` to an empty string. An empty `${{ params.edit.old_string }}` cannot overwrite an existing non-empty file."#;
 /// The overwrite-guard sentence in [`DESCRIPTION_FULL`]. Only accurate while
 /// `empty_old_string_does_not_override` is enabled (opt-in; the default is the legacy overwrite
 /// behavior); `versioned_definition` strips it unless a config enables the guard.
 pub(crate) const EMPTY_OLD_STRING_GUARD_SENTENCE: &str =
     " An empty `${{ params.edit.old_string }}` cannot overwrite an existing non-empty file.";
+const SEARCH_REPLACE_INPUT_ALIASES: &[(&str, &[&str])] = &[
+    ("file_path", &["path", "filePath"]),
+    ("old_string", &["oldString", "oldText", "old_str", "old"]),
+    ("new_string", &["newString", "newText", "new_str", "new"]),
+    ("replace_all", &["replaceAll"]),
+];
+
 /// Input for the search_replace tool.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct SearchReplaceInput {
     #[schemars(
         description = "The path to the file to modify. You can use either a relative path in the workspace or an absolute path."
@@ -78,14 +87,44 @@ pub struct SearchReplaceInput {
         description = "The text to replace it with (must be different from ${{ params.edit.old_string }})"
     )]
     pub new_string: String,
-    #[serde(
-        default,
-        deserialize_with = "crate::types::schema::deserialize_lenient_bool"
-    )]
+    #[serde(default)]
     #[schemars(
         description = "Replace all occurrences of ${{ params.edit.old_string }} (default false)"
     )]
     pub replace_all: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct SearchReplaceInputRaw {
+    file_path: String,
+    old_string: String,
+    new_string: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::types::schema::deserialize_lenient_bool"
+    )]
+    replace_all: bool,
+}
+
+impl<'de> serde::Deserialize<'de> for SearchReplaceInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        let normalized = crate::util::input_aliases::normalize_alias_keys(
+            value,
+            SEARCH_REPLACE_INPUT_ALIASES,
+        );
+        let raw: SearchReplaceInputRaw = serde_json::from_value(normalized)
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            file_path: raw.file_path,
+            old_string: raw.old_string,
+            new_string: raw.new_string,
+            replace_all: raw.replace_all,
+        })
+    }
 }
 fn default_true() -> bool {
     true
@@ -771,7 +810,7 @@ async fn handle_replacement(
         &new_positions,
         CONTEXT_LINES,
     );
-    let (tool_output_for_prompt, tool_output_for_prompt_concise) = if new_positions.len() == 1 {
+    let (mut tool_output_for_prompt, tool_output_for_prompt_concise) = if new_positions.len() == 1 {
         let default_msg = format!(
             "The file {} has been updated successfully.",
             &input.file_path
@@ -789,6 +828,10 @@ async fn handle_replacement(
         );
         (default_msg, concise_msg)
     };
+    if let Some(diff) = render_edit_diff_for_prompt(&edits) {
+        tool_output_for_prompt.push_str("\n\n");
+        tool_output_for_prompt.push_str(&diff);
+    }
     Ok(SearchReplaceOutput::EditsApplied(
         SearchReplaceEditsApplied {
             old_string: effective_old_string,
@@ -1044,6 +1087,12 @@ mod tests {
                 assert_eq!(applied.old_string, "hello");
                 assert_eq!(applied.new_string, "goodbye");
                 assert!(applied.tool_output_for_prompt.contains("has been updated"));
+                assert!(
+                    applied.tool_output_for_prompt.contains("@@ line 1 @@")
+                        && applied.tool_output_for_prompt.contains("- hello\n+ goodbye"),
+                    "result should show the changed lines: {}",
+                    applied.tool_output_for_prompt
+                );
                 let content = std::fs::read_to_string(tmp.path().join("test.txt")).unwrap();
                 assert_eq!(content, "goodbye world\n");
             }
@@ -1068,6 +1117,126 @@ mod tests {
             other => panic!("Expected EditsApplied, got {:?}", other),
         }
     }
+    #[test]
+    fn search_replace_input_accepts_argument_aliases() {
+        let canonical: SearchReplaceInput = serde_json::from_value(serde_json::json!({
+            "file_path": "a.rs",
+            "old_string": "old",
+            "new_string": "new",
+            "replace_all": true
+        }))
+        .unwrap();
+        let aliased: SearchReplaceInput = serde_json::from_value(serde_json::json!({
+            "path": "a.rs",
+            "oldString": "old",
+            "newText": "new",
+            "replaceAll": true
+        }))
+        .unwrap();
+        assert_eq!(aliased.file_path, canonical.file_path);
+        assert_eq!(aliased.old_string, canonical.old_string);
+        assert_eq!(aliased.new_string, canonical.new_string);
+        assert_eq!(aliased.replace_all, canonical.replace_all);
+        for key in ["filePath", "old_str", "oldText", "old", "newString", "new_str", "new"] {
+            let mut map = serde_json::Map::new();
+            match key {
+                "filePath" => {
+                    map.insert("filePath".into(), serde_json::json!("a.rs"));
+                    map.insert("old_string".into(), serde_json::json!("old"));
+                    map.insert("new_string".into(), serde_json::json!("new"));
+                }
+                "old_str" | "oldText" | "old" => {
+                    map.insert("file_path".into(), serde_json::json!("a.rs"));
+                    map.insert(key.into(), serde_json::json!("old"));
+                    map.insert("new_string".into(), serde_json::json!("new"));
+                }
+                _ => {
+                    map.insert("file_path".into(), serde_json::json!("a.rs"));
+                    map.insert("old_string".into(), serde_json::json!("old"));
+                    map.insert(key.into(), serde_json::json!("new"));
+                }
+            }
+            let input: SearchReplaceInput =
+                serde_json::from_value(serde_json::Value::Object(map))
+                    .unwrap_or_else(|e| panic!("alias {key} must parse: {e}"));
+            assert_eq!(input.file_path, "a.rs");
+            assert_eq!(input.old_string, "old");
+            assert_eq!(input.new_string, "new");
+        }
+        // Canonical wins when both canonical and alias are present.
+        let both: SearchReplaceInput = serde_json::from_value(serde_json::json!({
+            "file_path": "canonical.rs",
+            "path": "alias.rs",
+            "old_string": "canonical",
+            "oldString": "alias",
+            "new_string": "canonical-new",
+            "newText": "alias-new"
+        }))
+        .unwrap();
+        assert_eq!(both.file_path, "canonical.rs");
+        assert_eq!(both.old_string, "canonical");
+        assert_eq!(both.new_string, "canonical-new");
+        let serialized = serde_json::to_value(&both).unwrap();
+        assert!(serialized.get("file_path").is_some());
+        assert!(serialized.get("path").is_none());
+        let schema = serde_json::to_value(schemars::schema_for!(SearchReplaceInput)).unwrap();
+        let properties = schema.get("properties").and_then(|p| p.as_object()).unwrap();
+        assert!(properties.contains_key("file_path"));
+        assert!(!properties.contains_key("path"));
+        assert!(!properties.contains_key("oldString"));
+    }
+
+    #[test]
+    fn edit_diff_snippet_is_capped_and_says_to_reread() {
+        let detail = SearchReplaceEditDetail {
+            old_string: "old".to_string(),
+            old_line: 1,
+            new_string: "x".repeat(5_000),
+            new_line: 1,
+            context_before: String::new(),
+            context_after: String::new(),
+            line_prefix: String::new(),
+        };
+        let diff = render_edit_diff_for_prompt(&[detail]).expect("diff rendered");
+        assert!(
+            diff.contains("[... diff cut; read the file to see the rest]"),
+            "oversized diff must carry the cut note"
+        );
+        assert!(
+            diff.chars().count() <= helpers::EDIT_SNIPPET_CHARS + 80,
+            "diff snippet must be capped, got {} chars",
+            diff.chars().count()
+        );
+        assert!(diff.chars().count() < 3_200, "diff exceeded budget: {diff}");
+        // Multi-byte content must stay valid UTF-8 across the cut.
+        let multi = SearchReplaceEditDetail {
+            old_string: "旧".to_string(),
+            old_line: 1,
+            new_string: "新".repeat(5_000),
+            new_line: 1,
+            context_before: String::new(),
+            context_after: String::new(),
+            line_prefix: String::new(),
+        };
+        let diff = render_edit_diff_for_prompt(&[multi]).expect("diff rendered");
+        assert!(diff.contains("[... diff cut; read the file to see the rest]"));
+    }
+
+    #[test]
+    fn edit_diff_renders_multiline_changes_and_deletions() {
+        let detail = SearchReplaceEditDetail {
+            old_string: "a\nb\n".to_string(),
+            old_line: 3,
+            new_string: String::new(),
+            new_line: 3,
+            context_before: String::new(),
+            context_after: String::new(),
+            line_prefix: String::new(),
+        };
+        let diff = render_edit_diff_for_prompt(&[detail]).expect("diff rendered");
+        assert_eq!(diff, "@@ line 3 @@\n- a\n- b\n");
+    }
+
     /// Harness configs still send this field; it must keep validating under `deny_unknown_fields`.
     #[test]
     fn harness_skip_read_before_edit_param_still_validates() {
@@ -1287,6 +1456,20 @@ mod tests {
                     applied
                         .tool_output_for_prompt
                         .contains("successfully replaced")
+                );
+                assert!(
+                    applied
+                        .tool_output_for_prompt
+                        .contains("Replaced 3 occurrences."),
+                    "replace_all should report the occurrence count: {}",
+                    applied.tool_output_for_prompt
+                );
+                assert!(
+                    applied
+                        .tool_output_for_prompt
+                        .contains("- aaa\n+ ccc"),
+                    "replace_all should show the changed lines: {}",
+                    applied.tool_output_for_prompt
                 );
             }
             other => panic!("Expected EditsApplied, got {:?}", other),
