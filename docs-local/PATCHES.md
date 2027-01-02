@@ -6834,6 +6834,74 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   只出现一次；重复广播不重复处理；被移除/插话的 prompt 响应为 `removedFromQueue`（插话带
   `_meta.interjected=true`）；host-turn 回显（实时与回放）带 `promptId`。
 
+## v1.0.110 — 2027-01-02（WebUI 多端适配 M1：LAN 网关 + 看板 / Inbox / Outbox 薄前端，TCS 桥接契约预留）
+
+### 变更
+
+- 新 crate `crates/codegen/xai-grok-gateway`（不依赖 `xai-grok-shell`）：`grok-gateway/1` 领域协议 + ACP stdio 子进程桥接
+  + 原生 WebUI 静态资源（`include_str!`）。文件：
+  - `src/lib.rs`：`GatewayConfig`、token 解析（`--secret` / `GROK_GATEWAY_SECRET` / `~/.grok/gateway-token` 自动生成 64 hex）、
+    `run_gateway`。
+  - `src/types.rs`：协议 DTO/常量（`DEFAULT_BYTE_BUDGET=200k`、`MIN/MAX=16k/900k`、`DEFAULT_MESSAGE_LIMIT=10`、
+    `REPLAY_MAX_EVENTS=500`/`REPLAY_MAX_BYTES=1_000_000`、`MAX_FRAME_BYTES=1_000_000`、`MAX_REQUEST_BODY_BYTES=256KiB`、
+    `MAX_PROMPT_BYTES=64KiB`、`MAX_REF_BYTES=2MiB`/`REF_CHUNK_BYTES=256KiB`/`MAX_REFS=64`/`MAX_REF_STORE_BYTES=8MiB`、
+    `LEDGER_CAPACITY=256`、`PREVIEW_CHARS=280`、`TOOL_PREVIEW_CHARS=2000` 等）。
+  - `src/core.rs`：纯状态机 —— dense `seq` + 随机 `log_epoch` 回放窗口（超窗/epoch 不符/cursor 超前发 `resync`）、
+    会话投影（5 列 `needs_you/running/queued/done/failed` + attention rank/reasons）、快照裁剪（先裁字段再丢最旧）、
+    settled-only refs、`events.older` 反向分页、写命令账本（256 条、`DIGEST_MISMATCH`、重放 `replayed:true`）、
+    inbox/outbox/queue 投影、交互状态机（permission 5min / plan·elicitation 10min / question 30min TTL、
+    first-write-wins、`turn_epoch` 过期、`APPROVAL_*` 错误）与 ACP 退出收尾。
+  - `src/runtime.rs`：写命令串行化（`write_lock`）、命令账本预检/记账、ACP 子进程桥接（`session/new`/`session/prompt`/
+    `session/cancel`/`x.ai/interject`、反向请求回包）、会话快照/事件分发、TTL 清扫定时器（1s）与事件广播。
+  - `src/acp.rs`：ACP JSON-RPC 行协议子进程客户端（stdout/stderr 读线程、pending 请求超时、反向请求通道）。
+  - `src/server.rs`：axum 路由（静态资源公开；`POST /v1/rpc/{method}`、`GET /v1/events`、
+    `GET /v1/sessions/{session_id}/events`）、Bearer 常量时间校验、Origin/Host 同源校验、CSP 与安全响应头、
+    请求体 256KiB 上限、SSE keepalive 15s。
+  - `web/{index.html,app.js,styles.css,manifest.webmanifest,icon.svg}`：原生 ES module 薄壳（无框架/无构建链）——
+    看板 5 列 + 工作区 chips、Inbox（交互卡：权限/提问单选+多选+自定义+预览/计划+反馈/elicitation 表单；共享草稿）、
+    Outbox（队列项立即发送/打开会话）、会话抽屉（快照 + SSE delta、工具卡折叠展开时才 `refs.get`、`events.older` 保滚动、
+    回到底部、发送/插话/排队/停止、队列条、内联重命名、新建会话 modal）、配对页与 `#token=` 捕获清理、
+    fetch-SSE 重连退避、resync 全量刷新、visibility 暂停/恢复、服务端时钟偏移校正、移动端 safe-area/底部 tab/
+    `--app-h` 键盘适配。
+- CLI 接线（同步面改动，上游同步后需按此重放）：
+  - 根 `Cargo.toml`：workspace `members` 与 `[workspace.dependencies]` 增加 `xai-grok-gateway`；`Cargo.lock` 手工同步
+    （新包条目 + `xai-grok-pager-bin` 依赖）。
+  - `crates/codegen/xai-grok-pager-bin/Cargo.toml`：依赖 `xai-grok-gateway`（workspace）。
+  - `crates/codegen/xai-grok-pager-bin/src/main.rs`：`run_agent_command` 顶部拦截 `AgentCmd::Gateway`（suppress_otel +
+    `init_tracing_simple("gateway")` + 解析 secret/cwd → `run_gateway(GatewayConfig)` 直接返回）；Entrypoint 映射
+    `Gateway => Workspace`；dispatch match 增加 `Gateway => unreachable!`。
+  - `crates/codegen/xai-grok-pager/src/app/cli.rs`：`AgentCmd::Gateway(GatewayArgs)`；`GatewayArgs`（`--bind` 默认
+    `0.0.0.0:24190`、`--secret` env `GROK_GATEWAY_SECRET`、`--cwd`、`--agent-bin`、可重复 `--agent-arg`）。
+  - `crates/codegen/xai-grok-pager/src/app/mod.rs`：re-export `GatewayArgs`。
+  - `crates/codegen/xai-grok-pager/src/agent_runtime.rs`：`Backend::for_command` 将 `Gateway` 归入 `Backend::Shell`
+    （非 leader 资格；实际在 pager-bin 早退，不进入后端初始化）。
+  - `crates/codegen/xai-grok-pager/src/agent_runtime_tests.rs`：增加 `(vec!["gateway"], false)` 非 leader 用例。
+- 文档：新增 `docs-local/cross-device-protocol-2026-12/webui-lan-m1.md`（协议方法/事件/错误码、快照预算/refs、交互回包与 TTL、
+  弱网行为、已知限制、**TCS Debian 薄桥接层预留契约**：只做不透明信封缓冲 + 游标/ACK + RPC 透传配对，不持业务状态机，
+  `capabilities.bridge="reserved"`）；`ui-fork.md` 记录 M1 采用原生薄壳、T3 fork 保留为后续可选渲染层。
+- 静态审查修正：账本 `lookup/record/info` 改 `pub(crate)`；`refresh_session` 借用冲突（先改字段再取 shared 引用生成 summary）；
+  `select_permission_option` 显式生命周期；移除未使用 `Uuid` 导入；两处 `expire_interaction_internal` 加 `let _ =`。
+- 浏览器实测中修复（mock 同协议，脚本验证后已删除）：滚动 flex 容器子项被压缩（`flex-shrink:0`）；看板 5 列在 1440 自适应铺满；
+  board 横向滚动位置被 scroll-snap 首帧覆盖（`scroll-padding-inline` + 恢复期间不落盘）；重复可见 `visibilitychange` 导致
+  「连接中」卡死（`EventStream` 连接代次校验 + `resumeAllStreams` 按实际连接状态设置文案）；相对时间/倒计时改用
+  `server_time_ms` 校正的 `serverNow()`。
+
+### CI / release / 部署
+
+（待首轮 CI 结果填写）
+
+### 待活体验收
+
+- `grok agent gateway` 启动：打印监听地址与配对 URL，token 落在 `~/.grok/gateway-token`；`/v1/rpc` 与 SSE 需 Bearer；
+  跨源 Origin 被拒；CSP 生效（无 inline script/style 报错）。
+- 桌面 1440 与手机 390：看板 5 列/工作区筛选（刷新后保持）；打开会话加载快照、折叠工具/长文本展开时才请求 `refs.get`；
+  「加载更早消息」追加更旧条目且视口不跳；发送/插话/排队/停止与流式 delta；队列立即发送/全部立即发送。
+- 收件箱：权限审批、提问（单选/多选/自定义/预览）、计划批准与拒绝反馈、elicitation 表单回包；一端处理后其他端在 1s 内移除；
+  过期交互被 TTL 清扫（5/10/30 分钟）。
+- 发件箱：队列项立即发送与状态推进；打开会话。
+- 弱网：断网/后台恢复重连补齐、超窗/epoch 变化 `resync`；杀进程重启后客户端自动恢复；agent 退出提示与离线展示。
+- 移动端：底部 tab、safe-area、详情全屏、交互区滚动与 composer 固定、无横向溢出。
+
 ## v1.0.109 — 2027-01-01（oppi/pi-rich P1：编辑 diff / bash 输出整形与快照 / 图像路径 / 参数别名与缺参提示）
 
 ### 变更
