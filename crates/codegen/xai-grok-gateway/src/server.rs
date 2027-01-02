@@ -448,7 +448,6 @@ fn events_stream_response(
                 }
                 DrainResult::Events(events, next) => {
                     for envelope in events {
-                        cursor = envelope.seq;
                         if let Some(sid) = session_filter.as_deref() {
                             if envelope.session_id.as_deref() != Some(sid) {
                                 continue;
@@ -481,7 +480,6 @@ fn events_stream_response(
                     DrainResult::Events(events, next) => {
                         let had_events = !events.is_empty();
                         for envelope in events {
-                            cursor = envelope.seq;
                             if let Some(sid) = session_filter.as_deref() {
                                 if envelope.session_id.as_deref() != Some(sid) {
                                     continue;

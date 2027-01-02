@@ -7,8 +7,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::acp::{AcpClient, AcpError, AcpInbound};
 use crate::core::{
-    command_digest, now_ms, short_preview, truncate_chars, CoreState, LedgerLookup, PromptOutcome,
-    RunAllPlan, RunNowPlan, SteerPrep, SubmitResult, ToolUpdateInput, TurnHint,
+    command_digest, now_ms, short_preview, truncate_chars, CoreState, DispatchTurn,
+    InteractionDraft, LedgerLookup, PromptOutcome, RespondInput, RunAllPlan, RunNowPlan, SteerPrep,
+    SubmitResult, ToolUpdateInput, TurnHint,
 };
 use crate::types::*;
 use crate::GatewayConfig;
@@ -32,6 +33,7 @@ pub(crate) struct Gateway {
     pub(crate) write_lock: tokio::sync::Mutex<()>,
     pub(crate) acp: Arc<AcpClient>,
     pub(crate) events_tx: broadcast::Sender<EventEnvelope>,
+    dispatch_tx: mpsc::UnboundedSender<DispatchTurn>,
 }
 
 impl Gateway {
@@ -71,12 +73,20 @@ impl Gateway {
         core_state.agent_info = agent_info;
         let (events_tx, _) = broadcast::channel::<EventEnvelope>(2048);
         core_state.set_event_tx(events_tx.clone());
+        let (dispatch_tx, mut dispatch_rx) = mpsc::unbounded_channel::<DispatchTurn>();
         let gateway = Arc::new(Gateway {
             config,
             core: Mutex::new(core_state),
             write_lock: tokio::sync::Mutex::new(()),
             acp,
             events_tx,
+            dispatch_tx,
+        });
+        let gw = gateway.clone();
+        tokio::spawn(async move {
+            while let Some(dispatch) = dispatch_rx.recv().await {
+                gw.dispatch_turn(dispatch).await;
+            }
         });
         let gw = gateway.clone();
         tokio::spawn(async move {
@@ -330,7 +340,13 @@ impl Gateway {
 
     // ── prompt dispatch ────────────────────────────────────────────────────
 
-    async fn start_dispatch_chain(self: &Arc<Self>, dispatch: crate::core::DispatchTurn) {
+    fn enqueue_dispatch(&self, dispatch: DispatchTurn) {
+        if self.dispatch_tx.send(dispatch).is_err() {
+            tracing::warn!("gateway: dispatch channel closed; turn dispatch dropped");
+        }
+    }
+
+    async fn dispatch_turn(self: &Arc<Self>, dispatch: DispatchTurn) {
         let mut current = Some(dispatch);
         while let Some(d) = current {
             let params = json!({
@@ -366,7 +382,7 @@ impl Gateway {
 
     async fn prompt_task(
         self: Arc<Self>,
-        dispatch: crate::core::DispatchTurn,
+        dispatch: DispatchTurn,
         rx: oneshot::Receiver<Result<Value, AcpError>>,
     ) {
         let outcome = match rx.await {
@@ -394,10 +410,10 @@ impl Gateway {
             core.finish_turn(&dispatch.session_id, &dispatch.turn_id, outcome, now)
                 .and_then(|o| o.dispatch_next)
         };
-        if let Some(next) = next {
-            self.start_dispatch_chain(next).await;
-        }
         drop(guard);
+        if let Some(next) = next {
+            self.enqueue_dispatch(next);
+        }
         self.flush_replies().await;
     }
 
@@ -604,7 +620,7 @@ impl Gateway {
         command_id: &str,
         digest: &str,
     ) -> Result<Option<Value>, ApiError> {
-        let mut core = self.lock_core();
+        let core = self.lock_core();
         match core.ledger.lookup(command_id, digest) {
             LedgerLookup::Hit { result, .. } => {
                 let mut value = result;
@@ -781,7 +797,7 @@ impl Gateway {
             (value, dispatch)
         };
         if let Some(dispatch) = dispatch {
-            self.start_dispatch_chain(dispatch).await;
+            self.enqueue_dispatch(dispatch);
         }
         Ok(value)
     }
@@ -824,7 +840,7 @@ impl Gateway {
                     Self::record_write(&mut core, method, command_id, digest, result, now)
                 };
                 if let Some(dispatch) = dispatch {
-                    self.start_dispatch_chain(dispatch).await;
+                    self.enqueue_dispatch(dispatch);
                 }
                 Ok(value)
             }
@@ -971,7 +987,7 @@ impl Gateway {
                     Self::record_write(&mut core, method, command_id, digest, result, now2)
                 };
                 if let Some(dispatch) = dispatch {
-                    self.start_dispatch_chain(dispatch).await;
+                    self.enqueue_dispatch(dispatch);
                 }
                 Ok(value)
             }
@@ -1038,7 +1054,7 @@ impl Gateway {
                     Self::record_write(&mut core, method, command_id, digest, result, now2)
                 };
                 if let Some(dispatch) = dispatch {
-                    self.start_dispatch_chain(dispatch).await;
+                    self.enqueue_dispatch(dispatch);
                 }
                 Ok(value)
             }

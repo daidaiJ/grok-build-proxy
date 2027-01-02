@@ -1608,7 +1608,7 @@ impl CoreState {
         byte_budget: usize,
     ) -> (Vec<SnapshotEntry>, Vec<RefMeta>, usize, bool) {
         let effective_budget = byte_budget.saturating_sub(768).max(2048);
-        let mut stored = selected;
+        let stored = selected;
         let mut states: Vec<PageEntryState> = Vec::with_capacity(stored.len());
         let mut slots: Vec<Option<SnapshotEntry>> = Vec::with_capacity(stored.len());
         let mut any_truncated = false;
