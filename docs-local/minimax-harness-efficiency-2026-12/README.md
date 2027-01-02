@@ -2,6 +2,7 @@
 
 > 状态：**调研入库，未开工**（2026-12-09）。
 > 对象：MiniMax Code 0.8.x。技术报告评测版本为 0.8.0；仓库 README 当前为 v0.8.5。
+> 2027-01-02 增补：§10 按 MiniMax Code `v0.9.4`（`209a50bf`，2026-12-30）只读源码核对窗口冻结/Tool Search/压缩默认值与失败治理；§0–§9 的报告结论与 0.8.x 口径保留不变。
 > 方法：官方技术报告、MCode Engineering Notes 01–05、产品文档与公开演讲整理交叉核对；未独立复跑 230 任务，未做本仓 A/B。文中百分比均为官方口径，不能直接外推到本仓 workload。
 >
 > 证据标记：
@@ -461,3 +462,62 @@ n* = (B_c + M_c) / (Δ − α_c × h_c / r_c)
   <https://www.163.com/dy/article/LDMTU8LM05566WT8.html>
 - Harness 架构拆解（开源版执行路径、能力装配、历史提交）：  
   <https://agent.minimax.io/docs/techblog/minimax-code-harness.md>
+
+## 10. 2027-01-02 增补：v0.9.4 源码核对
+
+> 快照：`D:/CODE/ai/minimax-code` tag `v0.9.4`，commit `209a50bf5546ee2afa9bf7041a9bf1f324451438`（2026-12-30），同步 0.9.0–0.9.4。
+> 只读源码与提交说明，未构建/测试；0.8.5→0.9.4 diff 先核对：`compaction-config.ts` 未变、thinking 继承与 `length` 无文本归一化 `output_exhausted` 在 0.8.5 已有。本仓成本评估见
+> [`../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md`](../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md)。
+
+### 10.1 窗口冻结（对应 §3.1）
+
+- `mcp-disclosure/request-context.ts`：延迟目录、已携带定义、`<tool-availability-update>` 可用性通知都只写请求副本，
+  插在最近一次压缩 summary 之后（无 summary 时在历史开头），不改持久历史；窗口之间前缀一致；`canAppend` 防抖避免容量边界反复插入。
+- `mcp-disclosure/catalog.ts`：每组固定一行表头、整组工具行全有或全无、内置组优先、Skill 绑定 namespace 合并说明，控制目录字节稳定。
+- 技能目录冻结仍见 §3.1/`skill-catalog.ts` 的窗口冻结机制；0.9.4 未改变报告里的技能目录预算公式。
+
+### 10.2 Tool Search 与工具结果默认值（对应 §3.2/§3.3）
+
+- `mcp-disclosure/options.ts` 默认值：`enabled = true`、`thresholdPct = 0.15`、`minDeferCount = 1`、
+  `topKDefault = 5` / `topKMax = 20`、`maxSchemaTextLen = 4096`、`catalog = true`（目录预算 2,000 tokens）、
+  `exactSelect = false`、`directCall = false`、`carryAcrossCompaction = false`、
+  `deferBudgetTokens = 27_500`（未配比例时生效）。报告里的 27.5k schema / 64 tool 阈值在 0.9.4 演化为
+  `thresholdPct` + 固定 `deferBudgetTokens` 默认值 + 2k 目录预算。
+- 其他预算：`toolResultCompaction` 默认 `maxInlineKiB = 64`、`mcpDetailsMaxInlineKiB = 32`；
+  `requestMedia.image` 默认 2000×2000、base64 3.5 MiB（硬帽 5 MiB）。
+- 0.9.4 的 `exactSelect`/`carryAcrossCompaction`/`directCall` 都默认关闭；窗口冻结走请求副本而非改写持久历史。
+
+### 10.3 压缩、预算与失败治理（对应 §3.4）
+
+- **重建 shares**（`provider-budget.ts`）：`B = min(0.2 × softLine, 25_000)`、
+  `softLine = 0.6 × (window - min(maxOutput, window/4))` 不变；shares 从 0.8.5 的
+  summary 30 / recentTurns 22 / userWords 20 / ledger 10 / spaces 10 / status 8 改为
+  **recentTurns 55 / summary 12 / ledger 12 / userWords 8 / spaces 8 / status 5**；
+  `B ≥ 10k` 时 summary 与 ledger 各保底 2,500（从 recentTurns 扣），summary 超 15,000 tokens 的部分回补 recentTurns。
+- **压缩模型来源与回退**：`compaction-model-source.ts` 对官方压缩模型（`minimax/*`、`minimax_api_key/*`）在 `prepare`
+  阶段前置检查可用性与凭据，失败直接 `COMPACTION_MODEL_UNAVAILABLE`；仅安装器初始写入且未改过的官方模型缺凭据时
+  退回 Turn 模型（日志 `compaction_official_model_skipped`）；受管模型不支持配置档位时回退模型默认
+  （`compaction_model_level_fallback`）。`modelMode` 仍为 `off | cache_expired | always`，`requestShape` 仍为
+  `shared_prefix | isolated`，`defaultCacheTtlSeconds = 3600`。
+- **失败码与指标**：`compaction-failure.ts` / `compaction-failure-metrics.ts` 归一为 `INVALID_HISTORY`、
+  `INVALID_CHECKPOINT`、`CHECKPOINT_PROVIDER_FAILED`、`COMPACTION_INPUT_TOO_LARGE`、`COMPACTION_MODEL_UNAVAILABLE`、
+  `POST_ADMISSION_FAILED`、`COMPACTION_ABORTED`、`UNKNOWN_ERROR`；计数 `compact_failure_total{trigger,outcome,error_code}`；
+  诊断只带尺寸/阶段，不带对话内容。
+- **请求体字节准入**（`request-body-byte-admission.ts`）：fetch 边界量 UTF-8 字节，超 `max_request_body_bytes`
+  （默认 64 MiB）时在任何网络 I/O 前合成 413 `request_too_large` / `REQUEST_BODY_TOO_LARGE`；checkpoint 将
+  `request_too_large` 列入 `EXPLICIT_INPUT_TOO_LARGE_CODES` 触发候选收缩。
+- **其他**：`checkpoint-prompt.ts` 不再读取 promptSnapshots；新增 `footprint-serialization-cache.ts` 与外置媒体 stub；
+  `quotaAutoResume.enabled` 默认 true；`subagent.maxConcurrentPerSession` 默认 4；advisor 增加
+  `reviewSchedule`（steps/time）、`reviewIntervalMs`、`timeoutMs`、`question` 参数；新增 storageRetention runner 与
+  sqlite backup expiry。
+
+### 10.4 对 §7.1 的对照更新
+
+| MiniMax 机制 | 本仓现状（2027-01-02，v1.0.109） | 判断 |
+| --- | --- | --- |
+| Tool Search + 延迟工具 | v1.0.107 已有 `search_tool` 查询面（`select:`/`mcp__<server>`/中文 BM25/`regex`/`namespace`/`top_k`/`offset`/32 KiB `oversized`/MCP `pending`/`needsAuth`/`failed`） | 缺固定 2k 目录预算、`carryAcrossCompaction`、窗口冻结/可用性通知、`directCall`；按成本评估 D8 列 P3 |
+| 压缩窗口冻结 | 本仓 MCP 声明/技能目录仍随会话装配变化，无请求副本 after-summary 目录与 `canAppend` 防抖 | 先按 §7.2 零代码前缀审计；若出现压缩后重复 `search_tool`/工具名错误，再吸收 |
+| PTC / `run_code` | codemode 已落地（M1–M3、压缩后 store 摘要与超限返回值落盘随 v1.0.91–104） | 0.8.x 报告“未发现 run_code”已过时；保持现有 codemode 路线 |
+| 异步压缩 + 按需检索 | 压缩链路 v1.0.108+ 缓存命中 99.1%，压缩思考占输出 31.4% 但单次收益约 `$0.04/31 次` | 优先 D2 统一预算/raw tail 与 D7 失败码/字节准入；D1 压缩思考档位仅 opt-in，专用压缩模型 D9 不默认 |
+| 技能目录预算 | 已有 `skill_listing_budget_chars` / `skill_budget_percent`；v1.0.107 起 `search_tool` 目录/描述更完整 | 仍可补每描述上限、使用度排序、窗口冻结；收益有限 |
+| 模型配对 | 已有 subagent 模型组机制 | MiniMax 0.9.4 的 `maxConcurrentPerSession=4` 可作并发规划参考；成本主线按 D4 量测主回合 reasoning 与委派分档 |

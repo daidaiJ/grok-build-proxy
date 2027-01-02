@@ -2,9 +2,10 @@
 
 > **状态：调研完成，待拍板；纯文档，无代码改动。**
 > fork 基线：`main 73a0e93b`（v1.0.108）。参考源码/文档快照：
-> - MiniMax Code：`MiniMax-AI/minimax-code` `v0.8.5-8-g83d6ef8`（MIT）
+> - MiniMax Code：`MiniMax-AI/minimax-code` `v0.8.5-8-g83d6ef8`（MIT）；2027-01-02 增补 `v0.9.4`（`209a50bf`，2026-12-30，见 §4.7）
 > - Apache Maka：`apache/maka` 2026-12-28 快照，compaction/recall 源码读取时 `f51cc04c`（当日 main 其后推进到 `bc34997c`，未逐行复核差异）
 > - pi-async-compaction：`almogdepaz/pi-async-compaction` `30788ed3`（v0.2.1，2026-12-25）
+> - OpenCode：`v2.7.0` release notes（2026-12-29，只读；见 §2.5）
 > - Amp：`ampcode.com/news/neo`（2026-05-06）、`ampcode.com/news/handoff`（2025-10-23），闭源产品的公开文章
 
 ## 0. 先回答
@@ -28,7 +29,7 @@
 
 | 对象 | 许可 / 开源状态 | 快照 | 可借鉴的部分 |
 |---|---|---|---|
-| MiniMax Code / Bunny | MIT；Bunny 完整源码开源 | `v0.8.5-8-g83d6ef8` | 分段上下文预算、后台分段压缩、保留窗口、结构化 handoff、工作状态账本 |
+| MiniMax Code / Bunny | MIT；Bunny 完整源码开源 | `v0.8.5-8-g83d6ef8`；增量 `v0.9.4` `209a50bf`（2026-12-30） | 分段上下文预算、后台分段压缩、保留窗口、结构化 handoff、工作状态账本、失败码/字节准入 |
 | Apache Maka | Apache-2.0；Rust | 2026-12-28 快照 | 后台 summary 的 prepare/adopt 与校验、Recall 原始历史检索 |
 | pi-async-compaction | MIT | `30788ed3`（v0.2.1） | snapshot→ready→apply 状态机、13 项采用校验、成本公式 |
 | Amp | 闭源；仅公开文章 | neo/handoff 文章 | 方向参考：compaction-first、90% 触发自动压缩；不采纳“移除 Handoff”的产品判断 |
@@ -56,6 +57,9 @@
 - 重建预算 `B` 的 shares（percent）：summary 30、recentTurns 22、userWords 20、ledger 10、
   spaces 10、status 8；每项按 `B` 分配，未用份额可在部分段之间回补。实际渲染在
   `segment/rebuild-pipeline.ts`，summary 目标预算由 `summaryBudgetTokens` 传入压缩器。
+  2027-01-02 核对 v0.9.4：shares 改为 recentTurns 55、summary 12、ledger 12、userWords 8、
+  spaces 8、status 5；`B ≥ 10k` 时 summary/ledger 各保底 2,500（从 recentTurns 扣），
+  summary 超 15,000 tokens 的部分回补 recentTurns（详见 §4.7）。
 
 **后台压缩运行时**（`packages/local-runtime-v2/src/service/turn-system/compaction/segment/`）：
 
@@ -166,6 +170,16 @@ compaction-first、窗口 90% 触发自动压缩；`ampcode.com/news/handoff`（
 旧 Handoff 概念、统一用 compaction。对我们而言，只借“压缩是长程主路径”的方向；**不采纳
 “去掉显式 handoff/恢复指针”**，本仓的 `.handoff` + 索引已是有效基础能力。
 
+### 2.5 OpenCode v2.7.0：压缩 checkpoint 保留子代理/运行中 job
+
+- **来源**：OpenCode `v2.7.0` release notes（2026-12-29，文档级，未逐行读源码）。
+- **与压缩相关的变更**：compaction checkpoint 保留 subagents 与运行中 job 的状态，不再在压缩时丢失任务表引用；
+  subagents 支持后台 job；新增 decoded session history 缓存；修复 Anthropic cache-breakpoint / effort；
+  prompt-cache warming 仅在显式声明缓存能力的模型上启用（避免对非缓存模型做无效预热）；新增 MiniMax effort variants。
+  Code Mode 侧新增 `fetch("opencode:///api/...")` 与 `opencode_api` 权限，webfetch 迁入 Code Mode。
+- **对本篇的意义**：对应 §4.1 采用校验的“压缩后保留后台任务/子代理清单”补充项；其余为缓存纪律与 Code Mode 结构参考
+  （详见 [`../agentic-loop-token-cost-2026-11/README.md`](../agentic-loop-token-cost-2026-11/README.md) §9）。
+
 ## 3. 本仓现状（v1.0.108 / `73a0e93b`）
 
 | 维度 | 现状 | 证据 |
@@ -244,6 +258,9 @@ pass 的低命中。与现有 `PrefireState` 的区别是：当前 prefire 只�
   12. 应用后不会立即再次超过阈值（建议目标不超过 §4.2 的 post-compaction 预算）；
   13. 若应用流程新增恢复省略/清理（sanitizer 剥掉消息），只允许作用于 `first_kept_item`
       之后的失败 assistant 消息，不触碰保留前缀；
+  14. 采用后保留后台任务/子代理状态清单与运行中 job 引用（对照 OpenCode v2.7.0 compaction
+      checkpoint 保留 subagents/运行中 job；本仓已有 state reminders，补“压缩后子代理/任务仍可查询、
+      可继续等待”的验收用例）；
   任一失败 → 标记 `stale` 并走同步压缩兜底，不阻塞主回合。
   （其中第 7–10 条吸收 Maka 的输入/route/SummaryResult/Stop 校验；Maka 的 `usable_summary`
   直接检查成功且无诊断、结束原因为 `Stop`、非 native 时 summary 为 `Some(Text)` 且文本
@@ -263,6 +280,8 @@ pass 的低命中。与现有 `PrefireState` 的区别是：当前 prefire 只�
 缓存前缀并按安全点采用，不会把主回合的 97%+ 命中率进一步拉低。
 
 ### 4.2 第一梯队：统一 post-compaction 重建预算（P1）
+
+> 2027-01-02 增补：MiniMax v0.9.4 的 shares 修订与推荐份额见 §4.7；下面的份额保留为 2026-12-28 基线。
 
 **现状问题：** 目前摘要硬帽（21k–32k tokens）、摘要预留 32,768、restored files 最高
 50k tokens、relay anchor 24k 字符（约 6k tokens）与 system reminder 是**独立上限**，边缘
@@ -291,6 +310,8 @@ pass 的低命中。与现有 `PrefireState` 的区别是：当前 prefire 只�
   12.5k–21.8k 的实测作为基准，不因改造明显回退。
 
 ### 4.3 第一梯队：受控 raw recent tail（P1，异步采用的前置）
+
+> 2027-01-02 增补：MiniMax v0.9.4 将 recentTurns 份额提高到 55%，方向与本节一致；份额对齐见 §4.7。
 
 **为什么：** `for_compaction()` 把 `recent_messages` 清空后，压缩后模型只看到摘要、最后
 user query、restored files 和 reminders；最新错误信息、测试输出、刚改完的代码片段往往
@@ -378,6 +399,29 @@ review 全链路。
 - 可选体验：仅在后台任务存在时在状态行/`/stats` 显示 `preparing` / `ready`，不要新增
   常驻噪声；失败只在超过退避阈值后提示。
 
+### 4.7 2027-01-02 增补：MiniMax v0.9.4 份额修订与 OpenCode v2.7.0
+
+- **MiniMax v0.9.4（`209a50bf`，2026-12-30）重建 shares**：`provider-budget.ts` 将 `B` 的 shares 从
+  summary 30 / recentTurns 22 / userWords 20 / ledger 10 / spaces 10 / status 8 改为
+  **recentTurns 55 / summary 12 / ledger 12 / userWords 8 / spaces 8 / status 5**；`B ≥ 10k` 时
+  summary 与 ledger 各保底 2,500（缺口从 recentTurns 扣），summary 超过 15,000 tokens 的部分回补
+  recentTurns；`B = min(0.2 × softLine, 25_000)`、`softLine = 0.6 × (window - min(maxOutput, window/4))`
+  公式不变。对本篇 §4.2/§4.3 的含义：预算更多给近期原始上下文，摘要保持有界；本仓可按
+  [`../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md`](../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md)
+  D2 的初始份额落地（400k 窗口 `B=25k`：summary/handoff 25%、raw recent tail 30%、
+  relay anchor + last query 15%、restored files/read ledger 15%≈3.75k、state reminders 15%），
+  并以 `raw_tail_percent=0` 起步保持现状、按 `tokens_after ≤ fixed_prefix + B` 验收。
+- **压缩模型来源、失败码与字节准入**：0.9.4 新增官方压缩模型前置可用性检查（失败
+  `COMPACTION_MODEL_UNAVAILABLE`）、受管模型不支持配置档位时回退模型默认并记
+  `compaction_model_level_fallback`、稳定失败码与 `compact_failure_total{trigger,outcome,error_code}`；
+  fetch 边界超过模型 `max_request_body_bytes`（默认 64 MiB）时在网络 I/O 前合成 413
+  `request_too_large`，checkpoint 将其列入 `EXPLICIT_INPUT_TOO_LARGE_CODES` 触发收缩。对应 §4.6 的
+  失败原因/可观测字段增补与成本评估 D7。
+- **OpenCode v2.7.0（2026-12-29 release notes）**：compaction checkpoint 保留子代理与运行中 job；
+  subagents 后台 job；decoded session history 缓存；Anthropic cache-breakpoint/effort 修复；
+  prompt-cache warming 仅对显式缓存模型启用；新增 MiniMax effort variants。对应 §4.1 采用校验第 14 项
+  “采用后保留后台任务/子代理清单”，避免压缩后丢失任务表引用。
+
 ## 5. 条件项与不照搬
 
 - **不照搬 Pi 的 0.8 早启动比例。** 本仓主回合命中 97%–99%，暖缓存下按 Pi 自己的成本
@@ -431,12 +475,17 @@ review 全链路。
   [`../cache-strategy-port/ledger-cache-breaks-2026-12-27.md`](../cache-strategy-port/ledger-cache-breaks-2026-12-27.md)、
   [`../minimax-code-2026-12/README.md`](../minimax-code-2026-12/README.md)、
   [`../harness-efficiency-special-2026-12/README.md`](../harness-efficiency-special-2026-12/README.md)。
-- 参考源码/文档：MiniMax `packages/shared/src/segment-context-budget.ts`、
+- 参考源码/文档：MiniMax `v0.8.5-8-g83d6ef8` 与 `v0.9.4` `209a50bf`（2026-12-30）：
+  `packages/shared/src/segment-context-budget.ts`、
   `packages/agent-modules/context-manager/src/provider-budget.ts`、
   `packages/local-runtime-v2/src/service/turn-system/compaction/segment/`、
   `packages/local-runtime-v2/src/service/working-state/`；
+  0.9.4 增量文件 `compaction-model-source.ts`、`compaction-failure.ts`、
+  `compaction-failure-metrics.ts`、`request-body-byte-admission.ts`、
+  `mcp-disclosure/{options,catalog,request-context}.ts`；
   Maka `plugins/agent/engine/src/driver/compaction.rs`、
   `plugins/agent/state/migrations/0037_proactive_summary.sql`、
   `plugins/agent/assistant/src/recall/search.rs`、`plugins/agent/native/src/owner/recall.rs`、
   `products/maka/cli/tests/mainline_reopen/background_compaction.rs`；
-  pi-async-compaction `README.md` 与设计文档；Amp 两篇公开文章。
+  pi-async-compaction `README.md` 与设计文档；OpenCode `v2.7.0` release notes（2026-12-29）；
+  Amp 两篇公开文章。

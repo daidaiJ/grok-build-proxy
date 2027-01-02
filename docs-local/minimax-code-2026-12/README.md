@@ -1,7 +1,8 @@
-# MiniMax Code 最新源码可吸收特性（v0.8.5+8，83d6ef8）
+# MiniMax Code 最新源码可吸收特性（v0.8.5+8，83d6ef8；v0.9.4 增量见 §7）
 
 > 快照：`D:/CODE/ai/minimax-code`，HEAD `83d6ef82`（2026-12-18），`package.json` v0.8.5，v0.8.5 后 8 个提交；相对 2026-09-19 的旧基线 `30dd6f27` 共 181 个提交。
-> 对照：本仓 v1.0.102（codemode 已随 v1.0.91–99 落地；H1 safe-point 插话已随 v1.0.89 落地）。
+> 2027-01-02 增补：v0.9.4（2026-12-30，`209a50bf`，同步 0.9.0–0.9.4）只读源码核对见 §7；§0–§6 为 v0.8.5+8 快照结论，未改动。
+> 对照：本仓 v1.0.102（codemode 已随 v1.0.91–99 落地；H1 safe-point 插话已随 v1.0.89 落地；成本评估见 [cost-optimization-review-2027-01](../cost-optimization-review-2027-01/README.md)）。
 > 方法：只读源码与提交说明，未在 MiniMax 仓库执行构建或测试。上层技术报告与评测结论见 [minimax-harness-efficiency-2026-12](../minimax-harness-efficiency-2026-12/README.md)；本仓 codemode 现状见 [codemode-port](../codemode-port/README.md)。本文只记录最新代码里值得落到本仓的机制、与本仓现状的差距和落地顺序。
 
 ## 0. 结论
@@ -179,6 +180,7 @@
 
 - 本地克隆：`D:/CODE/ai/minimax-code`。旧笔记记录的原克隆路径彼时已不存在（仅剩 `codex-src`/`qwen-code`/`zcode`），本轮重新克隆到该路径并补齐完整历史。
 - `git describe`：`v0.8.5-8-g83d6ef8`；旧源码笔记基线：`30dd6f27`（2026-09-19）。
+- 2027-01-02 增量：`v0.9.4`（2026-12-30，`209a50bf5546ee2afa9bf7041a9bf1f324451438`，同步 0.9.0–0.9.4）；只读对比 0.8.5 与 0.9.4 源码，未构建/测试，见 §7。
 - 旧笔记：[agent-cli-tracking/notes/minimax-code.md](../agent-cli-tracking/notes/minimax-code.md)。
 - 上层评测与机制报告：[minimax-harness-efficiency-2026-12/README.md](../minimax-harness-efficiency-2026-12/README.md)。
 - 本仓现状核对：`docs-local/codemode-port/`、`docs-local/harness-efficiency-special-2026-12/README.md`、`crates/codegen/xai-grok-shell/src/session/acp_session_impl/{loop_detect,turn}.rs`、`crates/codegen/xai-grok-tools/src/implementations/{search_tool,use_tool}/`、`crates/codegen/xai-grok-shell/src/session/codemode/service.rs`。
@@ -286,3 +288,46 @@
   4 资产，随 v1.0.107 发版并三处部署（详见 `docs-local/PATCHES.md` v1.0.107 节）。
 - 代码落点：`crates/codegen/xai-grok-tools/src/{types/{tool_index.rs,mod.rs},implementations/search_tool/{mod.rs,types.rs}}`、
   `crates/codegen/xai-grok-shell/src/session/{tool_index.rs,tool_index_tests.rs,acp_session_impl/{mcp.rs,mcp_snapshot.rs}}`。
+
+## 7. v0.9.4 增量（2026-12-30，209a50bf；2027-01-02 只读源码）
+
+> 快照：`D:/CODE/ai/minimax-code` tag `v0.9.4`，commit `209a50bf5546ee2afa9bf7041a9bf1f324451438`（2026-12-30），同步 0.9.0–0.9.4。
+> 方法：只读源码与提交说明，未构建/测试。先核对 0.8.5→0.9.4 diff：`compaction-config.ts` 与 0.8.5 完全相同；Turn 模型压缩继承 `thinkingLevel`、`length` 且无文本归一化 `output_exhausted` 在 0.8.5 已存在，不是 0.9.4 新增。
+
+### 7.1 压缩模型来源、失败码与重建预算
+
+- **压缩模型来源与回退（`compaction-model-source.ts`）**：
+  - 官方压缩模型（`minimax/*`、`minimax_api_key/*`）在 `prepare` 阶段前置检查可用性与凭据，失败直接以 `COMPACTION_MODEL_UNAVAILABLE` 结束，不再拖到请求期才报错。
+  - 只有安装器初始写入且用户未修改的官方模型，在缺少凭据时才静默退回 Turn 模型，记日志 `compaction_official_model_skipped`。
+  - 受管模型不支持配置的 `modelVariant`/`modelThinking` 档位时，退回模型默认档并记 `compaction_model_level_fallback`。
+  - 配置项仍为 `model` / `modelVariant` / `modelThinking` / `modelMode`（`off | cache_expired | always`）/ `defaultCacheTtlSeconds`（默认 3600）/ `requestShape`（`shared_prefix | isolated`）；`modelThinking` 只在配置专用压缩模型时生效。
+- **稳定失败码与指标（`compaction-failure.ts`、`compaction-failure-metrics.ts`）**：错误归一为 `INVALID_HISTORY`、`INVALID_CHECKPOINT`、`CHECKPOINT_PROVIDER_FAILED`、`COMPACTION_INPUT_TOO_LARGE`、`COMPACTION_MODEL_UNAVAILABLE`、`POST_ADMISSION_FAILED`、`COMPACTION_ABORTED`、`UNKNOWN_ERROR`；计数 `compact_failure_total{trigger,outcome,error_code}`；诊断字段只含尺寸/阶段等元数据，不带对话内容。
+- **重建预算 shares 修订（`provider-budget.ts`）**：`B = min(0.2 × softLine, 25_000)`、`softLine = 0.6 × (window - min(maxOutput, window/4))` 公式不变；shares 从 0.8.5 的 summary 30 / recentTurns 22 / userWords 20 / ledger 10 / spaces 10 / status 8 改为 **recentTurns 55 / summary 12 / ledger 12 / userWords 8 / spaces 8 / status 5**。`B ≥ 10k` 时 summary 与 ledger 各保底 2,500 tokens（缺口从 recentTurns 扣）；summary 超过 15,000 tokens 的部分回补 recentTurns。方向是“更多近期原始上下文、摘要保持有界”。
+- **其他压缩相关**：`checkpoint-prompt.ts` 不再读取 promptSnapshots；新增 `footprint-serialization-cache.ts` 与外置媒体 stub（压缩足迹序列化缓存与媒体占位）。
+
+### 7.2 请求体字节预准入（`request-body-byte-admission.ts`）
+
+- 在 fetch 边界量取序列化后的 UTF-8 字节数，超过模型 `max_request_body_bytes`（MiniMax 默认 64 MiB）时，在任何网络 I/O 之前合成 413 `request_too_large` / `REQUEST_BODY_TOO_LARGE`。
+- checkpoint 把 `request_too_large` 列入 `EXPLICIT_INPUT_TOO_LARGE_CODES`，会走候选收缩/压缩重试，而不是被当成通用 provider 错误。
+- 对应本仓成本评估 D7；本仓当前无请求体字节预准入。
+
+### 7.3 MCP 披露默认值与窗口冻结
+
+- **默认值（`mcp-disclosure/options.ts`）**：`enabled = true`、`thresholdPct = 0.15`、`minDeferCount = 1`、`topKDefault = 5` / `topKMax = 20`、`maxSchemaTextLen = 4096`、`catalog = true`（`DEFAULT_CATALOG_BUDGET_TOKENS = 2_000`）、`exactSelect = false`、`directCall = false`、`carryAcrossCompaction = false`、`deferBudgetTokens = 27_500`（未显式配置比例时生效；对应 0.8.x 报告里的 27.5k schema 阈值）。
+- **目录渲染（`catalog.ts`）**：每组固定一行表头，工具行按整组全有或全无；内置组优先；Skill 绑定 namespace 合并说明，控制目录字节稳定与预算。
+- **请求上下文（`request-context.ts`）**：延迟目录、已携带（carried）定义与 `<tool-availability-update>` 可用性通知都只写请求副本，插在最近一次压缩 summary 之后（无 summary 时在历史开头），不改持久历史；窗口之间前缀一致；`canAppend` 标记避免容量边界反复插入造成前缀抖动。压缩后补回已发现工具定义对应 `carryAcrossCompaction`（默认关）；`directCall` 让非 PTC Turn 可直接按工具名调用延迟工具，默认关。
+- 其他阈值：`toolResultCompaction` 默认 `maxInlineKiB = 64`、`mcpDetailsMaxInlineKiB = 32`；`requestMedia.image` 默认 2000×2000、base64 3.5 MiB（硬帽 5 MiB）。
+
+### 7.4 其他 0.9.4 变更（非成本主项）
+
+- 配置默认：`quotaAutoResume.enabled = true`；`subagent.maxConcurrentPerSession = 4`。
+- advisor：新增 `reviewSchedule`（steps/time）、`reviewIntervalMs`、`timeoutMs` 与 `question` 参数。
+- 存储：新增 storageRetention runner 与 sqlite backup expiry。
+- 提交正文另含 plugin marketplaces、Bunny 改进、ACP `--config`、plan review、`ask_user` 多选、批量 `task_output(task_ids)`、PTC 顶层拦截、Node 版本管理器修复、bracketed paste 1 MiB、安全加固；依赖升级 undici 8.14.1、cross-spawn 7.1.2。
+
+### 7.5 吸收取舍（对照本仓成本评估）
+
+- **建议吸收**：7.1 失败码/指标 + 7.2 字节预准入对应 D7；7.1 shares 修订支撑 D2（统一重建预算 + 有界 raw tail + Restored Files 收紧）；7.3 固定 2k 目录预算、`carryAcrossCompaction`、窗口冻结/可用性通知对应 D8（P3 条件项）；7.1 官方压缩模型预检与回退对应 D9（P3 条件项，不默认）。
+- **保持观察**：7.3 的 `directCall` 视工具调用错误率再评估；7.4 多为产品面/配置项，与成本主线无直接关系，不搬。
+- **与本仓差异**：本仓 `search_tool` 已在 v1.0.107 落地查询面（`select:`/`regex`/`namespace`/分页/32 KiB 帽/MCP 状态事实），缺固定目录预算、压缩后携带、窗口冻结与通知；压缩链路 v1.0.108+ 缓存命中 99.1%，优先做预算/裁剪而非专用压缩模型。
+- 详细设计与量化见 [cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md](../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md)。

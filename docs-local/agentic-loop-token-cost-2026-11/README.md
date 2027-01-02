@@ -12,6 +12,7 @@
 > `deepseek-flash` 价格口径估算，文中标“估算”。插件与内核细节只在解释成本路径时引用。
 > v4.0–v4.2 的 ZCode 成本/效率增补见
 > [`../zcode-harness-efficiency-2026-12/README.md`](../zcode-harness-efficiency-2026-12/README.md)。
+> 2027-01-02 增补：§9 记录 OpenCode `v2.7.0`（2026-12-29 release notes）与 ZCode 当前版本状态；§0–§8 的 2026-11 基线结论保留不变。
 
 ## 0. 结论先行
 
@@ -535,3 +536,23 @@ system 节点再替换头部；compaction 后下一次请求提交一次全量 r
 - `crates/codegen/xai-grok-shell/src/session/acp_session_impl/length_salvage.rs`：本仓 LengthContinue 预算。
 - `crates/codegen/xai-chat-state/src/actor/replay_diet.rs`：当前 diet gate 与纯函数。
 - `crates/codegen/xai-grok-shell/src/session/compaction.rs`：prefire、summary reserve、阈值。
+
+## 9. 2027-01-02 增补（OpenCode v2.7.0 / ZCode 状态）
+
+> 来源：OpenCode `v2.7.0` release notes（2026-12-29，文档级，未逐行读源码）；ZCode 最新仍为 `v4.2.0`（`82a618d4`，2026-12-07）。本节不改变 §0/§5/§6 的优先级排序。
+
+- **OpenCode v2.7.0 与成本相关的变化**：
+  - Code Mode 新增 `fetch("opencode:///api/...")` 与 `opencode_api` 权限，webfetch 迁入 Code Mode；
+    subagents 支持后台 job；新增 decoded session history 缓存。
+  - compaction checkpoint 保留 subagents 与运行中 job 的状态，压缩后任务表引用不丢失（对应
+    [`../async-compaction-absorption-2026-12/README.md`](../async-compaction-absorption-2026-12/README.md) §4.1 采用校验第 14 项）。
+  - 修复 Anthropic cache-breakpoint / effort；prompt-cache warming 仅在显式声明缓存能力的模型上启用；
+    新增 MiniMax effort variants。
+- **对本篇结论的影响**：
+  - P0/P1 排名不变：Code Mode 作为 step 折叠器（§2/§6.2）、结果头部裁剪与读去重（§6.3/§6.4）仍是主线；
+    OpenCode 把 webfetch/Code Mode `fetch` 并入程序化工具面，方向与 §2 “Code Mode 折叠 step”一致。
+  - 缓存纪律与 §6.1 的“热缓存不轻易重写前缀”一致：warming 仅针对显式缓存模型，避免无效预热成本。
+  - compaction checkpoint 保留子代理/运行中 job 补进异步压缩评估的采用校验；ZCode 自 v4.2.0 后无新版本，既有
+    ZCode 增补仍以 [`../zcode-harness-efficiency-2026-12/README.md`](../zcode-harness-efficiency-2026-12/README.md) 为准。
+  - 成本评估与推荐设计见
+    [`../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md`](../cost-optimization-review-2027-01/prototype-absorption-2027-01-02.md)。

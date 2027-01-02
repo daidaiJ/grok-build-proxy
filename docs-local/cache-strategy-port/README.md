@@ -299,3 +299,7 @@ deepseek 条目实际走 chat_completions/responses——probe 门（dsh-port §
   - **教训**：判定“放得下”与真正裁剪输入必须同源；共享缓存的辅助请求必须复用
     主请求的对话视图与工具形状。详见
     `ledger-cache-breaks-2026-12-27.md` §5.1–§5.2。
+- **2027-01-02 实测收益与缓存未命中定位归档**：见
+  [`../cost-optimization-review-2027-01/README.md`](../cost-optimization-review-2027-01/README.md)
+  （v1.0.108 后压缩未命中 3.22M → 0.07M；主请求未命中 73.5% 为结构性新增，
+  `unknown` 7.44M 指向 provider/relay 瞬时未命中；含复算方法与口径）。
