@@ -68,14 +68,14 @@
 - **验收标准：** 重启 TUI 后验 `search_replace` diff/截断提示与 `replace_all` 次数、`write` 行列计数、图像 `Image <path> [<mime>]`、bash 进度折叠/行号范围/快照续读/超时文案/`[took X]`、全部参数别名与缺参缺失+未知+期望清单；并观察编辑后紧邻 `read_file` 重读是否减少。
 - **详情指针：** `docs-local/oppi-pi-rich-adoption-2027-01.md`、PATCHES v1.0.109 节。
 
-### webui-lan-m1 — active（提交/CI 中，M1 LAN 网关 + 看板/Inbox/Outbox）
-- **当前状态：** 新 crate `xai-grok-gateway`（`grok-gateway/1` 领域协议 + ACP stdio 子进程桥接 + 原生 ES module 薄壳 WebUI 嵌入）与 `grok agent gateway` CLI 接线完成，待推送 main 验证 CI 与 v1.0.110 发版部署；TCS Debian 薄桥接层本轮只写契约（不透明信封缓冲 + 游标/ACK + RPC 透传，不持业务状态机），T3 Code fork 保留为后续可选渲染层。
-- **关键证据：** 静态审查两轮；mock 同协议 + 浏览器桌面 1440/移动 390 端到端验证（看板/收件箱/发件箱/详情 refs 懒加载/older 分页/重连 resync/配对与 token）；`node --check` app.js PASS；Rust 本机未编译，CI 权威。
-- **验收标准：** `grok agent gateway` 启动与 token/CSP/同源校验；桌面与手机看板 5 列+r 筛选持久化；会话详情 delta、refs 懒加载、older 保滚动、发送/插话/排队/停止、队列立即发送；收件箱四类交互回包与跨端 1s 内移除、TTL 清扫；弱网重连/resync/agent 退出；详见 PATCHES v1.0.110 节。
+### webui-lan-m1 — active（v1.0.110 已发并三处部署，M1 LAN 网关 + 看板/Inbox/Outbox；待活体验收）
+- **当前状态：** 新 crate `xai-grok-gateway`（`grok-gateway/1` 领域协议 + ACP stdio 子进程桥接 + 原生 ES module 薄壳 WebUI 嵌入）与 `grok agent gateway` CLI 接线随 v1.0.110（复用 tag 指向修复提交 `1b25bbfd`，含启动死锁修复）发版并三处部署；本机实机冒烟与浏览器 E2E（配对、建会话、发消息 `pong`、看板/收件箱/发件箱、刷新重连、390 移动视口）通过；TCS Debian 薄桥接层本轮只写契约（不透明信封缓冲 + 游标/ACK + RPC 透传，不持业务状态机），T3 Code fork 保留为后续可选渲染层。
+- **关键证据：** build `53306038574` 双绿（head `1b25bbfd`）；release `53312601537` 4 资产（旧 tag/release 已替换），Windows zip sha256 `859a0f2f…`、exe sha256 `38123d3e…`、`--version` = `grok2 1.0.110 (1b25bbfda17e)`；首次 tag `edc0faef` 实测 `initialize` 30s 超时死锁已由 `1b25bbfd` 修复；PATCHES v1.0.110 节。
+- **验收标准：** 启动/配对/CSP/同源基础、建会话、发消息流式（思考折叠）、看板/收件箱/发件箱渲染、刷新重连与 390 视口已实测；余：收件箱四类交互（权限/提问/计划/elicitation）经真实 agent 回包与跨端 1s 内移除、TTL 清扫、跨源 Origin 拒绝；会话详情 refs 懒加载/older 保滚动/插话（`_x.ai/interject`）/队列立即发送/停止；弱网重连/resync/agent 退出；移动端真机；详见 PATCHES v1.0.110 节。
 - **详情指针：** `docs-local/cross-device-protocol-2026-12/webui-lan-m1.md`、`ui-fork.md`、PATCHES v1.0.110 节。
 
 ### 未验证事项
-- [ ] v1.0.110 活体验收：`grok agent gateway` 启动/token/CSP/同源；看板/收件箱/发件箱/详情（refs 懒加载、older 保滚动、发送/插话/排队/停止、队列立即发送）；四类交互回包与 TTL；弱网重连/resync/agent 退出（详见 PATCHES v1.0.110 节）
+- [ ] v1.0.110 活体验收：启动/配对/CSP/同源基础、建会话、发消息流式（含思考折叠）、看板/收件箱/发件箱渲染、刷新重连、390 视口已由本机浏览器 E2E 通过；余四类交互回包与 TTL、跨源 Origin 拒绝、refs 懒加载/older 保滚动/插话/队列/停止、弱网重连/resync/agent 退出（详见 PATCHES v1.0.110 节）
 - [ ] v1.0.109 活体验收：编辑 diff/截断提示与 `replace_all` 次数、`write` 行列计数、图像路径文案、bash `\r` 折叠与 1/3-2/3 行号 marker/`.full.log` 快照续读/超时与 `[took X]`、参数别名（含秒→毫秒）与缺参全量提示（详见 PATCHES v1.0.109 节）
 - [ ] v1.0.108 活体验收：压缩请求 `cached ~99%`/`two_pass_used=false`（不再 12,032）、提示变更与 `/btw`/title/压缩前缀对齐、promptId 回显与插话幂等认领（详见 PATCHES v1.0.108 节）
 - [ ] v1.0.107 活体验收：第 7 项停滞提醒（`shell.subagent_stall.reminder_enqueued`/`dropped`；等审批暂停、结束/新进展不投递）、第 9 项压缩后 `## Restored Files`（≤5 文件/单文件 5k/2000 行/总量 50k/deny 不弹窗/已删跳过/冷恢复不读盘）、第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`/`next_offset`/`oversized`/`available_servers` 及 `shell.mcp_startup_grace.done`（详见 PATCHES v1.0.107 节）
@@ -142,7 +142,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- webui-lan-m1 — v1.0.110 待发：LAN 网关 + 看板/Inbox/Outbox 薄前端；TCS 薄桥接契约已留、T3 fork 保留；`docs-local/cross-device-protocol-2026-12/webui-lan-m1.md`。
+- webui-lan-m1 — v1.0.110 已发并三处部署（复用 tag，含网关启动死锁修复）；实机网关冒烟与浏览器 E2E 通过，余交互/TTL/弱网/插话/队列验收；TCS 薄桥接契约已留、T3 fork 保留；`docs-local/cross-device-protocol-2026-12/webui-lan-m1.md`、PATCHES v1.0.110 节。
 - domestic-cli-absorption — v1.0.107 已发第 7/9/10 项（subagent 停滞提醒、压缩后文件正文回补、`search_tool` 查询面 + MCP 状态事实）；第 1–7/9/10 项全部完成，第 8 项条件挂起（前缀指纹审计 + grace 命中率量测），见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
 - codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）、BM25/1 KiB 声明上限/首行 pragma 随 v1.0.98（`39da6f01`）、压缩后 store 摘要+超限返回值落盘随 v1.0.104（`6791f26c`）；余活体验收、worker 子进程隔离；`codemode-port/adoption-2026-12-15.md` §6–§9。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
@@ -184,8 +184,8 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 
 ## 当前版本
 
-- 本机标准 v1.0.109 `52af204f…` 三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.109 (23508dc5cba7)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 16648，部署前启动）仍为 v1.0.108 映像，重启后加载 v1.0.109；旧 exe 备份 `D:\tool-cli\grok2\grok2.exe.running-1.0.108-ccd08315` 待 TUI 重启后清理（v1.0.107 备份已删）。
-- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.109」节）。最近：v1.0.109 oppi/pi-rich P1（编辑 diff/write 计数、bash `\r` 折叠与 1/3+2/3 行边界截断/快照/续读/超时/`[took X]`、图像路径、参数别名与缺参全量提示）；`docs-local/oppi-pi-rich-adoption-2027-01.md` 记录 P1 落点与 P2 放弃/待拍板项。
+- 本机标准 v1.0.110 `38123d3e…` 三处部署：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、`C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.110 (1b25bbfda17e)`。用户级 `GROK_CODEMODE=1` 仍在。运行中 TUI（PID 16792，部署前启动）仍为 v1.0.109 映像，重启后加载 v1.0.110；旧损坏构建备份 `D:\tool-cli\grok2\grok2.exe.prev-1.0.110-edc0faef`（启动死锁版；旧 v1.0.109 备份已删）。
+- 发版详情与 sha256：`docs-local/PATCHES.md`（最新「v1.0.110」节，同日修复后复用 tag）。最近：v1.0.110 WebUI 多端适配 M1（`xai-grok-gateway` crate + `grok agent gateway` + 原生薄壳 WebUI：看板/收件箱/发件箱/会话详情、`grok-gateway/1` 协议与 TCS 薄桥接契约）；首次 tag `edc0faef` 网关启动死锁，已按用户要求删除旧 release/tag 并重新指向 `1b25bbfd` 重发。
 
 ## 文档地图（docs-local）
 

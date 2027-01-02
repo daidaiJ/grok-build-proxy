@@ -6834,7 +6834,7 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   只出现一次；重复广播不重复处理；被移除/插话的 prompt 响应为 `removedFromQueue`（插话带
   `_meta.interjected=true`）；host-turn 回显（实时与回放）带 `promptId`。
 
-## v1.0.110 — 2027-01-02（WebUI 多端适配 M1：LAN 网关 + 看板 / Inbox / Outbox 薄前端，TCS 桥接契约预留）
+## v1.0.110 — 2027-01-02（WebUI 多端适配 M1：LAN 网关 + 看板 / Inbox / Outbox 薄前端，TCS 桥接契约预留；同日修复后复用 tag）
 
 ### 变更
 
@@ -6852,7 +6852,7 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
     inbox/outbox/queue 投影、交互状态机（permission 5min / plan·elicitation 10min / question 30min TTL、
     first-write-wins、`turn_epoch` 过期、`APPROVAL_*` 错误）与 ACP 退出收尾。
   - `src/runtime.rs`：写命令串行化（`write_lock`）、命令账本预检/记账、ACP 子进程桥接（`session/new`/`session/prompt`/
-    `session/cancel`/`x.ai/interject`、反向请求回包）、会话快照/事件分发、TTL 清扫定时器（1s）与事件广播。
+    `session/cancel`/`_x.ai/interject`、反向请求回包）、会话快照/事件分发、TTL 清扫定时器（1s）与事件广播。
   - `src/acp.rs`：ACP JSON-RPC 行协议子进程客户端（stdout/stderr 读线程、pending 请求超时、反向请求通道）。
   - `src/server.rs`：axum 路由（静态资源公开；`POST /v1/rpc/{method}`、`GET /v1/events`、
     `GET /v1/sessions/{session_id}/events`）、Bearer 常量时间校验、Origin/Host 同源校验、CSP 与安全响应头、
@@ -6885,22 +6885,73 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   board 横向滚动位置被 scroll-snap 首帧覆盖（`scroll-padding-inline` + 恢复期间不落盘）；重复可见 `visibilitychange` 导致
   「连接中」卡死（`EventStream` 连接代次校验 + `resumeAllStreams` 按实际连接状态设置文案）；相对时间/倒计时改用
   `server_time_ms` 校正的 `serverNow()`。
+- 同日实机冒烟发现启动死锁并修复（修复后复用 `v1.0.110` tag 重新发版）：
+  - ACP 启动死锁（`acp.rs` / `runtime.rs`）：`AcpClient::read_loop` 内联调用
+    `client.resolve_response(id, result)`，删除 `AcpInbound::Response` 及 `dispatch_loop` 对应分支；
+    读线程 EOF 后 `fail_all_pending(Closed)`。原实现把 `initialize`/`session/new` 的响应发往依赖
+    `initialize` 完成后才启动的 `dispatch_loop` 转发，导致启动 30s 超时
+    （`ACP initialize failed: agent transport error: timed out waiting for initialize response`）。
+  - `x.ai/interject` 出站方法名补前导下划线 `_x.ai/interject`（ACP 0.10.4 对 `ExtRequest`
+    统一编码为 `_<method>`，shell 注册名为 `x.ai/interject`；params 仍为裸对象）。
+  - `unwrap_ext` 收紧：仅当入站 ext params 同时含字符串 `method` 与 `params` 字段时才解嵌套
+    `{method, params}` 信封；真实 `_x.ai/session/setup` 通知 params 自带 `method`（`phase`/
+    `sessionId`）不再被误路由。
+  - 发版前实机协议探测（用旧 v1.0.110 内置 shell `grok agent --no-leader stdio`，与 gateway 相同的
+    initialize/session-new/prompt 参数）：initialize 0.2s、session/new 0.6s（返回 `sessionId`/`models`/
+    `configOptions`）、session/prompt 2.5s（`stopReason: end_turn`）；收到 `session/update`
+    `agent_thought_chunk`/`agent_message_chunk`/`session_info_update`/`available_commands_update` 与
+    `_x.ai/session_notification` `session_summary_generated`/`response_completed`/`turn_completed`
+    （`prompt_id` 与 `_meta.promptId` 对齐），以及 `_x.ai/session/setup`、`_x.ai/mcp/*`、
+    `_x.ai/queue/changed`、`_x.ai/sessions/changed` 等通知。
 
 ### CI / release / 部署
 
-（待首轮 CI 结果填写）
+- 首个 build `53292918646`（head `b9c7f3a8`）红：`runtime.rs` 缺 `InteractionDraft`/`RespondInput` 导入，
+  `prompt_task` ↔ `start_dispatch_chain` 递归 `Send` 约束失败 → `913d625e` 补导入并将回合派发改走
+  unbounded channel + 独立 dispatcher task（`dispatch_tx`、`enqueue_dispatch`、`dispatch_turn`）。
+- 第二个 build `53295528505`（head `913d625e`）红：`server.rs` `with_state(gateway)` 移动后 println 借用
+  `gateway.config.secret` → `edc0faef` 改 `.with_state(gateway.clone())`。
+- 首轮 build `53298732347`（head `edc0faef`）双绿（created 12:40:37Z → updated 13:21:56Z；
+  windows 12:40:39Z–12:53:56Z，linux 12:40:39Z–13:21:56Z）；tag `v1.0.110` → `edc0faef`，
+  release `53303260294` 双绿但实机冒烟报告上述启动死锁（`initialize` 30s 超时），随即修复
+  （`1b25bbfd`）。
+- 修复提交 `1b25bbfd` build `53306038574` 双绿：created 13:47:57Z → updated 14:44:54Z；
+  windows 13:48:00Z–14:04:48Z，linux 13:48:00Z–14:44:54Z。
+- 用户拍板复用版本号（旧 `v1.0.110` 无人使用）：删除旧 release/tag，将 lightweight tag `v1.0.110`
+  重新指向 `1b25bbfda17e2a9853f38e4bf48c3b111beff52b`；release run `53312601537` 双绿
+  （created 14:45:34Z → updated 14:59:54Z；windows 14:45:36Z–14:58:35Z，linux
+  14:45:36Z–14:59:53Z），4 资产（旧资产被替换）。
+- 资产：Linux tar.gz 87,079,460 B，sha256
+  `767570a5fbbcf8deba87b54168281bc17b0cd067a0c531e815cd9b194467da7e`；Windows zip
+  68,397,846 B，sha256 `859a0f2fe764b36d4b8cbdc38916ad898962ccfd86aef850a0e59a96aa71a75f`；
+  `.sha256` 文件 digest `ad833b2f…` / `b020f0ca…`，`sha256sum -c` 双 OK。
+- 解包 Windows `grok2.exe` sha256
+  `38123d3eb0557ada003a5607e3c6d2c1234d331eb75229c37e99005a0f15ba7c`，
+  `--version` = `grok2 1.0.110 (1b25bbfda17e)`。
+- 本机三处部署同 hash `38123d3e…`：`D:\tool-cli\grok2\grok2.exe`、`C:\Users\panda\.grok\bin\grok.exe`、
+  `C:\Users\panda\.grok\bin\agent.exe`；argv0 输出 `grok2`/`grok`/`agent 1.0.110 (1b25bbfda17e)`。
+  被替换的旧 v1.0.110 损坏构建备份为 `D:\tool-cli\grok2\grok2.exe.prev-1.0.110-edc0faef`，
+  更旧的 `grok2.exe.running-1.0.109-23508dc5` 已删。运行中 TUI（PID 16792）仍为 v1.0.109 映像，
+  重启后加载修复后的 v1.0.110。
+- 实机冒烟（`grok2.exe agent gateway --bind 127.0.0.1:24190 --cwd D:/CODE/ai/grok-build-proxy`）：
+  正常打印监听与配对 URL；`GET /` 200、无 token `POST /v1/rpc/bootstrap` 401、带
+  `~/.grok/gateway-token` 返回 `agent_alive=true`、CSP 等安全头齐全；退出后端口释放、无残留
+  agent 子进程（仅剩 TUI PID 16792）。
+- 浏览器实机端到端（Edge，真实 gateway + 真实 agent）：配对链接进入后 `#token=` 清理、状态「在线」；
+  新建会话「E2E 网关验证」（`session.create` 成功、详情面板打开）；发送
+  `Reply with exactly: pong`：运行中显示停止按钮，完成后 transcript 显示用户消息、折叠「思考过程」、
+  助手 `pong`，头部「已完成/上一回合完成」；看板「已完成」列出现卡片；收件箱出现
+  `Turn completed / pong` 条目（打开会话/归档）；发件箱出现已完成消息；刷新后 token 保持、自动重连；
+  390×844 移动视口无横向溢出（`scrollWidth=390`）、看板列可横滑、详情全屏且 composer 可见。
 
 ### 待活体验收
 
-- `grok agent gateway` 启动：打印监听地址与配对 URL，token 落在 `~/.grok/gateway-token`；`/v1/rpc` 与 SSE 需 Bearer；
-  跨源 Origin 被拒；CSP 生效（无 inline script/style 报错）。
-- 桌面 1440 与手机 390：看板 5 列/工作区筛选（刷新后保持）；打开会话加载快照、折叠工具/长文本展开时才请求 `refs.get`；
-  「加载更早消息」追加更旧条目且视口不跳；发送/插话/排队/停止与流式 delta；队列立即发送/全部立即发送。
-- 收件箱：权限审批、提问（单选/多选/自定义/预览）、计划批准与拒绝反馈、elicitation 表单回包；一端处理后其他端在 1s 内移除；
-  过期交互被 TTL 清扫（5/10/30 分钟）。
-- 发件箱：队列项立即发送与状态推进；打开会话。
+- 收件箱四类交互（权限审批、提问单选/多选/自定义/预览、计划批准与拒绝反馈、elicitation 表单回包）经真实 agent
+  触发并跨端 1s 内移除；TTL 清扫（5/10/30 分钟）；跨源 Origin 被拒。
+- 会话详情：工具卡/长文本 `refs.get` 懒加载、`events.older` 追加且视口不跳、折叠块展开；
+  `turn.steer` 中途插话（`_x.ai/interject`）、排队与 `queue.run_now`/`run_all`、`turn.cancel`。
 - 弱网：断网/后台恢复重连补齐、超窗/epoch 变化 `resync`；杀进程重启后客户端自动恢复；agent 退出提示与离线展示。
-- 移动端：底部 tab、safe-area、详情全屏、交互区滚动与 composer 固定、无横向溢出。
+- 移动端真机：底部 tab、safe-area、详情全屏、交互区滚动与 composer 固定、无横向溢出。
 
 ## v1.0.109 — 2027-01-01（oppi/pi-rich P1：编辑 diff / bash 输出整形与快照 / 图像路径 / 参数别名与缺参提示）
 
