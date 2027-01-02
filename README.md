@@ -35,8 +35,9 @@
 | 供应商套餐用量 | SuperGrok 额度 | `/usage` 显示 7 家套餐/余额：OpenCode Go、Command Code、智谱 GLM、Kimi、MiniMax、DeepSeek 官方余额、Cline Pass | 默认 |
 | 用量/性能报表 | 基础统计 | `/stats` 5h/日/周/30 天 × 模型/用途/会话，缓存命中、缓存断崖（含 `new_turn_cold`/`idle_expiry`/`dilution`，记录 `cachedDropTokens`，跳过 `prompt_tokens=0` 退化样本）、TTFT/TPS p50/p90、API 成本、Code Mode 汇总；账本含 turn/step/stopReason/attempts；`grok2 stats` CLI 同源 | 默认 |
 | 国模流式兼容 | OpenAI 兼容基线 | `reasoning_content`/`reasoning`/`reasoning_text` 别名、think 标记剥离与回填、Responses 非标事件/keepalive/未知非终止帧容错、缺失工具 id 合成、扁平缓存命中字段；推理投影卫生（跨模型/backend 丢弃 encrypted reasoning、尾部/无正文 reasoning 丢弃、`reasoning_reset` 持久化标记）与 400 一次性剥离修复重试 | 默认 |
-| 工具调用准确率 | 原始工具名/参数名，无别名与拼写提示 | `run_command`/`run_terminal_cmd` → `run_terminal_command` 静默别名；`read_file` 接受 `file_path`/`filePath`/`path`；未知工具给大小写/近似拼写建议；已知工具非法 JSON 直接归因；路径不存在给全仓相似建议（≤3 条）；`grep` 拦截空/`.*` 通配、支持多 `glob` 与 `exclude`、Content 结果附续读 footer；`search_replace` 精确未命中时自动剥离 read 行号前缀重试（唯一匹配才应用） | 默认 |
+| 工具调用准确率 | 原始工具名/参数名，无别名与拼写提示 | `run_command`/`run_terminal_cmd` → `run_terminal_command` 静默别名；参数别名补齐：`read_file`（`file_path`/`filePath`/`path`、`offset` 别名 `start_line`/`line`、`limit` 别名 `lines`/`max_lines`）、`search_replace`（`path`/`oldString`/`newString`/`replaceAll` 等）、`write`（`path`/`contents` 等）、bash（`cmd`/`script`、`timeout_seconds` 等秒→毫秒）；缺参报错列出缺失、未知与全部期望参数；未知工具给大小写/近似拼写建议；已知工具非法 JSON 直接归因；路径不存在给全仓相似建议（≤3 条）；`grep` 拦截空/`.*` 通配、支持多 `glob` 与 `exclude`、Content 结果附续读 footer；`search_replace` 精确未命中时自动剥离 read 行号前缀重试（唯一匹配才应用） | 默认 |
 | 工具结果错误态 | 仅工具文本结果 | `ToolResultItem.is_error` 贯通：Anthropic `tool_result.is_error`（仅 true 序列化）、Hook `PostToolUseFailure` 与 `ToolOutput::is_error()` 同源、旧会话冷恢复缺字段默认 false；`grep` exit 1 不置错 | 默认 |
+| 工具结果呈现 | 纯成功句、无路径图像占位、按字符 50/50 截断 | `search_replace` 回显带行号的 `-`/`+` 变更行片段（≤3000 字符，超出提示重读；`replace_all` 报次数）；`write` 成功句附 `(N lines, M bytes)`；图像结果标 `Image <path> [<mime>]`；bash 进度 `\r` 折叠（CRLF 归一）、1/3 头 + 2/3 尾按行边界截断与行号范围 marker、截断快照 `<stem>.full.log` 与续读提示、超时可行动说明与 ≥30s `[took X]` | 默认 |
 | Bash 护栏 | 无 | 前台顶层长 `sleep`（≥25 s）在 hook/权限之前直接拒绝并提示改后台；`FOO=1 sleep`、`timeout 40 sleep`、复合命令、`run_in_background`/`timeout: 0`/`block_until_ms: 0` 放行 | 默认 |
 | 网关/网络 | 环境变量代理 | `[network]` host 后缀代理、单模型 `use_proxy`、IP 自签证书放行、`${session_id}` 会话亲和头、provider 级 `extra_headers`/`env_http_headers`/`query_params` | 配置 |
 | 视觉桥 | 纯文本模型收到图片通常报错 | 主模型 `accepts_images = false` 时，用户图/工具图经 `[models] image_description` 识图模型转写；BYOK 必须显式指定，缺省剥图并提示 | 配置 |
@@ -56,7 +57,7 @@
 
 ## 当前实现状态
 
-当前发布基线为 **v1.0.108**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+当前发布基线为 **v1.0.109**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
 
 | 版本 | 主要改动 |
 |---|---|
@@ -81,6 +82,7 @@
 | v1.0.106 | 推理投影卫生（跨模型/backend 丢弃 encrypted reasoning、无正文尾部 reasoning 丢弃、`reasoning_reset` 持久化）与 400 一次性剥离修复重试；Kimi 压缩链路（首条用户消息逐字 pin、保守估算、未知窗口 262144、窗口挤压/empty_response 收缩到最近 assistant + 工具结果占位、实测前缀计数）；缓存 P1 完整历史单 pass 优先（跳过 prefire/two-pass final，保留窗口紧张 fallback）与 P2 账本加固（`dilution`、`cached_drop_tokens`、跳过 `prompt_tokens=0`） |
 | v1.0.107 | 后台 subagent 停滞提醒（无进展 15 分钟起 30/60…≤4 小时、等审批暂停、投递前复验、`shell.subagent_stall.*`）；压缩后文件正文回补（read ledger、最近 5 文件、单文件 5k token/2000 行、总量 50k token、deny-only 权限、`## Restored Files`）；`search_tool` 查询面（`select:`、`mcp__<server>`、中文 BM25、`regex`/`namespace`/`top_k`/`offset` 分页、32 KiB 响应帽与 `oversized`）与 MCP `pending`/`needsAuth`/`failed` 状态事实、空命中 `available_servers` |
 | v1.0.108 | promptId 关联与插话幂等认领（`PromptCompletionKind::Interjected`、`_meta.interjected`、host-turn 回显带 `promptId`、pager 按 id 作用域 echo skip 与只认领一次）；修复 v1.0.106 单 pass 压缩用保守估算裁历史导致前缀断裂的回归（实测放得下即保留完整 `Verbatim` 历史）；同类缓存前缀对齐审计：纯读 `get_wire_conversation()`（in-history 冻结头 + 按历史长度锚定快照并跨轮重建）、compaction/prefire/pass2/overflow/`/btw`/title 改读 wire 视图、`effective_turn_tool_specs()` 统一主回合/压缩/`/btw` 工具清单 |
+| v1.0.109 | 工具结果呈现（oppi/pi-rich P1）：`search_replace` 回显带行号的 `-`/`+` 变更行片段（≤3000 字符，超限提示重读）与 `replace_all` 次数、`write` 成功句含行列与字节数；bash `\r` 进度折叠（CRLF 归一）、1/3 头 + 2/3 尾按行边界截断与行号范围 marker、截断快照 `<stem>.full.log` 与续读提示、超时可行动文案与 ≥30s `[took X]`；图像结果标 `Image <path> [<mime>]`；`search_replace`/`write`/`read_file`/bash 参数别名补齐（含秒→毫秒）与缺参错误列出缺失、未知与期望参数 |
 
 后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、缓存前缀指纹审计与 provider/relay miss 定位、`search_tool` 窗口冻结与 MCP 首提示 grace 命中率量测（`shell.mcp_startup_grace.done`）。
 
@@ -448,7 +450,7 @@ GROK_CODEMODE=1 ./target/release/xai-grok-pager
 | `/rewind` | 分支树 undo/redo（行为增强） |
 | `/queue` 的 `[Send now]` | 排队 prompt 立即插话 |
 
-**工具增量**：`lsp_rename`、`codemode`（feature）、`expand_output`（工具输出压缩开启时）；`scheduler_create/list/delete` 增加墙钟日程与 TUI 预览；工具调用支持 `run_command`/`run_terminal_cmd` 别名、`read_file` 路径参数别名、未知工具大小写/近似拼写建议；`grep` 支持多 `glob`/`exclude` 与通配拦截。
+**工具增量**：`lsp_rename`、`codemode`（feature）、`expand_output`（工具输出压缩开启时）；`scheduler_create/list/delete` 增加墙钟日程与 TUI 预览；工具调用支持 `run_command`/`run_terminal_cmd` 别名、`read_file`/`search_replace`/`write`/bash 参数别名与缺参全量提示、未知工具大小写/近似拼写建议；`grep` 支持多 `glob`/`exclude` 与通配拦截；`search_replace`/`write` 结果回显 diff 与行列计数，bash 输出折叠 `\r`、按行边界截断并保留 `.full.log` 快照，图像结果带路径。
 
 ## 与上游同步、构建与开发
 
@@ -475,7 +477,7 @@ cargo run -p xai-grok-pager-bin               # 直接跑 TUI
 ### 内置文档与专题
 
 - **TUI 内文档**：`/docs`，或直接读 `crates/codegen/xai-grok-pager/docs/user-guide/`。重点：[`11-custom-models.md`](crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md)（第三方模型全量）、[`29-local-enhancements.md`](crates/codegen/xai-grok-pager/docs/user-guide/29-local-enhancements.md)（本地增强总表）、[`26-config-reference.md`](crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)（配置全表）、[`10-hooks.md`](crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md)（hooks 事件）、[`25-status-line.md`](crates/codegen/xai-grok-pager/docs/user-guide/25-status-line.md)（状态行）。
-- **仓库专题**：[`docs-local/PATCHES.md`](docs-local/PATCHES.md)（补丁账本）、[`docs-local/scheduled-headless-runner.md`](docs-local/scheduled-headless-runner.md)（host 定时任务）、[`docs-local/codemode-port/implementation-plan-2026-12-12.md`](docs-local/codemode-port/implementation-plan-2026-12-12.md)（Code Mode 设计）与 [`docs-local/codemode-port/adoption-2026-12-15.md`](docs-local/codemode-port/adoption-2026-12-15.md)（Code Mode 落地/缺口）、[`docs-local/minimax-code-2026-12/README.md`](docs-local/minimax-code-2026-12/README.md)（MiniMax 吸收规格与落地记录）、[`docs-local/tool-call-accuracy-2026-12.md`](docs-local/tool-call-accuracy-2026-12.md)（工具调用准确率取证）、[`docs-local/pi-fff-adoption-2026-12.md`](docs-local/pi-fff-adoption-2026-12.md)（路径建议/grep 引导）、[`docs-local/compaction-handoff-2026-12-13.md`](docs-local/compaction-handoff-2026-12-13.md)（压缩交接卡）、[`docs-local/token-economy-port/`](docs-local/token-economy-port/)（token 经济）、[`docs-local/WIN-TEST-GATE.md`](docs-local/WIN-TEST-GATE.md)（Windows 测试门控）。
+- **仓库专题**：[`docs-local/PATCHES.md`](docs-local/PATCHES.md)（补丁账本）、[`docs-local/scheduled-headless-runner.md`](docs-local/scheduled-headless-runner.md)（host 定时任务）、[`docs-local/codemode-port/implementation-plan-2026-12-12.md`](docs-local/codemode-port/implementation-plan-2026-12-12.md)（Code Mode 设计）与 [`docs-local/codemode-port/adoption-2026-12-15.md`](docs-local/codemode-port/adoption-2026-12-15.md)（Code Mode 落地/缺口）、[`docs-local/minimax-code-2026-12/README.md`](docs-local/minimax-code-2026-12/README.md)（MiniMax 吸收规格与落地记录）、[`docs-local/tool-call-accuracy-2026-12.md`](docs-local/tool-call-accuracy-2026-12.md)（工具调用准确率取证）、[`docs-local/pi-fff-adoption-2026-12.md`](docs-local/pi-fff-adoption-2026-12.md)（路径建议/grep 引导）、[`docs-local/oppi-pi-rich-adoption-2027-01.md`](docs-local/oppi-pi-rich-adoption-2027-01.md)（工具结果呈现与参数别名）、[`docs-local/compaction-handoff-2026-12-13.md`](docs-local/compaction-handoff-2026-12-13.md)（压缩交接卡）、[`docs-local/token-economy-port/`](docs-local/token-economy-port/)（token 经济）、[`docs-local/WIN-TEST-GATE.md`](docs-local/WIN-TEST-GATE.md)（Windows 测试门控）。
 
 ## 来源与许可
 
