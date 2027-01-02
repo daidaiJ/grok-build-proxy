@@ -49,7 +49,8 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     # A deadlocked test must fail the job, not park it for the 6-hour GitHub default.
-    timeout-minutes: 60
+    # 2027-01-03: 60m cut a cold-cache run in the last test step; 100m keeps a rerun from self-cancelling.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/ci-setup

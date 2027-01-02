@@ -5,8 +5,14 @@
 
 ## 0. 方向修正（2027-01-02，用户拍板）
 
-- **目标**：打通 TUI 与 WebUI，远程/局域网移动端复用 grok 内同一批 harness 会话；agent harness 只保留瘦接口方便扩展；
-  WebUI 是**单独组件**、可热修（不嵌入 `grok2` 二进制）。
+- **目标**：**聚焦 grok harness**，做 TUI 与 WebUI 的深度双向适配（同一批会话、leader 同会话实时共享、审批/提问/插话/模型双向贯通），
+  远程/局域网**手机与平板优先**；agent harness 只保留瘦接口方便扩展；WebUI 是**单独组件**、可热修（不嵌入 `grok2` 二进制）。
+- **2027-01-02 追加拍板**：
+  - 其他 agent CLI 的集成一律裁掉（Codex/Claude/Cursor(含旧 Grok Build Cursor SDK)/Copilot/OpenCode/Pi/Kiro/Muse/Fx/Antigravity，
+    Antigravity 用户不可用；ACP Registry 下载与手工 provider 配置也不保留）；只留 grok 本地 ACP 通道。
+  - T3 社区口碑差的模块能裁就裁（遥测/自动更新/Clerk 与 T3 Connect/hosted relay、Office/PDF/语音、GitHub/GitLab/Linear/Jira、
+    SSH/Tailscale、Electron 桌面壳、内置 Chromium 预览、resource monitor、重型 diff worker、空闲回收等，见 §3）。
+  - 第一适配设备是**手机和平板**（390px 竖屏与平板宽度作为验收主视口，桌面兼容）。
 - **现状落点**：
   - `grok-build-proxy`：`xai-grok-gateway` 仅保留 API-only 瘦接口（已删除内嵌 WebUI 资源与静态路由）；后续补现有会话发现/加载
     （ACP `session/list`/`session/load`）与 leader 多客户端共享，供 TUI/WebUI 共用同一会话。

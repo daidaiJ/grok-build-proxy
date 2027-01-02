@@ -6834,7 +6834,7 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   只出现一次；重复广播不重复处理；被移除/插话的 prompt 响应为 `removedFromQueue`（插话带
   `_meta.interjected=true`）；host-turn 回显（实时与回放）带 `promptId`。
 
-## v1.0.110 — 2027-01-02（WebUI 多端适配 M1：LAN 网关 + 看板 / Inbox / Outbox 薄前端，TCS 桥接契约预留；同日修复后复用 tag）
+## v1.0.110 — 2027-01-02（WebUI 多端适配 M1：LAN 网关 + 看板 / Inbox / Outbox 薄前端，TCS 桥接契约预留；同日修复后复用 tag；2027-01-03 更正：内嵌 WebUI 移除、网关 API-only，WebUI 独立为 `grokwebui` fork）
 
 ### 变更
 
@@ -6943,6 +6943,18 @@ M1/M2 只落地 ABI 与 Monty spike；模型仍无法在会话中运行脚本。
   助手 `pong`，头部「已完成/上一回合完成」；看板「已完成」列出现卡片；收件箱出现
   `Turn completed / pong` 条目（打开会话/归档）；发件箱出现已完成消息；刷新后 token 保持、自动重连；
   390×844 移动视口无横向溢出（`scrollWidth=390`）、看板列可横滑、详情全屏且 composer 可见。
+
+### 2027-01-03 方向修正（`cd8a8899`）
+
+- 用户拍板：WebUI 改为独立 fork `D:/CODE/ai/grokwebui`（T3 Code MIT fork，聚焦 grok harness、裁掉其他 agent CLI
+  与口碑差模块、手机平板优先、与 TUI 深度双向适配）；`grok2` 不再内嵌 WebUI。详见
+  `docs-local/cross-device-protocol-2026-12/ui-fork.md` §0。
+- 代码：`cd8a8899` 删除 `crates/codegen/xai-grok-gateway/web/`（`include_str!` 内嵌资源）及静态路由，
+  `xai-grok-gateway` 仅保留 API-only `grok-gateway/1` 面（本地验证：无内嵌资源编译面不变）。
+- CI：`53319269595`（head `cd8a8899`）windows 绿（15:42:43Z–15:58:10Z），linux 在最后一步
+  `Test promptId attribution and interjection claims` 编译时被 job `timeout-minutes: 60` 取消
+  （15:42:43Z–16:42:59Z，无失败断言）；将 linux job 超时提到 100 分钟（`build.yml`）后重跑。
+- 复用 `v1.0.110` tag 重发待 CI 绿后执行，资产 hash 与部署记录续填于本节下方。
 
 ### 待活体验收
 

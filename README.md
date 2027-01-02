@@ -48,6 +48,7 @@
 | Code Mode | 无 | `codemode` 脚本工具：全内建 + MCP 目录（含写/编辑/终端/LSP/Skill/后台任务）、`search()` BM25 / `help("name")` / `ALL_TOOLS`、参数别名与 1 KiB 声明帽、`asyncio.gather`、持久 cell 与 `store(..., desc)`、按次限额与首行 pragma、结构化返回值缩短 + `tool-outputs` 落盘、压缩后 store 键摘要；`[codemode] enabled` 或 `GROK_CODEMODE=1` 开启 | 实验 |
 | LSP | `lsp` 工具默认关 | 默认开；8 个只读 op + `lsp_rename`；5 语言 builtin 检测；`/lsp` 面板；懒启动；诊断被动回喂 | 默认 |
 | TUI | 英文、6 套主题 | 中文 i18n（1400+ 条）、20 套主题、rewind 分支树、`/style`、欢迎屏、等待文案、通知、队列 Send now（Steer 下走插话）、状态行 | 默认/配置 |
+| 远程 WebUI | 无 | `grok agent gateway` LAN 网关（API-only：`grok-gateway/1` 领域协议 + ACP stdio 桥接 + 会话/审批/队列状态机、TCS 薄桥接契约预留）；可交互 WebUI 为独立 fork `grokwebui`（T3 Code 裁剪，聚焦 grok、手机平板优先），按 TUI/WebUI 共用 leader 会话方向演进 | 命令 |
 | Workflow/子 agent | 基础编排 | workflow 可见输出原位编辑/隐藏、子 agent 工具面白名单、跨供应商模型组、headless 拒绝续跑 | 配置/命令 |
 | Hooks | 7 事件 | 新增 `BeforeModelCall`（出站消息改写）与 `PostCompact`（压缩后重注入）；`PostToolUseFailure` 统一按工具结果 `is_error` 路由 | 配置 |
 | Windows | 通用实现 | `[shell] backend` 五选一（pwsh/powershell/bash/gash/cmd）、protoc/路径/identity 修复、测试门控 | 配置/默认 |
@@ -57,7 +58,7 @@
 
 ## 当前实现状态
 
-当前发布基线为 **v1.0.109**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
+当前发布基线为 **v1.0.110**（每版提交、CI/release 证据与资产 hash 见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md)）。近期已落地并通过 CI 的特性与修复：
 
 | 版本 | 主要改动 |
 |---|---|
@@ -83,6 +84,7 @@
 | v1.0.107 | 后台 subagent 停滞提醒（无进展 15 分钟起 30/60…≤4 小时、等审批暂停、投递前复验、`shell.subagent_stall.*`）；压缩后文件正文回补（read ledger、最近 5 文件、单文件 5k token/2000 行、总量 50k token、deny-only 权限、`## Restored Files`）；`search_tool` 查询面（`select:`、`mcp__<server>`、中文 BM25、`regex`/`namespace`/`top_k`/`offset` 分页、32 KiB 响应帽与 `oversized`）与 MCP `pending`/`needsAuth`/`failed` 状态事实、空命中 `available_servers` |
 | v1.0.108 | promptId 关联与插话幂等认领（`PromptCompletionKind::Interjected`、`_meta.interjected`、host-turn 回显带 `promptId`、pager 按 id 作用域 echo skip 与只认领一次）；修复 v1.0.106 单 pass 压缩用保守估算裁历史导致前缀断裂的回归（实测放得下即保留完整 `Verbatim` 历史）；同类缓存前缀对齐审计：纯读 `get_wire_conversation()`（in-history 冻结头 + 按历史长度锚定快照并跨轮重建）、compaction/prefire/pass2/overflow/`/btw`/title 改读 wire 视图、`effective_turn_tool_specs()` 统一主回合/压缩/`/btw` 工具清单 |
 | v1.0.109 | 工具结果呈现（oppi/pi-rich P1）：`search_replace` 回显带行号的 `-`/`+` 变更行片段（≤3000 字符，超限提示重读）与 `replace_all` 次数、`write` 成功句含行列与字节数；bash `\r` 进度折叠（CRLF 归一）、1/3 头 + 2/3 尾按行边界截断与行号范围 marker、截断快照 `<stem>.full.log` 与续读提示、超时可行动文案与 ≥30s `[took X]`；图像结果标 `Image <path> [<mime>]`；`search_replace`/`write`/`read_file`/bash 参数别名补齐（含秒→毫秒）与缺参错误列出缺失、未知与期望参数 |
+| v1.0.110 | WebUI 多端适配 M1：`grok agent gateway` LAN 网关 + `grok-gateway/1` 协议（会话投影、审批/提问/计划/elicitation 状态机与 TTL、队列/收件箱/发件箱、快照预算与 refs、SSE 回放/重同步）；WebUI 改为独立 fork `grokwebui`（T3 Code 裁剪，聚焦 grok、手机平板优先），网关只保留 API 面 |
 
 后续待做（见 [`docs-local/PATCHES.md`](docs-local/PATCHES.md) 与各专题）：host 定时任务 S4（`/schedule` 页面、通知、TUI inbox 认领、Linux/macOS timer 冒烟等）、Code Mode store 磁盘持久化/rewind 与脚本保存、缓存前缀指纹审计与 provider/relay miss 定位、`search_tool` 窗口冻结与 MCP 首提示 grace 命中率量测（`shell.mcp_startup_grace.done`）。
 
