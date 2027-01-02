@@ -57,10 +57,6 @@ pub(crate) enum AcpInbound {
         method: String,
         params: Value,
     },
-    Response {
-        id: u64,
-        result: Result<Value, AcpError>,
-    },
     Exited {
         reason: String,
     },
@@ -106,8 +102,9 @@ impl AcpClient {
             next_id: AtomicU64::new(1),
             child: StdMutex::new(Some(child)),
         });
+        let reader_client = client.clone();
         tokio::spawn(async move {
-            read_loop(stdout, tx).await;
+            read_loop(stdout, tx, reader_client).await;
         });
         Ok((client, rx))
     }
@@ -252,6 +249,7 @@ impl AcpClient {
 async fn read_loop(
     stdout: tokio::process::ChildStdout,
     tx: mpsc::UnboundedSender<AcpInbound>,
+    client: Arc<AcpClient>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -323,12 +321,9 @@ async fn read_loop(
                             } else {
                                 Ok(obj.get("result").cloned().unwrap_or(Value::Null))
                             };
-                            if tx
-                                .send(AcpInbound::Response { id: num, result })
-                                .is_err()
-                            {
-                                break;
-                            }
+                            // Resolve inline: startup requests (initialize/session/new)
+                            // must complete before the gateway dispatch loop exists.
+                            client.resolve_response(num, result).await;
                         } else {
                             tracing::warn!(%id, "acp: ignoring response with non-numeric id");
                         }
@@ -345,4 +340,7 @@ async fn read_loop(
     let _ = tx.send(AcpInbound::Exited {
         reason: "agent process exited".to_string(),
     });
+    client
+        .fail_all_pending(AcpError::Closed("agent process exited".into()))
+        .await;
 }

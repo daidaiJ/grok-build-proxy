@@ -431,7 +431,7 @@ impl Gateway {
         });
         let result = self
             .acp
-            .request("x.ai/interject", params, Some(Duration::from_secs(20)))
+            .request("_x.ai/interject", params, Some(Duration::from_secs(20)))
             .await?;
         if let Some(err) = result.get("error").filter(|v| !v.is_null()) {
             return Err(AcpError::Transport(format!(
@@ -1168,9 +1168,6 @@ async fn dispatch_loop(gateway: Arc<Gateway>, mut rx: mpsc::UnboundedReceiver<Ac
             AcpInbound::Request { id, method, params } => {
                 gateway.handle_reverse_request(id, method, params).await;
             }
-            AcpInbound::Response { id, result } => {
-                gateway.acp.resolve_response(id, result).await;
-            }
             AcpInbound::Exited { reason } => {
                 gateway.handle_agent_exit(reason).await;
                 break;
@@ -1203,9 +1200,11 @@ fn parse_params<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, Api
 fn unwrap_ext(method: &str, params: Value) -> (String, Value) {
     if method.starts_with('_') {
         if let Value::Object(obj) = &params {
-            if let Some(inner_method) = obj.get("method").and_then(|v| v.as_str()) {
-                let inner_params = obj.get("params").cloned().unwrap_or(Value::Null);
-                return (inner_method.to_string(), inner_params);
+            if let (Some(inner_method), Some(inner_params)) = (
+                obj.get("method").and_then(|v| v.as_str()),
+                obj.get("params"),
+            ) {
+                return (inner_method.to_string(), inner_params.clone());
             }
         }
         return (method.trim_start_matches('_').to_string(), params);
