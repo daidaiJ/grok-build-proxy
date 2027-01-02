@@ -1236,6 +1236,26 @@ async fn run_agent_command(
     disable_web_search: bool,
     update_config: &UpdateConfig,
 ) -> Result<()> {
+    if let Some(AgentCmd::Gateway(gateway)) = &agent_args.mode {
+        xai_grok_shell::agent::app::suppress_otel();
+        init_tracing_simple("gateway");
+        let secret = xai_grok_gateway::resolve_secret(
+            gateway.secret.as_deref(),
+            &xai_grok_gateway::default_token_file(),
+        )?;
+        let cwd = match &gateway.cwd {
+            Some(path) => path.clone(),
+            None => std::env::current_dir()?,
+        };
+        return xai_grok_gateway::run_gateway(xai_grok_gateway::GatewayConfig {
+            bind: gateway.bind.to_string(),
+            secret,
+            cwd,
+            agent_bin: gateway.agent_bin.clone(),
+            agent_args: gateway.agent_args.clone(),
+        })
+        .await;
+    }
     let signal_flush = agent_command::spawn_signal_flush();
     if matches!(
         agent_args.mode,
@@ -1381,6 +1401,7 @@ async fn run_agent_command(
             Some(AgentCmd::Stdio) => Entrypoint::Embedded,
             Some(AgentCmd::Leader(_)) => Entrypoint::Leader,
             Some(AgentCmd::Serve(_)) => Entrypoint::Workspace,
+            Some(AgentCmd::Gateway(_)) => Entrypoint::Workspace,
             Some(AgentCmd::Headless(_)) | None => Entrypoint::Headless,
         },
         leader: if use_leader || matches!(agent_args.mode, Some(AgentCmd::Leader(_))) {
@@ -1598,6 +1619,7 @@ async fn run_agent_command(
         }
     }
     match agent_args.mode {
+        Some(AgentCmd::Gateway(_)) => unreachable!("gateway mode returns before agent init"),
         Some(AgentCmd::Stdio) => {
             agent_command::run_stdio(&runtime, &agent_config, signal_flush).await
         }

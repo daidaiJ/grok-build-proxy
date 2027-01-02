@@ -40,6 +40,7 @@ members = [
     "crates/codegen/xai-grok-feedback",
     "crates/codegen/xai-grok-file-lock",
     "crates/codegen/xai-grok-foreign-sessions",
+    "crates/codegen/xai-grok-gateway",
     "crates/codegen/xai-grok-gboom",
     "crates/codegen/xai-grok-hooks",
     "crates/codegen/xai-grok-http",
@@ -353,6 +354,7 @@ xai-grok-extra-ca = { path = "crates/codegen/xai-grok-extra-ca" }
 xai-grok-feedback = { path = "crates/codegen/xai-grok-feedback" }
 xai-grok-file-lock = { path = "crates/codegen/xai-grok-file-lock" }
 xai-grok-foreign-sessions = { path = "crates/codegen/xai-grok-foreign-sessions" }
+xai-grok-gateway = { path = "crates/codegen/xai-grok-gateway" }
 xai-grok-http = { path = "crates/codegen/xai-grok-http" }
 xai-grok-image = { path = "crates/codegen/xai-grok-image" }
 xai-grok-lifecycle = { path = "crates/codegen/xai-grok-lifecycle" }

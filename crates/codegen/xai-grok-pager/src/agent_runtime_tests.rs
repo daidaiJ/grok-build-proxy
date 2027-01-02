@@ -25,6 +25,7 @@ fn shell_runtime_preserves_leader_resolution() {
         (vec!["headless"], true),
         (vec!["serve"], false),
         (vec!["leader"], false),
+        (vec!["gateway"], false),
         (vec![], true),
     ] {
         let args = agent_args(&arguments);

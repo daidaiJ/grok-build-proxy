@@ -360,6 +360,27 @@ pub enum AgentCmd {
     Serve(ServeArgs),
     /// Run as the shared leader process for other clients
     Leader(LeaderArgs),
+    /// Serve the LAN WebUI gateway over an ACP stdio agent subprocess
+    Gateway(GatewayArgs),
+}
+/// Arguments for the `agent gateway` subcommand.
+#[derive(Debug, clap::Args, Clone)]
+pub struct GatewayArgs {
+    /// Address for the gateway HTTP/SSE server to listen on
+    #[arg(long, default_value = "0.0.0.0:24190")]
+    pub bind: SocketAddr,
+    /// Bearer token for /v1 APIs (auto-generated into ~/.grok/gateway-token if omitted)
+    #[arg(long, env = "GROK_GATEWAY_SECRET")]
+    pub secret: Option<String>,
+    /// Working directory for new agent sessions
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+    /// Agent executable to spawn (defaults to this binary)
+    #[arg(long, value_name = "PATH")]
+    pub agent_bin: Option<PathBuf>,
+    /// Extra argument passed to the spawned agent process (repeatable)
+    #[arg(long = "agent-arg", value_name = "ARG")]
+    pub agent_args: Vec<String>,
 }
 /// WebSocket URL override arguments, used by headless / leader / serve modes.
 #[derive(Debug, clap::Args, Clone, Default)]

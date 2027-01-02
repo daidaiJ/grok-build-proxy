@@ -14665,6 +14665,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "xai-grok-gateway"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "xai-grok-gboom"
 version = "0.1.0"
 dependencies = [
@@ -15126,6 +15142,7 @@ dependencies = [
  "xai-grok-cloud-config",
  "xai-grok-config",
  "xai-grok-extra-ca",
+ "xai-grok-gateway",
  "xai-grok-login",
  "xai-grok-pager",
  "xai-grok-pager-minimal",

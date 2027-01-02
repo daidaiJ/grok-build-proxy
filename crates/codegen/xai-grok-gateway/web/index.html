@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d12">
+  <title>Grok Gateway</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="pairing" class="pairing hidden">
+    <form class="pairing-card" id="pairing-form" autocomplete="off">
+      <h1>连接 Grok Gateway</h1>
+      <p>粘贴网关启动时打印的配对链接，或输入 <code>~/.grok/gateway-token</code> 里的令牌。</p>
+      <input id="pairing-input" type="text" inputmode="text" autocapitalize="off" spellcheck="false"
+        placeholder="配对链接或令牌" aria-label="配对链接或令牌">
+      <div class="pairing-error" id="pairing-error" role="alert"></div>
+      <button class="btn primary" type="submit">连接</button>
+    </form>
+  </div>
+
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Grok Gateway</span>
+      </div>
+      <nav class="tabs" id="tabs" role="tablist" aria-label="视图">
+        <button class="tab active" type="button" data-tab="board" role="tab" aria-selected="true">
+          看板<span class="tab-badge hidden" id="badge-board"></span>
+        </button>
+        <button class="tab" type="button" data-tab="inbox" role="tab" aria-selected="false">
+          收件箱<span class="tab-badge hidden" id="badge-inbox"></span>
+        </button>
+        <button class="tab" type="button" data-tab="outbox" role="tab" aria-selected="false">
+          发件箱<span class="tab-badge hidden" id="badge-outbox"></span>
+        </button>
+      </nav>
+      <div class="topbar-actions">
+        <span class="conn-pill" id="conn-pill" data-state="connecting">
+          <span class="conn-dot"></span>
+          <span id="conn-text">连接中</span>
+        </span>
+        <button class="icon-btn hidden" type="button" id="new-session-btn" title="新建会话"
+          aria-label="新建会话">＋</button>
+        <button class="icon-btn" type="button" id="menu-btn" title="菜单" aria-label="菜单">⋯</button>
+      </div>
+    </header>
+    <main class="view" id="view" tabindex="-1"></main>
+    <div class="menu hidden" id="menu" role="menu">
+      <button type="button" data-action="refresh">刷新数据</button>
+      <button type="button" data-action="new-session">新建会话</button>
+      <button type="button" data-action="change-token">更换 Token</button>
+    </div>
+  </div>
+
+  <div id="overlay-root"></div>
+  <div class="toast-root" id="toast-root" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
