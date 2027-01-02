@@ -72,25 +72,6 @@ pub fn resolve_secret(explicit: Option<&str>, token_file: &Path) -> Result<Strin
     Ok(raw)
 }
 
-fn local_lan_ip() -> Option<String> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("8.8.8.8:80").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    if ip.is_unspecified() {
-        None
-    } else {
-        Some(ip.to_string())
-    }
-}
-
-pub(crate) fn pairing_host(bind_ip: std::net::IpAddr) -> String {
-    if bind_ip.is_unspecified() {
-        local_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string())
-    } else {
-        bind_ip.to_string()
-    }
-}
-
 pub async fn run_gateway(config: GatewayConfig) -> Result<()> {
     let mut config = config;
     if !config.cwd.is_absolute() {

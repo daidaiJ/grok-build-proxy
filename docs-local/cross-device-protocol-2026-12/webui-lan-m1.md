@@ -1,6 +1,10 @@
 # WebUI 多端适配 M1：局域网网关 + 看板 / Inbox / Outbox 薄前端（2027-01-02）
 
-> 状态：**M1 已实现，待 CI 构建与本机部署验证**。协议总纲见 [`README.md`](README.md) §3.2 / §3.7 / §3.8；
+> 状态：**已作废（2027-01-02 方向修正）**：M1 原生薄壳、二进制内嵌与看板优先不再作为 WebUI 交付；WebUI 改为父目录 T3 Code fork
+> `D:/CODE/ai/grokwebui`（见 [`ui-fork.md`](ui-fork.md)），`xai-grok-gateway` 移除内嵌静态资源改为 API-only 瘦接口。
+> 以下保留为 M1 协议面与历史验证记录。
+>
+> 原状态：**M1 已实现，待 CI 构建与本机部署验证**。协议总纲见 [`README.md`](README.md) §3.2 / §3.7 / §3.8；
 > 薄渲染壳路线见 [`ui-fork.md`](ui-fork.md)。本文件记录 M1 的落点、协议面、弱网行为、TCS 薄桥接层预留契约与已知限制。
 
 ## 1. 范围与结论

@@ -17,22 +17,10 @@ use crate::core::now_ms;
 use crate::runtime::Gateway;
 use crate::types::{ApiError, EventCategory, EventEnvelope, MAX_REQUEST_BODY_BYTES};
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const APP_JS: &str = include_str!("../web/app.js");
-const STYLES_CSS: &str = include_str!("../web/styles.css");
-const MANIFEST: &str = include_str!("../web/manifest.webmanifest");
-const ICON_SVG: &str = include_str!("../web/icon.svg");
-
-const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 pub(crate) async fn serve(gateway: Arc<Gateway>, bind: &str) -> anyhow::Result<()> {
     let app = Router::new()
-        .route("/", get(index_handler))
-        .route("/index.html", get(index_handler))
-        .route("/app.js", get(app_js_handler))
-        .route("/styles.css", get(styles_css_handler))
-        .route("/manifest.webmanifest", get(manifest_handler))
-        .route("/icon.svg", get(icon_svg_handler))
         .route("/v1/rpc/{method}", post(rpc_handler))
         .route("/v1/events", get(global_events_handler))
         .route("/v1/sessions/{session_id}/events", get(session_events_handler))
@@ -44,13 +32,8 @@ pub(crate) async fn serve(gateway: Arc<Gateway>, bind: &str) -> anyhow::Result<(
         .await
         .map_err(|err| anyhow::anyhow!("failed to bind {bind}: {err}"))?;
     if let Ok(addr) = listener.local_addr() {
-        let host = crate::pairing_host(addr.ip());
-        println!("Grok Gateway listening on http://{addr}");
-        println!(
-            "Pair this device: http://{host}:{}/#token={}",
-            addr.port(),
-            gateway.config.secret
-        );
+        println!("Grok Gateway API listening on http://{addr}");
+        println!("WebUI is a separate component (grokwebui); this process serves the thin RPC/SSE harness API only.");
     }
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -87,34 +70,6 @@ async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
     response
-}
-
-fn static_response(content_type: &'static str, body: &'static str, cache_control: &'static str) -> Response {
-    let mut resp = Response::new(Body::from(body));
-    let headers = resp.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
-    resp
-}
-
-async fn index_handler() -> Response {
-    static_response("text/html; charset=utf-8", INDEX_HTML, "no-cache")
-}
-
-async fn app_js_handler() -> Response {
-    static_response("text/javascript; charset=utf-8", APP_JS, "no-cache")
-}
-
-async fn styles_css_handler() -> Response {
-    static_response("text/css; charset=utf-8", STYLES_CSS, "no-cache")
-}
-
-async fn manifest_handler() -> Response {
-    static_response("application/manifest+json; charset=utf-8", MANIFEST, "no-cache")
-}
-
-async fn icon_svg_handler() -> Response {
-    static_response("image/svg+xml", ICON_SVG, "public, max-age=3600")
 }
 
 async fn not_found_handler() -> Response {

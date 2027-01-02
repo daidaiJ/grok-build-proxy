@@ -1,9 +1,31 @@
 # T3 Code 薄渲染壳裁剪记录（ui-fork）
 
-> 状态：**M1 先用原生薄壳，T3 fork 保留为后续可选渲染层**（2027-01-02 更新；原立项 2026-12-27）。
-> 协议与职责边界见 [`README.md`](README.md) §3.6 / §3.8；M1 落点与协议面见 [`webui-lan-m1.md`](webui-lan-m1.md)。
+> 状态：**2027-01-02 方向修正——WebUI 改为父目录独立 fork `D:/CODE/ai/grokwebui`（T3 Code pin `3a605e3277a09b60fe9762b60ab46764974f5084`）；M1 原生薄壳、二进制内嵌方案与“看板/消息盒优先”作废。**
+> 协议与职责边界见 [`README.md`](README.md) §3.6 / §3.8；M1 历史记录见 [`webui-lan-m1.md`](webui-lan-m1.md)。
 
-## 0. M1 决策与落地（2027-01-02）
+## 0. 方向修正（2027-01-02，用户拍板）
+
+- **目标**：打通 TUI 与 WebUI，远程/局域网移动端复用 grok 内同一批 harness 会话；agent harness 只保留瘦接口方便扩展；
+  WebUI 是**单独组件**、可热修（不嵌入 `grok2` 二进制）。
+- **现状落点**：
+  - `grok-build-proxy`：`xai-grok-gateway` 仅保留 API-only 瘦接口（已删除内嵌 WebUI 资源与静态路由）；后续补现有会话发现/加载
+    （ACP `session/list`/`session/load`）与 leader 多客户端共享，供 TUI/WebUI 共用同一会话。
+  - WebUI：`D:/CODE/ai/grokwebui` = T3 Code 的 fork（MIT，保留 `LICENSE`/上游版权；pin
+    `3a605e3277a09b60fe9762b60ab46764974f5084`，2027-01-02），裁剪扩展为 grok 专用 WebUI。
+- **目标与顺序**：
+  1. **预配置 fork**：默认内置 grok harness 连接，去掉 T3 onboarding/provider 手工配置与 ACP Registry 下载、账号/遥测等（见下方删除清单）。
+  2. **开机自动配对**：服务开机/登录自启；token 持久化；本机自动连接，LAN 设备首次配对后长期免配、重启自动重连；
+     TUI 与 WebUI 自动共用同一 grok harness 会话（ACP `session/list`/`session/load`；实时同会话用 leader 多客户端）。
+  3. **基础交互优先**（T3 ADE 壳）：项目/会话侧栏、对话时间线（流式、思考、工具卡/diff）、composer（发送/排队/插话/停止）、
+     内联审批/提问/计划/elicitation、断线恢复；桌面与 390px 移动端 / LAN 验收。
+  4. 看板 / 收件箱 / 发件箱（同一会话投影扩展视图）。
+  5. Swarm / 多会话协同（coordinator/worker、decision gates、并行会话、Needs you）。
+- **参考原型（组件设计吸收）**：T3 Code（基座）、Orca（coordinator/worker、decision gates、Needs you、分屏）、
+  Paseo（移动优先会话/输入体验）、Pi Roam（权限/插件/PWA/主屏）、ZCode（UI 设计与远程协同：replayable 订阅、
+  首屏字节预算/refs、任务列表与重连）、Happy（移动滚动锚定/配对）、qwen Web Shell / OpenChamber / OpenCode
+  （工作台/triage 与移动布局）；`cindy`、`lody`、`kanban` 等待补调研笔记（用户提到的 ADE/WebUI 原型）。
+
+## 0.1 M1 旧决策与落地（已作废，保留为记录）
 
 - M1（局域网 WebUI 多端适配）采用 **原生 ES module 薄壳**（`crates/codegen/xai-grok-gateway/web/`，无构建链、无框架，
   `include_str!` 嵌入网关二进制），直接消费 `grok-gateway` 领域协议；看板 / Inbox / Outbox 与详情抽屉均按 §3.8 的职责边界实现：

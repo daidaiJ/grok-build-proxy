@@ -68,14 +68,14 @@
 - **验收标准：** 重启 TUI 后验 `search_replace` diff/截断提示与 `replace_all` 次数、`write` 行列计数、图像 `Image <path> [<mime>]`、bash 进度折叠/行号范围/快照续读/超时文案/`[took X]`、全部参数别名与缺参缺失+未知+期望清单；并观察编辑后紧邻 `read_file` 重读是否减少。
 - **详情指针：** `docs-local/oppi-pi-rich-adoption-2027-01.md`、PATCHES v1.0.109 节。
 
-### webui-lan-m1 — active（v1.0.110 已发并三处部署，M1 LAN 网关 + 看板/Inbox/Outbox；待活体验收）
-- **当前状态：** 新 crate `xai-grok-gateway`（`grok-gateway/1` 领域协议 + ACP stdio 子进程桥接 + 原生 ES module 薄壳 WebUI 嵌入）与 `grok agent gateway` CLI 接线随 v1.0.110（复用 tag 指向修复提交 `1b25bbfd`，含启动死锁修复）发版并三处部署；本机实机冒烟与浏览器 E2E（配对、建会话、发消息 `pong`、看板/收件箱/发件箱、刷新重连、390 移动视口）通过；TCS Debian 薄桥接层本轮只写契约（不透明信封缓冲 + 游标/ACK + RPC 透传，不持业务状态机），T3 Code fork 保留为后续可选渲染层。
-- **关键证据：** build `53306038574` 双绿（head `1b25bbfd`）；release `53312601537` 4 资产（旧 tag/release 已替换），Windows zip sha256 `859a0f2f…`、exe sha256 `38123d3e…`、`--version` = `grok2 1.0.110 (1b25bbfda17e)`；首次 tag `edc0faef` 实测 `initialize` 30s 超时死锁已由 `1b25bbfd` 修复；PATCHES v1.0.110 节。
-- **验收标准：** 启动/配对/CSP/同源基础、建会话、发消息流式（思考折叠）、看板/收件箱/发件箱渲染、刷新重连与 390 视口已实测；余：收件箱四类交互（权限/提问/计划/elicitation）经真实 agent 回包与跨端 1s 内移除、TTL 清扫、跨源 Origin 拒绝；会话详情 refs 懒加载/older 保滚动/插话（`_x.ai/interject`）/队列立即发送/停止；弱网重连/resync/agent 退出；移动端真机；详见 PATCHES v1.0.110 节。
-- **详情指针：** `docs-local/cross-device-protocol-2026-12/webui-lan-m1.md`、`ui-fork.md`、PATCHES v1.0.110 节。
+### webui-lan-m1 — superseded（2027-01-02 方向修正：内嵌原生壳作废，WebUI 改为父目录 T3 Code fork `D:/CODE/ai/grokwebui`）
+- **当前状态：** v1.0.110 的 M1 原生薄壳/内嵌 WebUI 不再作为交付；已移除 `xai-grok-gateway` 内嵌静态资源（API-only 瘦接口，未发版）；WebUI fork 位于 `D:/CODE/ai/grokwebui`（T3 Code pin `3a605e3277a09b60fe9762b60ab46764974f5084`）。
+- **后续目标：** fork 预配置 grok harness（无手工 provider 配置）、开机自动配对/自启、TUI↔WebUI 共用 grok 会话（ACP `session/list`/`session/load` + leader 多客户端）；基础交互优先（T3 ADE：会话列表/时间线/composer/审批/移动端），看板/消息盒随后，swarm/多会话协同再上；参考原型含 T3/Orca/Paseo/Pi Roam/ZCode（UI/远程协同）/Happy 等。
+- **关键证据：** build `53306038574` 双绿（head `1b25bbfd`）；release `53312601537` 4 资产；PATCHES v1.0.110 节（历史）；ACP `session/list` 已能列出当前 TUI 会话 `01a2d6f9…`。
+- **详情指针：** `docs-local/cross-device-protocol-2026-12/ui-fork.md`（§0 方向修正）、`webui-lan-m1.md`（历史）、PATCHES v1.0.110 节。
 
 ### 未验证事项
-- [ ] v1.0.110 活体验收：启动/配对/CSP/同源基础、建会话、发消息流式（含思考折叠）、看板/收件箱/发件箱渲染、刷新重连、390 视口已由本机浏览器 E2E 通过；余四类交互回包与 TTL、跨源 Origin 拒绝、refs 懒加载/older 保滚动/插话/队列/停止、弱网重连/resync/agent 退出（详见 PATCHES v1.0.110 节）
+- [ ] webui 方向修正：T3 Code fork `D:/CODE/ai/grokwebui` 预配 grok harness、开机自动配对、TUI↔WebUI 共用会话（`session/list`/`session/load` + leader）、移动端基础交互验证；网关去内嵌改动待 CI 发版（`docs-local/cross-device-protocol-2026-12/ui-fork.md` §0）
 - [ ] v1.0.109 活体验收：编辑 diff/截断提示与 `replace_all` 次数、`write` 行列计数、图像路径文案、bash `\r` 折叠与 1/3-2/3 行号 marker/`.full.log` 快照续读/超时与 `[took X]`、参数别名（含秒→毫秒）与缺参全量提示（详见 PATCHES v1.0.109 节）
 - [ ] v1.0.108 活体验收：压缩请求 `cached ~99%`/`two_pass_used=false`（不再 12,032）、提示变更与 `/btw`/title/压缩前缀对齐、promptId 回显与插话幂等认领（详见 PATCHES v1.0.108 节）
 - [ ] v1.0.107 活体验收：第 7 项停滞提醒（`shell.subagent_stall.reminder_enqueued`/`dropped`；等审批暂停、结束/新进展不投递）、第 9 项压缩后 `## Restored Files`（≤5 文件/单文件 5k/2000 行/总量 50k/deny 不弹窗/已删跳过/冷恢复不读盘）、第 10 项 `search_tool` 查询语法与 `pending`/`needsAuth`/`failed`/`next_offset`/`oversized`/`available_servers` 及 `shell.mcp_startup_grace.done`（详见 PATCHES v1.0.107 节）
@@ -142,7 +142,7 @@ scoped 索引。用法与陷阱：`~/.zcode/skills/cbm/SKILL.md`、
 ## 活跃待办（2026-11-20）
 
 ### 施工中
-- webui-lan-m1 — v1.0.110 已发并三处部署（复用 tag，含网关启动死锁修复）；实机网关冒烟与浏览器 E2E 通过，余交互/TTL/弱网/插话/队列验收；TCS 薄桥接契约已留、T3 fork 保留；`docs-local/cross-device-protocol-2026-12/webui-lan-m1.md`、PATCHES v1.0.110 节。
+- webui 方向修正 — M1 内嵌原生壳作废；WebUI 改为父目录 T3 Code fork `D:/CODE/ai/grokwebui`（pin `3a605e32…`）；网关去内嵌改 API-only（未发版）；后续：fork 预配 grok + 开机自动配对 + TUI↔WebUI 共用会话（ACP `session/list`/`session/load` + leader），基础交互优先，看板/消息盒与 swarm/多会话协同随后；`docs-local/cross-device-protocol-2026-12/ui-fork.md` §0。
 - domestic-cli-absorption — v1.0.107 已发第 7/9/10 项（subagent 停滞提醒、压缩后文件正文回补、`search_tool` 查询面 + MCP 状态事实）；第 1–7/9/10 项全部完成，第 8 项条件挂起（前缀指纹审计 + grace 命中率量测），见 [`.handoff/domestic-cli-absorption-2026-12.md`](.handoff/domestic-cli-absorption-2026-12.md)。
 - codemode 落地 — M1/M2 随 v1.0.91、M3 随 v1.0.92、`[codemode] enabled` 随 v1.0.93、P0/P1/P2 随 v1.0.95（`93e969f9`）、声明/别名/help/search 随 v1.0.96（`07f82d4d`）、账本+`/stats`/按次限额/cell 治理随 v1.0.97（`c2b58606`）、BM25/1 KiB 声明上限/首行 pragma 随 v1.0.98（`39da6f01`）、压缩后 store 摘要+超限返回值落盘随 v1.0.104（`6791f26c`）；余活体验收、worker 子进程隔离；`codemode-port/adoption-2026-12-15.md` §6–§9。
 - 订阅到期体验 + 启动/退出 span — v1.0.80 已部署，待活体验收；PATCHES 76、`startup-perf/span-plan.md` §10。
