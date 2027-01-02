@@ -38,7 +38,7 @@ pub(crate) async fn serve(gateway: Arc<Gateway>, bind: &str) -> anyhow::Result<(
         .route("/v1/sessions/{session_id}/events", get(session_events_handler))
         .fallback(not_found_handler)
         .layer(middleware::from_fn(security_headers))
-        .with_state(gateway);
+        .with_state(gateway.clone());
 
     let listener = tokio::net::TcpListener::bind(bind)
         .await
