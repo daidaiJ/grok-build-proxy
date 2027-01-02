@@ -746,10 +746,12 @@ fn inject_session_request_context(
                 "clientFsWrite".to_string(),
                 serde_json::json!(capabilities.fs_write),
             );
-            meta_obj.insert(
-                xai_grok_status_line::CLIENT_STATUS_LINE_META.to_string(),
-                serde_json::json!(capabilities.status_line),
-            );
+            if !meta_obj.contains_key(xai_grok_status_line::CLIENT_STATUS_LINE_META) {
+                meta_obj.insert(
+                    xai_grok_status_line::CLIENT_STATUS_LINE_META.to_string(),
+                    serde_json::json!(capabilities.status_line),
+                );
+            }
             if capabilities.user_message_echo {
                 meta_obj.insert(
                     crate::session::CLIENT_USER_MESSAGE_ECHO_META.to_string(),

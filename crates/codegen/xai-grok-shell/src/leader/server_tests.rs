@@ -1416,6 +1416,30 @@ fn inject_capabilities_adds_status_line_when_it_is_the_only_capability() {
 }
 
 #[test]
+fn inject_capabilities_preserves_an_explicit_session_status_line_meta() {
+    let payload = format!(
+        r#"{{"jsonrpc":"2.0","method":"{}","id":1,"params":{{"cwd":"/tmp","_meta":{{"{}":true}}}}}}"#,
+        AGENT_METHOD_NAMES.session_load,
+        xai_grok_status_line::CLIENT_STATUS_LINE_META
+    );
+    // `agent --leader stdio` registers without a status row, while an ACP client can ask for one.
+    let caps = ClientCapabilities::default();
+
+    let mut json = pv(&payload);
+    assert!(inject_session_request_context(
+        &mut json,
+        &caps,
+        "grok agent --leader stdio",
+        ClientId(1)
+    ));
+    assert_eq!(
+        j(&json, "/params/_meta").get(xai_grok_status_line::CLIENT_STATUS_LINE_META),
+        Some(&serde_json::Value::Bool(true)),
+        "the leader must not overwrite a session's explicit status-line request"
+    );
+}
+
+#[test]
 fn inject_capabilities_omits_user_message_echo_when_false() {
     let payload = format!(
         r#"{{"jsonrpc":"2.0","method":"{}","id":1,"params":{{"cwd":"/tmp"}}}}"#,

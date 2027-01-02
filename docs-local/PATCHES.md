@@ -44,6 +44,10 @@
     `inject_url_derived_headers` 之后展开 `${session_id}`
   - `log_terminal_failure()` 开头挂 `record_model_call_failure(None)`（所有终态失败的单一收口）
   - `record_response_token_usage()` 写入 `last_turn_api_duration_ms`
+- `src/leader/server.rs`：`inject_session_request_context` 不再覆盖 session 请求 `_meta`
+  已有的 `clientStatusLine`（`agent --leader stdio` 注册 caps `status_line` 恒为 false，
+  原先无条件写入会压掉 ACP 客户端通过 `session/new|load` `_meta` 显式请求的状态行；
+  未显式写 meta 的 TUI 仍按 caps 注入 false）+ `server_tests.rs` 对应单测
 - `src/agent/config.rs`：新 `NetworkConfig`（`[network]` 表）+ `Config.network` 字段 +
   `Config::default()` 补字段 + `resolve_runtime_fields` 开头调 `set_process_proxy`（配置加载时一次算好）
 
